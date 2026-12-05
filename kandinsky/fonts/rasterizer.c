@@ -8,6 +8,7 @@
  * -> Generates a .c file with the content of the font */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
@@ -61,7 +62,7 @@ int main(int argc, char * argv[]) {
     fprintf(stderr, "Usage: %s font_file extended glyph_width glyph_height font_name output_cpp\n", argv[0]);
 #endif
     fprintf(stderr, "  font_file: Path of the font file to load\n");
-    fprintf(stderr, "  extended: 0 if simple set of code points, else 1\n");
+    fprintf(stderr, "  extended: 0 if simple set of code points, 1 if extended set, 2 if extended set plus precomposed French letters\n");
     fprintf(stderr, "  glyph_width: Width of bitmap glyphs, in pixels\n");
     fprintf(stderr, "  glyph_height: Height of bitmap glyphs, in pixels\n");
     fprintf(stderr, "  packed_glyph_width: Minimal glyph width in pixels. Pass 0 if unsure.\n");
@@ -88,6 +89,25 @@ int main(int argc, char * argv[]) {
 
   uint32_t * CodePoints = extended_set ? ExtendedCodePoints : SimpleCodePoints;
   int NumberOfCodePoints = extended_set ? NumberOfExtendedCodePoints : NumberOfSimpleCodePoints;
+  if (extended_set == 2) {
+    /* NUM : jeu étendu + lettres françaises précomposées, fusionnés dans l'ordre
+     * croissant (KDFont::indexForCodePoint parcourt la table dans l'ordre). */
+    NumberOfCodePoints = NumberOfExtendedCodePoints + NumberOfFrenchPrecomposedCodePoints;
+    CodePoints = (uint32_t *)malloc(sizeof(uint32_t) * NumberOfCodePoints);
+    ENSURE(CodePoints != NULL, "Allocating the code point list");
+    int e = 0, f = 0;
+    for (int i = 0; i < NumberOfCodePoints; i++) {
+      if (f >= NumberOfFrenchPrecomposedCodePoints || (e < NumberOfExtendedCodePoints && ExtendedCodePoints[e] < FrenchPrecomposedCodePoints[f])) {
+        CodePoints[i] = ExtendedCodePoints[e++];
+      } else {
+        ENSURE(e >= NumberOfExtendedCodePoints || ExtendedCodePoints[e] != FrenchPrecomposedCodePoints[f], "Code point 0x%x is listed twice", FrenchPrecomposedCodePoints[f]);
+        CodePoints[i] = FrenchPrecomposedCodePoints[f++];
+      }
+      ENSURE(i == 0 || CodePoints[i] > CodePoints[i-1], "Code points are not sorted at index %d", i);
+    }
+    // Les index de glyphes sont des uint8_t
+    ENSURE(NumberOfCodePoints <= 256, "Too many code points (%d)", NumberOfCodePoints);
+  }
 
   ENSURE(!FT_Init_FreeType(&library), "Initializing library");
 
@@ -95,6 +115,12 @@ int main(int argc, char * argv[]) {
   ENSURE(!FT_New_Face(library, font_file, 0, &face), "Loading font file %s", font_file);
 
   ENSURE(!FT_Set_Pixel_Sizes(face, requested_glyph_width, requested_glyph_height), "Setting face pixel size to %dx%d", requested_glyph_width, requested_glyph_height);
+
+  /* NUM : une police bitmap (BDF, PCF) est déjà dessinée à la bonne taille : on
+   * prend la taille de case demandée telle quelle, sans les ajustements faits
+   * pour les polices vectorielles ci-dessous. */
+  int bitmap_font = !FT_IS_SCALABLE(face);
+  ENSURE(!bitmap_font || (packed_glyph_width != 0 && packed_glyph_height != 0), "A bitmap font needs an explicit packed glyph size");
 
   /* Glyph metrics are complicated. Here are some useful links:
    * https://www.freetype.org/freetype2/docs/glyphs/metrics.png
@@ -122,8 +148,11 @@ int main(int argc, char * argv[]) {
     // printf("Codepoint %04x : %dx%d\n", codePoint, width, aboveBaseline+belowBaseline);
   }
 
-  int glyph_width = maxWidth-1;
-  if (glyph_width == 9) {  // FIXME: This is a TEMPORARY FIX, we should instead fix the ttf file
+  int glyph_width = bitmap_font ? packed_glyph_width : maxWidth-1;
+  ENSURE(!bitmap_font || maxWidth <= glyph_width, "A glyph is %d pixels wide, more than %d", maxWidth, glyph_width);
+  if (bitmap_font) {
+    // Taille exacte, voir plus haut
+  } else if (glyph_width == 9) {  // FIXME: This is a TEMPORARY FIX, we should instead fix the ttf file
     glyph_width += 1;
   } else if (glyph_width == 8) {
     glyph_width -= 1;
@@ -133,8 +162,9 @@ int main(int argc, char * argv[]) {
   } else {
     printf("Computed packed_glyph_width = %d\n", glyph_width);
   }
-  int glyph_height = maxAboveBaseline+maxBelowBaseline;
-  if (glyph_height == 13) { // FIXME: Same here
+  int glyph_height = bitmap_font ? packed_glyph_height : maxAboveBaseline+maxBelowBaseline;
+  ENSURE(!bitmap_font || maxAboveBaseline + maxBelowBaseline <= glyph_height, "Glyphs are %d pixels high, more than %d", maxAboveBaseline + maxBelowBaseline, glyph_height);
+  if (!bitmap_font && glyph_height == 13) { // FIXME: Same here
     glyph_height += 1;
   }
   if (packed_glyph_height != 0) {
@@ -285,7 +315,20 @@ int main(int argc, char * argv[]) {
   free(glyphData);
   free(uncompressedGlyphBuffer);
 
-  fprintf(sourceFile, "const KDFont KDFont::private%s(tableLength, table, glyphWidth, glyphHeight, glyphDataOffset, glyphData);\n", font_name);
+  if (extended_set == 2) {
+    // NUM : l'index du caractère de remplacement dépend de la liste
+    int replacementIndex = -1;
+    for (int i = 0; i < NumberOfCodePoints; i++) {
+      if (CodePoints[i] == 0xFFFD) {
+        replacementIndex = i;
+      }
+    }
+    ENSURE(replacementIndex >= 0, "The code point list has no replacement character");
+    fprintf(sourceFile, "const KDFont KDFont::private%s(tableLength, table, glyphWidth, glyphHeight, glyphDataOffset, glyphData, %d);\n", font_name, replacementIndex);
+    free(CodePoints);
+  } else {
+    fprintf(sourceFile, "const KDFont KDFont::private%s(tableLength, table, glyphWidth, glyphHeight, glyphDataOffset, glyphData);\n", font_name);
+  }
 
   fclose(sourceFile);
 
@@ -318,10 +361,14 @@ static void prettyPrintArray(FILE * stream, int maxWidth, int typeSize, void * a
 
 void drawGlyphInImage(FT_Bitmap * glyphBitmap, image_t * image, int x, int y) {
   // printf("Drawing glyph. Size is %dx%d, pitch is %d\n", glyphBitmap->width, glyphBitmap->rows, glyphBitmap->pitch);
-  ENSURE(glyphBitmap->pixel_mode == FT_PIXEL_MODE_GRAY, "Checking glyph is in FT_PIXEL_MODE_GRAY");
+  // NUM : les polices bitmap sont rendues en noir et blanc (1 bit par pixel)
+  ENSURE(glyphBitmap->pixel_mode == FT_PIXEL_MODE_GRAY || glyphBitmap->pixel_mode == FT_PIXEL_MODE_MONO, "Checking glyph is in FT_PIXEL_MODE_GRAY or FT_PIXEL_MODE_MONO");
+  int mono = glyphBitmap->pixel_mode == FT_PIXEL_MODE_MONO;
   for (int j=0;j<glyphBitmap->rows;j++) {
     for (int i=0;i<glyphBitmap->width;i++) {
-      uint8_t glyphPixel = *(glyphBitmap->buffer + j*glyphBitmap->pitch + i);
+      uint8_t glyphPixel = mono
+        ? (((glyphBitmap->buffer[j*glyphBitmap->pitch + i/8] >> (7 - i%8)) & 1) ? 0xFF : 0)
+        : *(glyphBitmap->buffer + j*glyphBitmap->pitch + i);
       pixel_t * currentPixelPointer = (image->pixels + (y+j)*image->width + (x+i));
       *currentPixelPointer = (pixel_t){.red = (0xFF-glyphPixel), .green = (0xFF-glyphPixel), .blue = (0xFF-glyphPixel)}; // Alpha blending
     }

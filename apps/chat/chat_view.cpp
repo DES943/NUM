@@ -3,7 +3,8 @@
 
 namespace Chat {
 
-static const KDFont * font() { return KDFont::SmallFont; }
+// Petite police 6×10, avec les lettres accentuees (voir KDFont::TinyFont)
+static const KDFont * font() { return KDFont::TinyFont; }
 
 int ChatView::inputSlots() const {
   int slots = (bounds().width() - 2 * k_margin - k_statusWidth) / font()->glyphSize().width();
@@ -47,7 +48,7 @@ void ChatView::drawHistory(KDContext * ctx, KDCoordinate bottom) const {
 
   // Fil vide : on explique ou on en est
   if (m_state->count == 0) {
-    const char * hint = m_state->connected ? "Connecte ! Ecris un message." : "En attente d'un correspondant...";
+    const char * hint = m_state->connected ? "Connecté ! Écris un message." : "En attente d'un correspondant…";
     KDSize s = font()->stringSize(hint);
     ctx->drawString(hint, KDPoint((bounds().width() - s.width()) / 2, (bottom - s.height()) / 2),
                     font(), KDColor::RGB24(0x888888), KDColorWhite);
@@ -56,7 +57,7 @@ void ChatView::drawHistory(KDContext * ctx, KDCoordinate bottom) const {
 
   // Indicateur quand on a remonte dans le fil
   if (m_state->scroll > 0) {
-    const char * hint = "v  messages plus recents  v";
+    const char * hint = "v  messages plus récents  v";
     KDSize s = font()->stringSize(hint);
     y -= s.height();
     ctx->drawString(hint, KDPoint((bounds().width() - s.width()) / 2, y),
@@ -77,7 +78,7 @@ void ChatView::drawHistory(KDContext * ctx, KDCoordinate bottom) const {
     for (int l = 0; l < n; l++) {
       int g = 0;
       for (int b = 0; b < lines[l].bytes; b++) {
-        if (!Utf8::isContinuation(lines[l].start[b])) { g++; }
+        if (Utf8::startsGlyph(lines[l].start + b)) { g++; }
       }
       if (g > widest) { widest = g; }
     }

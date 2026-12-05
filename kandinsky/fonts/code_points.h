@@ -372,7 +372,52 @@ uint32_t ExtendedCodePoints[] = {
   0x1d422, // 𝐢 // MATHEMATICAL BOLD SMALL I"
 };
 
+/* NUM : lettres françaises précomposées, ajoutées au jeu étendu pour la petite
+ * police de l'application Chat (KDFont::TinyFont). Les autres polices n'en ont
+ * pas besoin : les textes de l'OS sont décomposés (lettre + accent). Doivent être
+ * triées dans l'ordre croissant. */
+uint32_t FrenchPrecomposedCodePoints[] = {
+  0xab, // « // LEFT-POINTING DOUBLE ANGLE QUOTATION MARK
+  0xbb, // » // RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK
+  0xc0, // À // LATIN CAPITAL LETTER A WITH GRAVE
+  0xc2, // Â // LATIN CAPITAL LETTER A WITH CIRCUMFLEX
+  0xc4, // Ä // LATIN CAPITAL LETTER A WITH DIAERESIS
+  0xc7, // Ç // LATIN CAPITAL LETTER C WITH CEDILLA
+  0xc8, // È // LATIN CAPITAL LETTER E WITH GRAVE
+  0xc9, // É // LATIN CAPITAL LETTER E WITH ACUTE
+  0xca, // Ê // LATIN CAPITAL LETTER E WITH CIRCUMFLEX
+  0xcb, // Ë // LATIN CAPITAL LETTER E WITH DIAERESIS
+  0xce, // Î // LATIN CAPITAL LETTER I WITH CIRCUMFLEX
+  0xcf, // Ï // LATIN CAPITAL LETTER I WITH DIAERESIS
+  0xd4, // Ô // LATIN CAPITAL LETTER O WITH CIRCUMFLEX
+  0xd6, // Ö // LATIN CAPITAL LETTER O WITH DIAERESIS
+  0xd9, // Ù // LATIN CAPITAL LETTER U WITH GRAVE
+  0xdb, // Û // LATIN CAPITAL LETTER U WITH CIRCUMFLEX
+  0xdc, // Ü // LATIN CAPITAL LETTER U WITH DIAERESIS
+  0xe0, // à // LATIN SMALL LETTER A WITH GRAVE
+  0xe2, // â // LATIN SMALL LETTER A WITH CIRCUMFLEX
+  0xe4, // ä // LATIN SMALL LETTER A WITH DIAERESIS
+  0xe7, // ç // LATIN SMALL LETTER C WITH CEDILLA
+  0xe8, // è // LATIN SMALL LETTER E WITH GRAVE
+  0xe9, // é // LATIN SMALL LETTER E WITH ACUTE
+  0xea, // ê // LATIN SMALL LETTER E WITH CIRCUMFLEX
+  0xeb, // ë // LATIN SMALL LETTER E WITH DIAERESIS
+  0xee, // î // LATIN SMALL LETTER I WITH CIRCUMFLEX
+  0xef, // ï // LATIN SMALL LETTER I WITH DIAERESIS
+  0xf4, // ô // LATIN SMALL LETTER O WITH CIRCUMFLEX
+  0xf6, // ö // LATIN SMALL LETTER O WITH DIAERESIS
+  0xf9, // ù // LATIN SMALL LETTER U WITH GRAVE
+  0xfb, // û // LATIN SMALL LETTER U WITH CIRCUMFLEX
+  0xfc, // ü // LATIN SMALL LETTER U WITH DIAERESIS
+  0xff, // ÿ // LATIN SMALL LETTER Y WITH DIAERESIS
+  0x152, // Œ // LATIN CAPITAL LIGATURE OE
+  0x153, // œ // LATIN SMALL LIGATURE OE
+  0x178, // Ÿ // LATIN CAPITAL LETTER Y WITH DIAERESIS
+  0x20ac, // € // EURO SIGN
+};
+
 int NumberOfSimpleCodePoints = sizeof(SimpleCodePoints)/sizeof(SimpleCodePoints[0]);
 int NumberOfExtendedCodePoints = sizeof(ExtendedCodePoints)/sizeof(ExtendedCodePoints[0]);
+int NumberOfFrenchPrecomposedCodePoints = sizeof(FrenchPrecomposedCodePoints)/sizeof(FrenchPrecomposedCodePoints[0]);
 
 #endif

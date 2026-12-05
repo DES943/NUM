@@ -101,3 +101,16 @@ simple_kandinsky_src = $(kandinsky_src)
 $(eval $(call raster_font,SmallFont,SmallFontSimple,0,12,7,14))
 $(eval $(call raster_font,LargeFont,LargeFontSimple,0,16,10,18))
 endif
+
+# NUM : petite police 6×10 de l'application Chat (misc-fixed 6x10, domaine
+# public). Police bitmap BDF, avec le jeu étendu et les lettres françaises
+# précomposées (jeu 2 du rasteriseur). Seulement dans l'OS, pas dans le bootloader.
+default_kandinsky_src += kandinsky/fonts/TinyFont.bdf
+
+$(eval $(call rule_for, \
+  RASTER, \
+  kandinsky/fonts/TinyFont.cpp, \
+  kandinsky/fonts/TinyFont.bdf $$(RASTERIZER), \
+  $$(RASTERIZER) $$< 2 10 10 6 10 TinyFont $$@ $(if $(HAS_LIBPNG),$$(basename $$@).png), \
+  global \
+))

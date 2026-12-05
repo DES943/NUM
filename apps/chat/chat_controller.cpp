@@ -67,6 +67,7 @@ void ChatController::addMessage(const char * text, bool fromMe) {
   }
   m_state.history[m_state.count].fromMe = fromMe;
   strlcpy(m_state.history[m_state.count].text, text, sizeof(m_state.history[0].text));
+  Utf8::composeFrench(m_state.history[m_state.count].text);
   m_state.count++;
   // Si on a remonte dans le fil, on reste sur les memes messages
   if (m_state.scroll > 0 && m_state.scroll < m_state.count - 1) {

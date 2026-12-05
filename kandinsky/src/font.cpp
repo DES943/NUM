@@ -162,8 +162,8 @@ KDFont::GlyphIndex KDFont::indexForCodePoint(CodePoint c) const {
     return endPair->glyphIndex();
   }
   NoMatchingGlyph:
-  assert(ExtendedCodePoints[IndexForReplacementCharacterCodePoint] == 0xFFFD);
-  return IndexForReplacementCharacterCodePoint;
+  assert(m_replacementGlyphIndex != IndexForReplacementCharacterCodePoint || ExtendedCodePoints[IndexForReplacementCharacterCodePoint] == 0xFFFD);
+  return m_replacementGlyphIndex;
 #endif
 }
 
@@ -171,8 +171,8 @@ bool KDFont::CanBeWrittenWithGlyphs(const char * text) {
   UTF8Decoder decoder(text);
   CodePoint cp = decoder.nextCodePoint();
   while(cp != UCodePointNull) {
-    if (LargeFont->indexForCodePoint(cp) == KDFont::IndexForReplacementCharacterCodePoint
-     || SmallFont->indexForCodePoint(cp) == KDFont::IndexForReplacementCharacterCodePoint)
+    if (LargeFont->indexForCodePoint(cp) == LargeFont->replacementGlyphIndex()
+     || SmallFont->indexForCodePoint(cp) == SmallFont->replacementGlyphIndex())
     {
       return false;
     }

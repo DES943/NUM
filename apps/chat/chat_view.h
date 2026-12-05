@@ -23,7 +23,7 @@ private:
   static constexpr int k_maxLines = 8;
   static constexpr KDCoordinate k_margin = 4;
   static constexpr KDCoordinate k_padding = 3;
-  static constexpr KDCoordinate k_inputHeight = 26;
+  static constexpr KDCoordinate k_inputHeight = 20;
   static constexpr KDCoordinate k_statusWidth = 12;  // pastille d'etat a gauche
 
   static int wrap(const char * text, int maxGlyphsPerLine, Line lines[], int maxLines);
