@@ -163,6 +163,9 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
       if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
         // If we are in exam mode, we don't switch to usb connected app
         didProcessEvent = true;
+      } else if (Ion::USB::Chat::isActive()) {
+        // L'application Discussion gere elle-meme l'USB : pas de mode DFU
+        didProcessEvent = true;
       } else if (switchTo(usbConnectedAppSnapshot())) {
         Ion::USB::DFU(true);
         // Update LED when exiting DFU mode

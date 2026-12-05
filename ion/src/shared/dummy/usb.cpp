@@ -24,5 +24,15 @@ void enable() {
 void disable() {
 }
 
+namespace Chat {
+void start(void *, unsigned int) {}
+void stop() {}
+bool isActive() { return false; }
+void poll(int) {}
+bool hostIsConnected() { return false; }
+bool send(const char *) { return false; }
+bool receive(char *, unsigned int) { return false; }
+}
+
 }
 }

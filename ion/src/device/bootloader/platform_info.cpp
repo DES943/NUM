@@ -123,10 +123,10 @@ const UserlandHeader __attribute__((section(".userland_header"), used)) k_userla
   .m_externalAppsRAMStart = externalAppsRAMStart,
   .m_externalAppsRAMEnd = externalAppsRAMEnd,
   #else
-  .m_externalAppsFlashStart = 0xFFFFFFFF,
+  .m_externalAppsFlashStart = reinterpret_cast<uint32_t *>(0xFFFFFFFF),
   .m_externalAppsFlashEnd = 0xFFFFFFFF,
-  .m_externalAppsRAMStart = 0xFFFFFFFF,
-  .m_externalAppsRAMEnd = 0xFFFFFFFF,
+  .m_externalAppsRAMStart = reinterpret_cast<const uint8_t *>(0xFFFFFFFF),
+  .m_externalAppsRAMEnd = reinterpret_cast<const uint8_t *>(0xFFFFFFFF),
   #endif
   .m_footer = Magic,
   .m_omegaMagicHeader = OmegaMagic,
