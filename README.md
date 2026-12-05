@@ -1,534 +1,218 @@
-<p align="center"><img src="https://github.com/TildeEthDoUsPart/UpsilonDesign/blob/89a15953ae128aef8aa7d066dcaaf8d5c70f02a5/UPSILogo.png" /></p>
+# NUM — OS personnalisé pour NumWorks (basé sur Upsilon)
 
-<p align="center">
-  <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/"><img alt="cc by-nc-sa 4.0" src="https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-525252.svg?labelColor=292929&logo=creative%20commons&style=for-the-badge" /></a>
-  <a href="https://github.com/UpsilonNumworks/Upsilon/issues"><img alt="Issues" src="https://img.shields.io/github/issues/UpsilonNumworks/Upsilon.svg?labelColor=292929&logo=git&style=for-the-badge" /></a>
-  <br/>
-  <a href="https://discord.gg/hnEqPzAJzn"><img alt="Discord" src="https://img.shields.io/discord/663420259851567114?color=blue&labelColor=292929&label=chat%20-%20discord&logo=discord&style=for-the-badge" /></a>
-</p>
-
-> 🇫🇷 Vous ne comprenez pas l'anglais ? Vous êtes francophone ? Regardez le [*LISEZ-MOI* français](./README.fr.md) ! 🇫🇷
-
-## About
-
-Upsilon is a fork of Omega, an user-made OS that runs on the NumWorks calculator, which brings many features to it, but was discontinued because of a policy change from NumWorks. Upsilon is for the people who want to see a future for user-made OSes for NumWorks, even after the closure and archiving of Omega.
-
-### Some new features
-
-- Enhancements for the Kandinsky python module
-- Support for wallpapers
-- External apps
-- A custom theme
-- Operator overload for python
-- Improvements for the Periodic table application
-- *And everything that has been added to Omega before its termination!* [See Omega's changelog here](https://github.com/Omega-Numworks/Omega/wiki/Changelog) | [Main Omega features + screenshots](https://github.com/Omega-Numworks/Omega/wiki/Main-features).
-
-<br>
-
-## Installation
-
-### Installer
-
-Go to the [Upsilon website](https://getupsilon.web.app/) to the "Install" section.
-If your calculator is recognized, contains a version of Epsilon lower than 16 and your browser accepts WebUSB, the page will suggest you to install Upsilon.
-Do not disconnect your calculator until the installation is complete.
-
-### Manual
-
- *You can refer to this [website](https://www.numworks.com/resources/engineering/software/build/) for the first step if you get errors.*
-
-### 1. Install SDK
-
-<br>
-
-<details>
-
-<summary><b>1.1 Linux</b></summary>
-
-<br>
-
-<details>
-
-<summary>Debian or Ubuntu</summary>
-
-<br>
-
-You just have to install dependencies by running these command with superuser privileges in a Terminal:
-
-```bash
-apt-get install build-essential git imagemagick libx11-dev libxext-dev libfreetype6-dev libpng-dev libjpeg-dev pkg-config gcc-arm-none-eabi binutils-arm-none-eabi
-```
-
-And there you can go to step 2!
-
-<br>
-
-</details>
-
-<details>
-
-<summary>Fedora</summary>
-
-<br>
-
-To install all dependencies:
-
-```bash
-dnf install make automake gcc gcc-c++ kernel-devel git ImageMagick libX11-devel libXext-devel freetype-devel libpng-devel libjpeg-devel pkg-config arm-none-eabi-gcc-cs arm-none-eabi-gcc-cs-c++
-```
-
-<br>
-
-</details>
-
-<details>
-
-<summary>Nix or Nixos</summary>
-
-<br>
-
-To install all dependencies:
-
-```bash
-nix-shell -p gcc libpng libjpeg xorg.libX11 pkg-config freetype xorg.libXext python3 imagemagick python310Packages.lz4 python310Packages.pypng python310Packages.pypng gcc-arm-embedded
-```
-
-<br>
-
-</details>
-
-<br>
-
-</details>
-
-<details>
-
-<summary><b>1.2 Mac</b></summary>
-
-<br>
-
-It's recommended to use [Homebrew](https://brew.sh/). Once it's installed, just run:
-
-```bash
-brew install freetype imagemagick libpng libusb pkg-config python3
-python3 -m venv .venv
-.venv/bin/pip3 install setuptools lz4 pypng stringcase
-```
-
-and all dependencies will be installed.
-
-<br>
-
-And there you can go to step 2!
-
-<br>
-
-</details>
-
-<details>
-
-<summary><b>1.3 Windows</b></summary>
-
-<br>
-
-<details>
-
-<summary>With Msys2/Mingw (officialized by NumWorks but with a lot of bugs)</summary>
-
-[Msys2](https://www.msys2.org/) environment is recommended by NumWorks to get most of the required tools on Windows easily. It's where you'll paste all the commands of this tutorial. Once it's installed, paste these commands into the Msys2 terminal.
-
-```bash
-pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-freetype mingw-w64-x86_64-pkg-config mingw-w64-x86_64-libusb git make python
-echo "export PATH=/mingw64/bin:$PATH" >> .bashrc
-```
-
-Next, you'll need to install the [GCC toolchain for ARM](https://developer.arm.com/tools-and-software/open-source-software/developer-tools/gnu-toolchain/gnu-rm/downloads). When prompted for an install location, choose `C:\msys64\home\User\gcc-arm\`. You'll then need to add this folder to your $PATH. Just enter:
-
-```bash
-echo "export PATH=$PATH:$HOME/gcc-arm/bin" >> .bashrc
-```
-
-Just restart terminal and you can go to step 2!
-
-</details>
-
-<details>
-
-<summary>With WSL 2</summary>
-
-You need a Windows version >= 1903.
-
-#### WSL Installation
-
-1. Use simultaneously Win + X keys and then click on "admin powershell".
-
-```powershell
-dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
-```
-
-This command activate WSL functionalities.
-
-```powershell
-dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
-```
-
-This one allows virtual machines developed by Microsoft.
-
-2. Restart your computer.
-
-3. Download [this file](https://wslstorestorage.blob.core.windows.net/wslblob/wsl_update_x64.msi) and follow instructions.
-
-4. Now open powershell admin like before and type:
-
-```powershell
-wsl --set-default-version 2
-```
-
-5. Download [Ubuntu](https://www.microsoft.com/store/apps/9n6svws3rx71) from Microsoft store.
-
-WSL is now installed.
-
-6. Then Install GCC cross compiler for ARM. In your Ubuntu teminal, run:
-<!-- TODO: Test if `wsl --install` works better, and if WSL2 has not became the
-default -->
-
-```bash
-sudo apt-get update
-sudo apt-get install build-essential git imagemagick libx11-dev libxext-dev libfreetype6-dev libpng-dev libjpeg-dev pkg-config gcc-arm-none-eabi binutils-arm-none-eabi
-```
-
-### Usbipd installation to connect your calculator
-
-If you want to connect to the calculator, you have to connect to install this
-[tool](https://github.com/dorssel/usbipd-win/releases/download/v5.0.0/usbipd-win_5.0.0_x64.msi).
-This will allow you to connect WSL to the calculator through internet. Follow
-the on screen information to install.
-
-#### Ubuntu
-
-1. In a WSL Ubuntu command prompt, type:
-
-```bash
-sudo apt install linux-tools-generic hwdata
-```
-
-<!-- 2. Edit /etc/sudoers so that root can find the usbip command. On Ubuntu, run this command.
-
-```bash
-sudo visudo
-```
-
-3. Add `/usr/lib/linux-tools/5.4.0-77-generic` to the beginning of secure_path. After editing, the line should look similar to this.
-`Defaults secure_path="/usr/lib/linux-tools/5.4.0-77-generic:/usr/local/sbin:..."` -->
-
-#### Debian
-
-1. If you use Debian for your WSL distro, use this command instead:
-
-```bash
-sudo apt install usbip hwdata usbutils
-```
-
-And that's all for installation and set up.
-
-### To connect your calculator
-
-1. Open an admin PowerShell and type:
-
-```powershell
-usbipd list
-```
-
-This will list your USB devices connected. Look at the BUSID column and remember the one for your calculator (it should be called "Numworks Calculator").
-2. Now run this command replacing `<BUSID>` by your calculator's USB port id:
-
-```powershell
-usbipd bind --busid <BUSID>
-usbipd attach --wsl --busid <BUSID>
-
-```
-
-It will ask you to type your WSL's password and will connect your calculator to WSL.
-
-You can now go to step 2!
-
-</details>
-
-</details>
-
-<br>
-
-### 2. Set up repo
-
-Clone repo and use 'upsilon-dev' branch by pasting these two commands:
-
-```bash
-git clone --recursive https://github.com/UpsilonNumworks/Upsilon.git
-cd Upsilon
-git checkout upsilon-dev
-```
-
-<br>
-
-### 3. Choose the target
-
-<details>
-
-<summary><b>Model n0100</b></summary>
-
-(note: you can change the `EPSILON_I18N=en` flag to `fr`, `nl`, `pt`, `it`, `de`, `es` or `hu`).
-
-```bash
-make MODEL=n0100 clean
-make MODEL=n0100 EPSILON_I18N=en OMEGA_USERNAME="{Your name, max 15 characters}" -j$(nproc)
-```
-
-Now, run either:
-
-```bash
-make MODEL=n0100 epsilon_flash
-```
-
-to directly flash the calculator after pressing simultaneously `reset` and `6` buttons and plugging in.
-
-<br>
-
-or:
-
-```bash
-make MODEL=n0100 OMEGA_USERNAME="" binpack -j$(nproc)
-```
-
-to make binpack which you can flash to the calculator from [TI-Planet's WebDFU](https://ti-planet.github.io/webdfu_numworks/n0100/). Binpacks are a great way to share a custom build of Upsilon to friends.
-
-</details>
-
-<details>
-
-<summary><b>Model n0110</b></summary>
-
-The bootloader allows you to install 2 firmwares in separated "slots". If so, external apps won't have all the space but half. Bootloader will allow use of all of the memory if only one slot is flashed. In legacy mode, external apps use all the space available.
-
-<details>
-<summary>Bootloader</summary>
-
-Your calculator must already have been flashed with [Upsilon](https://getupsilon.web.app)'s or [Omega](https://getomega.dev)'s bootloader.
-Then, build with:
-
-```bash
-make clean
-make OMEGA_USERNAME="{Your name, max 15 characters}" -j$(nproc)
-```
-
-Now, run either:
-
-```bash
-make epsilon.A_flash
-```
-
-to directly flash the calculator into the current slot, or thought bootloader's slot flasher with RESET, then 4 (flash), and 1 (flash slots) for other slots.
-
-<br>
-
-or:
-
-```bash
-make OMEGA_USERNAME="" binpack -j$(nproc)
-```
-
-to make binpack which you can flash to the calculator from [TI-Planet's webDFU](https://ti-planet.github.io/webdfu_numworks/n0110/). You'll find them at `output/release/device/bootloader/`. Binpacks are a great way to share a custom build of Upsilon to friends.
-</details>
-
-
-
-<details>
-<summary>Model N0110 legacy (deprecated, use bootloader instead for Epsilon protection)</summary>
-
-```bash
-make MODEL=n0110 clean
-make MODEL=n0110 OMEGA_USERNAME="{Your name, max 15 characters}" -j$(nproc)
-```
-
-Now, run either:
-
-```bash
-make MODEL=n0110 epsilon_flash
-```
-
-to directly flash the calculator after pressing simultaneously `reset` and `6` buttons and plugging in.
-
-<br>
-
-or:
-
-```bash
-make MODEL=n0110 OMEGA_USERNAME="" binpack -j$(nproc)
-```
-
-to make binpack which you can flash to the calculator from [Ti-Planet's WebDFU](https://ti-planet.github.io/webdfu_numworks/n0110/). You'll find them at `output/release/device/bootloader/`. Binpacks are a great way to share a custom build of Upsilon to friends.
-</details>
-
-</details>
-
-
-<details>
-
-<summary><b>Native simulator</b></summary>
-
-Run this command:
-```bash
-make clean
-```
-You can either build using the following command that will automatically detect your platform:
-```bash
-make PLATFORM=simulator
-```
-or, choose the command corresponding to your platform:
-```bash
-make PLATFORM=simulator TARGET=android
-make PLATFORM=simulator TARGET=ios
-make PLATFORM=simulator TARGET=macos
-make PLATFORM=simulator TARGET=web
-make PLATFORM=simulator TARGET=windows
-make PLATFORM=simulator TARGET=3ds
-```
-
-You'll find simulator files in `output/release/simulator/`.
-
-</details>
-
-
-<details>
-
-<summary><b>Web simulator</b></summary>
-
-First, install emsdk :
-
-```bash
-git clone https://github.com/emscripten-core/emsdk.git
-cd emsdk
-./emsdk install 4.0.22
-./emsdk activate 4.0.22
-source emsdk_env.sh
-```
-
-Then, compile Upsilon :
-
-```bash
-make clean
-make PLATFORM=simulator TARGET=web OMEGA_USERNAME="{Your name, max 15 characters}" -j$(nproc)
-```
-
-The simulator is now in `output/release/simulator/web/simulator.zip`
-
-</details>
-
-<details>
-
-<summary><b>3DS Simulator</b></summary>
-
-You need devkitPro and devkitARM installed and in your path (instructions [here](https://devkitpro.org/wiki/Getting_Started))
-
-```bash
-git clone --recursive https://github.com/UpsilonNumworks/Upsilon.git
-cd Upsilon
-git checkout upsilon-dev
-make PLATFORM=simulator TARGET=3ds -j$(nproc)
-```
-
-You can then put epsilon.3dsx on a SD card to run it from the HBC or use 3dslink to launch it over the network:
-
-```bash
-3dslink output/release/simulator/3ds/epsilon.3dsx -a <3DS' IP ADDRESS>
-```
-
-</details>
-
-<details>
-
-<summary><b>Android Simulator</b></summary>
-
-Make sure you have JDK 25 installed.
-Then, download the Android toolchain r27d as following :
-```
-export ANDROID_HOME=$PWD/android-sdk
-wget -nv https://gitlab.com/fdroid/sdkmanager/-/raw/master/sdkmanager.py
-python3 sdkmanager.py --licenses
-python3 sdkmanager.py --install "ndk-bundle;r27d"
-```
-All you have to do is run this command to compile Upsilon.
-```
-make -j$(nproc) PLATFORM=simulator TARGET=android
-```
-The compiled file named `epsilon.apk` will be the one to install on the phone from your file manager. Should work on Android 5+.
-
-</details>
-
-<details>
-  <summary><b>Casio fx-CG-series Port</b></summary>
-
-First, install gint and fxsdk along with a cross compiler for the calculator. There are instructions for this (in French, but Google Translate works well enough) [here](https://www.planet-casio.com/Fr/forums/topic16614-last-giteapc-installer-et-mettre-a-jour-automatiquement-des-projets-gitea.html).
-
-Next:
-```bash
-git clone --recursive https://github.com/UpsilonNumworks/Upsilon.git
-cd Upsilon
-git checkout upsilon-dev
-make PLATFORM=simulator TARGET=fxcg -j$(nproc)
-```
-Then copy the file at `./output/release/simulator/fxcg/epsilon.g3a` to the calculator over USB.
-
-</details>
-
-Important: Don't forget the `--recursive` tag, because Upsilon relies on submodules.
-Also, you can change the number of processes that run in parallel during the build by changing the value of the `-j` flag.
-Don't forget to put your pseudo instead of `{your pseudo, max 15 char}`. If you don't want one, just remove the `OMEGA_USERNAME=""` argument.
-
-<br>
-
-If you need help, you can join our Discord server here : <https://discord.gg/NFvzdCBTQn>
-
-<a href="https://discord.gg/NFvzdCBTQn"><p align="center"><img alt="Omega Banner Discord" src="https://user-images.githubusercontent.com/12123721/86287349-54ef5800-bbe8-11ea-80c1-34eb1f93eebd.png" /></p></a>
+Projet perso à deux : une version modifiée d'**Upsilon** pour la calculatrice **NumWorks N0110**, avec à terme un module matériel qui permet aux calculatrices de communiquer entre elles et d'accéder au Wi-Fi.
 
 ---
 
-## Useful links
+## 1. À quoi sert ce projet
 
-- [Upsilon external (to install additional apps and wallpapers)](https://upsilonnumworks.github.io/Upsilon-External/)
-- [Ulab documentation](https://micropython-ulab.readthedocs.io/en/latest/)
+### Deux OS sur la même calculatrice
+La calculatrice utilise le **bootloader d'Upsilon**, qui permet d'avoir deux systèmes installés en parallèle et de choisir lequel démarrer :
 
-## Contributing
+| Slot | OS | Usage |
+|---|---|---|
+| **A** | **NUM** (notre Upsilon modifié) | usage quotidien, nos apps, nos expérimentations |
+| **B** | **Epsilon 26.4.1** (OS officiel NumWorks, non modifié) | examens |
 
-To contribute, please refer to [Omega's Wiki](https://github.com/Omega-Numworks/Omega/wiki/Contributing), the same rules apply here.
+Pour un examen, on démarre sur le **slot B** : c'est l'OS officiel, avec son mode examen d'origine. Notre code n'y touche pas.
 
-## Related repositories
+### Le module de communication (en cours)
+L'idée est de brancher sur le port USB de la calculatrice un petit module :
 
-Here are the main links toward Omega's different websites and repositories, that have been used for the creation of Upsilon.
+- un **Raspberry Pi Zero 2 WH** ;
+- une **batterie externe** pour l'alimenter.
 
-- [Omega Themes](https://github.com/Omega-Numworks/Omega-Themes)
-- [Omega Website](https://github.com/Omega-Numworks/Omega-Website)
-- [Omega RPN `APP`](https://github.com/Omega-Numworks/Omega-RPN)
-- [Omega Atomic `APP`](https://github.com/Omega-Numworks/Omega-Atomic)
-- [Omega Design](https://github.com/Omega-Numworks/Omega-Design)
-- [Omega Discord Bot](https://github.com/Omega-Numworks/Omega-Discord-Bot)
-- [Omega App Template `BETA`](https://github.com/Omega-Numworks/Omega-App-Template)
-- [External Apps](https://github.com/Omega-Numworks/External-Apps)
+```
+ ┌────────────┐   câble USB   ┌──────────────────┐   Bluetooth / Wi-Fi   ┌──────────────────┐   câble USB   ┌────────────┐
+ │ NumWorks A │ ◄───────────► │ Module A (Pi 0 2)│ ◄───────────────────► │ Module B (Pi 0 2)│ ◄───────────► │ NumWorks B │
+ └────────────┘               └──────────────────┘                       └──────────────────┘               └────────────┘
+                                       │
+                                       ▼
+                                 Wi-Fi / Internet
+```
 
-## About Epsilon
+La calculatrice discute avec son module par le câble, et le module se charge de la partie sans fil : liaison avec une autre calculatrice équipée du même module (Bluetooth ou Wi-Fi) et connexion au Wi-Fi.
 
-Upsilon is a fork of Omega, after the project's discontinuation.
+### Feuille de route
+- [x] **Étape 1** — OS personnalisé dans le slot A + application **Chat** (`apps/chat`) et liaison USB côté calculatrice (`ion/src/device/shared/usb/chat*`).
+- [ ] **Étape 2** — Module Raspberry Pi Zero 2 WH : liaison USB calculatrice ↔ module, puis module ↔ module en Bluetooth / Wi-Fi, puis accès Wi-Fi.
+- [ ] **Étape 3** — Bibliothèques **Python** pour utiliser la liaison câble / Bluetooth / Wi-Fi directement depuis l'application Python de la calculatrice.
 
-Omega is a fork of Epsilon, a high-performance graphing calculator operating system. It includes eight apps that cover the high school mathematics curriculum.
+> ⚠️ Pendant un examen : démarrer sur le **slot B** (Epsilon officiel) et **débrancher le module**.
 
-You can try Epsilon straight from your browser in the [online simulator](https://www.numworks.com/simulator/).
+---
 
-## License
+## 2. Installation (Mac)
 
-NumWorks is a registered trademark of NumWorks SAS, 24 Rue Godot de Mauroy, 75009 Paris, France.
-Nintendo and Nintendo 3DS are registered trademarks of Nintendo of America Inc, 4600 150th Ave NE, Redmond, WA 98052, USA.
-Casio is a registered trademark of Casio Computer Co., Ltd. CORPORATION JAPAN 6-2, Hon-machi 1-chome Shibuya-ku, Tokyo JAPAN 151-8543.
-NumWorks SAS, Nintendo of America Inc and Casio aren't associated in any shape or form with this project.
+### Outils (une seule fois)
+```bash
+xcode-select --install
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+brew install numworks/tap/arm-none-eabi-gcc libpng freetype pkg-config imagemagick python3 gh
+gh auth login
+```
 
-- NumWorks Epsilon is released under a [CC BY-NC-SA License](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode).
-- Omega is released under a [CC BY-NC-SA License](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode).
-- Upsilon is released under a [CC BY-NC-SA License](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode).
+### Récupérer le projet
+```bash
+cd ~/Desktop
+git clone --recursive https://github.com/DES943/NUM.git
+cd NUM
+git remote add upstream https://github.com/UpsilonNumworks/Upsilon.git
+python3 -m venv .venv
+source .venv/bin/activate
+pip install lz4 pypng stringcase
+chmod +x scripts/*.sh
+```
+
+> `--recursive` est indispensable : Upsilon utilise des sous-modules Git.
+> Si le dossier `NUM` est déplacé, supprimer `.venv` et refaire les 3 dernières commandes Python (le venv contient des chemins absolus).
+> Le projet est dans `~/Desktop/NUM` (Bureau). Vérifier que le Bureau **n'est pas synchronisé par iCloud** (Réglages Système > ton nom > iCloud > iCloud Drive > « Dossiers Bureau et Documents » décoché), sinon iCloud ralentit tout et peut abîmer le dépôt Git.
+
+---
+
+## 3. Routine de travail
+
+```bash
+cd ~/Desktop/NUM
+source .venv/bin/activate      # à faire dans CHAQUE nouveau terminal → (.venv) s'affiche
+git pull                       # récupérer le travail poussé depuis un autre PC
+code .                         # ouvrir dans VS Code (brew install --cask visual-studio-code)
+```
+
+1. Modifier le code.
+2. Tester dans le simulateur : `./scripts/build-simu.sh --run --no-push`
+3. Sauvegarder sur GitHub quand ça marche :
+   ```bash
+   git add -A
+   git commit -m "Chat : description courte du changement"
+   git push
+   ```
+4. Installer sur la calculatrice : `./scripts/build-device.sh` puis flash (voir §5).
+
+---
+
+## 4. Compiler
+
+### Avec les scripts (recommandé)
+| Commande | Effet |
+|---|---|
+| `./scripts/build-simu.sh` | compile le simulateur macOS, le zippe dans `builds/simulator/`, commit + push |
+| `./scripts/build-simu.sh --run` | idem, puis lance le simulateur |
+| `./scripts/build-simu.sh --run --no-push` | compile et lance, **sans** envoyer sur GitHub (pour les tests) |
+| `./scripts/build-device.sh` | compile le firmware N0110, copie dans `builds/device/n0110/`, commit + push |
+| `./scripts/build-device.sh --no-push` | idem sans envoyer sur GitHub |
+| `MODEL=n0100 ./scripts/build-device.sh` | firmware pour une N0100 |
+
+Le nom affiché sur la calculatrice se règle dans `scripts/build-device.sh` (variable `USERNAME`, 15 caractères max).
+Les scripts sont écrits pour **macOS**.
+
+### À la main
+```bash
+make PLATFORM=simulator -j8                              # simulateur
+make MODEL=n0110 OMEGA_USERNAME="Martin" binpack -j8     # firmware (binpack)
+make clean                                               # nettoyer le firmware
+make PLATFORM=simulator clean                            # nettoyer le simulateur
+```
+
+### Où sont les fichiers
+| Dossier | Contenu | Sur GitHub ? |
+|---|---|---|
+| `output/` | fichiers de compilation temporaires | non |
+| `builds/simulator/` | simulateur zippé | oui |
+| `builds/device/n0110/` | firmware à flasher | oui |
+
+La première compilation prend plusieurs minutes ; les suivantes ne recompilent que ce qui a changé.
+
+---
+
+## 5. Installer sur la calculatrice
+
+Prérequis : le **bootloader Upsilon** est déjà installé sur la calculatrice.
+
+1. Compiler : `./scripts/build-device.sh`
+2. Brancher la calculatrice en USB et la mettre en mode bootloader / mise à jour.
+3. Ouvrir le **webDFU de TI-Planet** dans **Chrome ou Edge** (Safari ne gère pas WebUSB).
+4. Sélectionner le fichier de `builds/device/n0110/` et le flasher dans le **slot A**.
+5. **Ne pas toucher au slot B** (Epsilon 26.4.1 officiel).
+6. Fermer les autres pages qui peuvent parler à la calculatrice (ex. my.numworks.com), sinon le flash échoue.
+
+Ne jamais débrancher la calculatrice pendant un flash.
+
+---
+
+## 6. Organisation du code
+
+| Dossier | Rôle |
+|---|---|
+| `apps/` | les applications, une par dossier |
+| `apps/chat/` | **notre app Chat** |
+| `build/config.mak` | liste des apps compilées (`EPSILON_APPS`) — une nouvelle app doit y être ajoutée |
+| `ion/` | accès au matériel (clavier, écran, USB, batterie) |
+| `ion/src/device/shared/usb/chat*` | **notre liaison USB pour le Chat** |
+| `escher/` | boîte à outils d'interface (vues, listes, menus) |
+| `kandinsky/` | dessin bas niveau (pixels, texte, couleurs) |
+| `poincare/` | moteur de calcul formel |
+| `python/` | MicroPython (étape 3 : nos bibliothèques iront ici) |
+| `themes/` | thèmes et icônes |
+| `scripts/` | nos scripts de build |
+| `builds/` | nos builds publiés |
+
+### L'app Chat
+| Fichier | Rôle |
+|---|---|
+| `app.cpp/.h` | point d'entrée de l'app |
+| `chat_controller.*` | logique (saisie, envoi, réception) |
+| `chat_view.*` | affichage |
+| `chat_state.h` | état de la conversation |
+| `transport.h` | interface commune à tous les modes de transport |
+| `usb_transport.h` | transport par câble USB (calculatrice réelle → module) |
+| `tcp_transport.*` | transport TCP (simulateur) |
+| `loopback_transport.h` | transport de test en boucle locale |
+| `utf8.h` | gestion du texte UTF-8 |
+| `base.*.i18n` | textes traduits (un fichier par langue) |
+| `chat_icon.png` | icône |
+
+Ajouter un nouveau mode de liaison = implémenter l'interface de `transport.h`.
+
+---
+
+## 7. Git — aide-mémoire
+
+| Besoin | Commande |
+|---|---|
+| voir ce qui a changé | `git status` / `git diff` |
+| historique | `git log --oneline` |
+| sauvegarder | `git add -A && git commit -m "message" && git push` |
+| récupérer le travail de l'autre | `git pull` |
+| annuler les modifs d'un fichier | `git restore chemin/du/fichier` |
+| tester une idée sans risque | `git switch -c essai` (retour : `git switch upsilon-dev`) |
+| récupérer les nouveautés d'Upsilon officiel | `git fetch upstream && git merge upstream/upsilon-dev && git push` |
+
+Remotes :
+- `origin` → notre dépôt `DES943/NUM` (on y pousse) ;
+- `upstream` → Upsilon officiel (lecture seule).
+
+Branche principale : `upsilon-dev`.
+
+À deux : toujours faire `git pull` avant de commencer et `git push` à la fin, pour éviter les conflits.
+
+---
+
+## 8. Dépannage
+
+| Problème | Solution |
+|---|---|
+| `No module named lz4` (ou pypng, stringcase) | `source .venv/bin/activate` oublié |
+| `arm-none-eabi-gcc: command not found` | fermer et rouvrir le terminal (PATH Homebrew) |
+| erreurs de compilation bizarres après un `git pull` ou une grosse modif | `make clean` (ou `make PLATFORM=simulator clean`) puis recompiler |
+| `error: externally-managed-environment` avec pip | installer les paquets **dans** le venv, pas avec le pip système |
+| `git push` rejeté | `git pull` puis `git push` |
+| sous-modules vides après un clone | `git submodule update --init --recursive` |
+| le flash échoue | fermer my.numworks.com et les autres onglets WebUSB, utiliser Chrome/Edge |
+| `builds/` vide après une compilation réussie | vérifier où le build a été généré : `ls -R output/release \| head -50` |
+
+---
+
+## Crédits
+
+Basé sur [Upsilon](https://github.com/UpsilonNumworks/Upsilon), lui-même dérivé d'Omega et d'Epsilon (NumWorks). Projet personnel, non commercial, sous la même licence que Upsilon (CC BY-NC-SA 4.0).
