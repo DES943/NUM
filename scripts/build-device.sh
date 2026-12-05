@@ -1,33 +1,43 @@
 #!/bin/bash
-# Compile Upsilon pour la calculatrice et pousse le résultat dans builds/device/ sur GitHub.
-# Usage : ./scripts/build-device.sh            (N0110 par défaut)
-#         MODEL=n0100 ./scripts/build-device.sh
-#         ./scripts/build-device.sh --no-push   (compile sans envoyer sur GitHub)
+# Compile NUM pour le slot A du bootloader Upsilon (N0110) et copie epsilon.A.bin dans builds/device/slotA/.
+# Usage : ./scripts/build-device.sh          (compile, sans envoyer sur GitHub)
+#         ./scripts/build-device.sh --push   (compile, puis commit + push sur GitHub)
 set -e
 
-MODEL="${MODEL:-n0110}"
+PUSH=0
+for arg in "$@"; do
+  case "$arg" in
+    --push) PUSH=1 ;;
+    --no-push) ;;  # ancien comportement, accepté pour compatibilité
+    *) echo "Option inconnue : $arg" >&2; exit 1 ;;
+  esac
+done
+
 USERNAME="${OMEGA_USERNAME:-Martin}"        # 15 caractères max, affiché sur la calculatrice
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="$ROOT/builds/device/$MODEL"
+DEST="$ROOT/builds/device/slotA"
+BIN="output/release/device/bootloader/epsilon.A.bin"
 
 cd "$ROOT"
 [ -f .venv/bin/activate ] && source .venv/bin/activate
 
-echo "==> Compilation Upsilon ($MODEL)..."
-touch .build-marker
-make MODEL="$MODEL" OMEGA_USERNAME="$USERNAME" binpack -j"$(sysctl -n hw.ncpu)"
+echo "==> Compilation de NUM pour le slot A..."
+make MODEL=bootloader OMEGA_USERNAME="$USERNAME" epsilon.A.bin -j"$(sysctl -n hw.ncpu)"
+
+if [ ! -f "$BIN" ]; then
+  echo "Fichier introuvable : $BIN" >&2
+  exit 1
+fi
 
 echo "==> Copie dans $DEST"
 rm -rf "$DEST" && mkdir -p "$DEST"
-find output/release/device -type f -newer .build-marker \
-  \( -name '*.bin' -o -name '*.dfu' -o -name '*binpack*' \) -exec cp {} "$DEST"/ \;
-rm -f .build-marker
+cp "$BIN" "$DEST/"
 ls -lh "$DEST"
 
-if [ "$1" != "--no-push" ]; then
+if [ "$PUSH" = 1 ]; then
   echo "==> Envoi sur GitHub"
   git add "$DEST"
-  git commit -m "Build device $MODEL - $(date '+%Y-%m-%d %H:%M')" || echo "Rien de nouveau à commiter."
+  git commit -m "Build slot A - $(date '+%Y-%m-%d %H:%M')" || echo "Rien de nouveau à commiter."
   git push
 fi
 echo "==> Terminé."

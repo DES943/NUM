@@ -18,8 +18,8 @@ ifeq (${MODEL}, n0100)
   	EPSILON_APPS := $(filter-out reader,$(EPSILON_APPS))
   endif
   ifneq ($(words $(EPSILON_I18N)), 1)
-  	$(warning Only use 1 language on n0100, defaulting to en. )
-  	EPSILON_I18N := en
+  	$(warning Only use 1 language on n0100, defaulting to fr. )
+  	EPSILON_I18N := fr
   endif
   ifeq ($(INCLUDE_ULAB), 1)
     $(warning Removing uLab on n0100. )

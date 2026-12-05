@@ -80,7 +80,7 @@ code .                         # ouvrir dans VS Code (brew install --cask visual
 ```
 
 1. Modifier le code.
-2. Tester dans le simulateur : `./scripts/build-simu.sh --run --no-push`
+2. Tester dans le simulateur : `./scripts/build-simu.sh --run`
 3. Sauvegarder sur GitHub quand ça marche :
    ```bash
    git add -A
@@ -96,21 +96,24 @@ code .                         # ouvrir dans VS Code (brew install --cask visual
 ### Avec les scripts (recommandé)
 | Commande | Effet |
 |---|---|
-| `./scripts/build-simu.sh` | compile le simulateur macOS, le zippe dans `builds/simulator/`, commit + push |
+| `./scripts/build-simu.sh` | compile le simulateur macOS et le zippe dans `builds/simulator/` (sans envoyer sur GitHub) |
 | `./scripts/build-simu.sh --run` | idem, puis lance le simulateur |
-| `./scripts/build-simu.sh --run --no-push` | compile et lance, **sans** envoyer sur GitHub (pour les tests) |
-| `./scripts/build-device.sh` | compile le firmware N0110, copie dans `builds/device/n0110/`, commit + push |
-| `./scripts/build-device.sh --no-push` | idem sans envoyer sur GitHub |
-| `MODEL=n0100 ./scripts/build-device.sh` | firmware pour une N0100 |
+| `./scripts/build-simu.sh --push` | compile, puis commit + push sur GitHub (combinable avec `--run`) |
+| `./scripts/build-device.sh` | compile l'OS pour le **slot A** (`epsilon.A.bin`) et le copie dans `builds/device/slotA/` (sans envoyer sur GitHub) |
+| `./scripts/build-device.sh --push` | idem, puis commit + push sur GitHub |
+
+Par défaut, rien n'est envoyé sur GitHub : il faut ajouter `--push`.
 
 Le nom affiché sur la calculatrice se règle dans `scripts/build-device.sh` (variable `USERNAME`, 15 caractères max).
 Les scripts sont écrits pour **macOS**.
 
+L'OS est compilé **uniquement en français** (`EPSILON_I18N ?= fr` dans `build/config.mak`). Pour remettre d'autres langues, les ajouter à cette ligne (ex. `fr en`), puis supprimer les fichiers `i18n.*` dans `output/` pour forcer leur régénération.
+
 ### À la main
 ```bash
 make PLATFORM=simulator -j8                              # simulateur
-make MODEL=n0110 OMEGA_USERNAME="Martin" binpack -j8     # firmware (binpack)
-make clean                                               # nettoyer le firmware
+make MODEL=bootloader OMEGA_USERNAME="Martin" epsilon.A.bin -j8   # OS pour le slot A
+make MODEL=bootloader clean                              # nettoyer le firmware
 make PLATFORM=simulator clean                            # nettoyer le simulateur
 ```
 
@@ -119,7 +122,7 @@ make PLATFORM=simulator clean                            # nettoyer le simulateu
 |---|---|---|
 | `output/` | fichiers de compilation temporaires | non |
 | `builds/simulator/` | simulateur zippé | oui |
-| `builds/device/n0110/` | firmware à flasher | oui |
+| `builds/device/slotA/` | `epsilon.A.bin`, à flasher dans le slot A | oui |
 
 La première compilation prend plusieurs minutes ; les suivantes ne recompilent que ce qui a changé.
 
@@ -129,10 +132,10 @@ La première compilation prend plusieurs minutes ; les suivantes ne recompilent 
 
 Prérequis : le **bootloader Upsilon** est déjà installé sur la calculatrice.
 
-1. Compiler : `./scripts/build-device.sh`
+1. Compiler : `./scripts/build-device.sh` (ajouter `--push` pour l'envoyer aussi sur GitHub)
 2. Brancher la calculatrice en USB et la mettre en mode bootloader / mise à jour.
 3. Ouvrir le **webDFU de TI-Planet** dans **Chrome ou Edge** (Safari ne gère pas WebUSB).
-4. Sélectionner le fichier de `builds/device/n0110/` et le flasher dans le **slot A**.
+4. Sélectionner `builds/device/slotA/epsilon.A.bin` et le flasher dans le **slot A** (le slot A fait 4 Mo ; l'OS en occupe environ 1,2 Mo).
 5. **Ne pas toucher au slot B** (Epsilon 26.4.1 officiel).
 6. Fermer les autres pages qui peuvent parler à la calculatrice (ex. my.numworks.com), sinon le flash échoue.
 
