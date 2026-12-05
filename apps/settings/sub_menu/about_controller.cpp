@@ -22,12 +22,9 @@ using namespace Shared;
 namespace Settings {
 
 AboutController::AboutController(Responder * parentResponder) :
-  GenericSubController(parentResponder),
-  m_contributorsController(this),
-  m_contributorsCell(KDFont::LargeFont, KDFont::SmallFont)
-  //m_view(&m_selectableTableView)
+  GenericSubController(parentResponder)
 {
-  for (int i = 0; i < k_totalNumberOfCell - 1; i++) {
+  for (int i = 0; i < k_totalNumberOfCell; i++) {
     m_cells[i].setMessageFont(KDFont::LargeFont);
     m_cells[i].setAccessoryFont(KDFont::SmallFont);
     m_cells[i].setAccessoryTextColor(Palette::SecondaryText);
@@ -43,14 +40,6 @@ bool AboutController::handleEvent(Ion::Events::Event event) {
     return true;
   }
   if (event == Ion::Events::OK || event == Ion::Events::EXE || event == Ion::Events::Right) {
-    if (childLabel == I18n::Message::Contributors) {
-      GenericSubController * subController = &m_contributorsController;
-      subController->setMessageTreeModel(m_messageTreeModel->childAtIndex(selectedRow()+(!hasUsernameCell())));
-      StackViewController * stack = stackController();
-      m_lastSelect = selectedRow();
-      stack->push(subController);
-      return true;
-    }
     if (!(event == Ion::Events::Right)) {
       if (childLabel == I18n::Message::SoftwareVersion) {
         MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)m_selectableTableView.selectedCell();
@@ -147,29 +136,18 @@ int AboutController::numberOfRows() const {
 }
 
 HighlightCell * AboutController::reusableCell(int index, int type) {
-  assert(index >= 0);
-  if (type == 0) {
-    assert(index < k_totalNumberOfCell-1);
-    return &m_cells[index];
-  }
-  assert(index == 0);
-  return &m_contributorsCell;
+  assert(index >= 0 && index < k_totalNumberOfCell);
+  assert(type == 0);
+  return &m_cells[index];
 }
 
 int AboutController::typeAtLocation(int i, int j) {
-  return (j == numberOfRows() - 1 ? 1 : 0);
+  return 0;
 }
 
 int AboutController::reusableCellCount(int type) {
-  switch (type) {
-    case 0:
-      return k_totalNumberOfCell-1;
-    case 1:
-      return 1;
-    default:
-      assert(false);
-      return 0;
-  }
+  assert(type == 0);
+  return k_totalNumberOfCell;
 }
 
 bool AboutController::hasUsernameCell() const {
@@ -179,10 +157,7 @@ bool AboutController::hasUsernameCell() const {
 void AboutController::willDisplayCellForIndex(HighlightCell * cell, int index) {
   int i = index + (!hasUsernameCell());
   GenericSubController::willDisplayCellForIndex(cell, i);
-  if (m_messageTreeModel->childAtIndex(i)->label() == I18n::Message::Contributors) {
-    MessageTableCellWithChevronAndMessage * myTextCell = (MessageTableCellWithChevronAndMessage *)cell;
-    myTextCell->setSubtitle(I18n::Message::Default);
-  } else if (m_messageTreeModel->childAtIndex(i)->label() == I18n::Message::MemUse) {
+  if (m_messageTreeModel->childAtIndex(i)->label() == I18n::Message::MemUse) {
     char memUseBuffer[15];
     int len = Poincare::Integer((int)((float) (Ion::Storage::k_storageSize - Ion::Storage::sharedStorage()->availableSize()) / 1024.f)).serialize(memUseBuffer, 4);
     memUseBuffer[len] = 'k';
@@ -215,7 +190,6 @@ void AboutController::willDisplayCellForIndex(HighlightCell * cell, int index) {
       "",
       Ion::serialNumber(),
       Ion::fccId(),
-      ""
     };
     myCell->setAccessoryText(messages[i]);
   }

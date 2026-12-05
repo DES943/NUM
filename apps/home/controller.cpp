@@ -87,11 +87,14 @@ Controller::Controller(Responder * parentResponder, SelectableTableViewDataSourc
 #endif
 }
 
+/* Raccourcis du menu : 1 sélectionne la 1re application, 2 la 2e, etc., dans l'ordre
+ * d'affichage (0 : la 10e). Un appui sur le chiffre de l'application déjà
+ * sélectionnée l'ouvre. */
 static constexpr Ion::Events::Event home_fast_navigation_events[] = {
-    Ion::Events::Seven, Ion::Events::Eight, Ion::Events::Nine,
-    Ion::Events::Four, Ion::Events::Five, Ion::Events::Six,
     Ion::Events::One, Ion::Events::Two, Ion::Events::Three,
-    Ion::Events::Zero, Ion::Events::Dot, Ion::Events::EE
+    Ion::Events::Four, Ion::Events::Five, Ion::Events::Six,
+    Ion::Events::Seven, Ion::Events::Eight, Ion::Events::Nine,
+    Ion::Events::Zero
 };
 
 bool Controller::handleEvent(Ion::Events::Event event) {
@@ -156,12 +159,11 @@ bool Controller::handleEvent(Ion::Events::Event event) {
     if (event == home_fast_navigation_events[i]) {
       int row = i / k_numberOfColumns;
       int column = i % k_numberOfColumns;
-      // Get if app is already selected
+      // Si l'application est déjà sélectionnée, on l'ouvre
       if (selectionDataSource()->selectedRow() == row && selectionDataSource()->selectedColumn() == column) {
-        // If app is already selected, launch it
         return handleEvent(Ion::Events::OK);
       }
-      // Else, select the app
+      // Sinon, on la sélectionne seulement
       return m_view.selectableTableView()->selectCellAtLocation(column, row);
     }
   }

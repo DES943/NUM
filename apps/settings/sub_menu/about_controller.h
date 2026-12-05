@@ -4,7 +4,6 @@
 #include "generic_sub_controller.h"
 #include "selectable_view_with_messages.h"
 #include "../../hardware_test/pop_up_controller.h"
-#include "contributors_controller.h"
 
 namespace Settings {
 
@@ -23,9 +22,7 @@ public:
 private:
   constexpr static int k_totalNumberOfCell = 8;
   bool hasUsernameCell() const;
-  ContributorsController m_contributorsController;
-  MessageTableCellWithChevronAndMessage m_contributorsCell;
-  MessageTableCellWithBuffer m_cells[k_totalNumberOfCell - 1];
+  MessageTableCellWithBuffer m_cells[k_totalNumberOfCell];
   HardwareTest::PopUpController m_hardwareTestPopUpController;
 };
 

@@ -3,7 +3,6 @@
 extern "C" {
 #include <assert.h>
 }
-#include <ion/rtc.h>
 
 AppsWindow::AppsWindow() :
   Window(),
@@ -18,11 +17,6 @@ void AppsWindow::setTitle(I18n::Message title) {
 
 bool AppsWindow::updateBatteryLevel() {
   return m_titleBarView.setChargeState(Ion::Battery::level());
-}
-
-bool AppsWindow::updateClock() {
-  Ion::RTC::DateTime dateTime = Ion::RTC::dateTime();
-  return m_titleBarView.setClock(dateTime.tm_hour, dateTime.tm_min, Ion::RTC::mode() != Ion::RTC::Mode::Disabled);
 }
 
 bool AppsWindow::updateIsChargingState() {

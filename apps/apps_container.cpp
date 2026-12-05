@@ -41,7 +41,6 @@ AppsContainer::AppsContainer() :
   m_batteryTimer(),
   m_suspendTimer(),
   m_backlightDimmingTimer(),
-  m_clockTimer(ClockTimer(this)),
   m_homeSnapshot(),
   m_onBoardingSnapshot(),
   m_hardwareTestSnapshot(),
@@ -71,7 +70,6 @@ AppsContainer::AppsContainer() :
   addTimer(&m_batteryTimer);
   addTimer(&m_suspendTimer);
   addTimer(&m_backlightDimmingTimer);
-  addTimer(&m_clockTimer);
 }
 
 bool AppsContainer::poincareCircuitBreaker() {
@@ -394,10 +392,6 @@ void AppsContainer::run() {
   }
   Container::run();
   switchTo(nullptr);
-}
-
-bool AppsContainer::updateClock() {
-  return m_window.updateClock();
 }
 
 bool AppsContainer::updateBatteryState() {
