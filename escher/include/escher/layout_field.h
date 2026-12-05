@@ -53,6 +53,8 @@ public:
   // Selection
   bool resetSelection() { return m_contentView.resetSelection(); }
   void deleteSelection();
+  // Le curseur est-il tout à droite du texte ?
+  bool cursorIsAtEnd();
 
 private:
   constexpr static int k_maxNumberOfLayouts = 220;

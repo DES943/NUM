@@ -17,21 +17,40 @@ ListParameterController::ListParameterController(ListController * listController
   m_typeCell(),
   m_typeParameterController(this),
   m_domainParameterController(nullptr, inputEventHandlerDelegate),
-  m_renameCell(I18n::Message::Rename)
+  m_renameCell(I18n::Message::Rename),
+  m_derivativesCell(I18n::Message::Derivatives),
+  m_derivativesParameterController(this)
 {
   m_selectableTableView.setMargins(Metric::CommonTopMargin, Metric::CommonTopMargin, Metric::CommonBottomMargin, Metric::CommonTopMargin); // Reduce the margins to make te text fit
 }
 
+bool ListParameterController::hasDerivativesRow() const {
+  if (m_record.isNull()) {
+    return false;
+  }
+  Shared::ExpiringPointer<Shared::ContinuousFunction> function = App::app()->functionStore()->modelForRecord(m_record);
+  return function->plotType() == Shared::ContinuousFunction::PlotType::Cartesian;
+}
+
+int ListParameterController::typeAtRow(int j) const {
+  if (j < DerivativesRow) {
+    return j;
+  }
+  return hasDerivativesRow() ? j : j + 1;
+}
+
 HighlightCell * ListParameterController::reusableCell(int index, int type) {
   switch (type) {
-  case 0:
+  case TypeRow:
     return &m_typeCell;
-  case 1:
+  case DomainRow:
     return &m_functionDomain;
-  case 2:
+  case DerivativesRow:
+    return &m_derivativesCell;
+  case RenameRow:
     return &m_renameCell;
   default:
-    return Shared::ListParameterController::reusableCell(index, type - 3);
+    return Shared::ListParameterController::reusableCell(index, type - k_numberOfOwnRowTypes);
   }
 }
 
@@ -40,10 +59,10 @@ bool ListParameterController::handleEvent(Ion::Events::Event event) {
     return true;
   }
   if (event == Ion::Events::Right) {
-    int selectedR = selectedRow();
-    if (selectedR == 0 || selectedR == 1 || selectedR == 3) {
-      // Go in the submenu
-      return handleEnterOnRow(selectedR);
+    int type = typeAtRow(selectedRow());
+    if (type == TypeRow || type == DomainRow || type == DerivativesRow || type == k_numberOfOwnRowTypes) {
+      // Go in the submenu (type, domain, derivatives or color)
+      return handleEnterOnRow(selectedRow());
     }
   }
   return false;
@@ -100,20 +119,25 @@ void ListParameterController::willDisplayCellForIndex(HighlightCell * cell, int 
 
 bool ListParameterController::handleEnterOnRow(int rowIndex) {
   StackViewController * stack = (StackViewController *)(parentResponder());
-  switch (rowIndex) {
-  case 0:
+  int type = typeAtRow(rowIndex);
+  switch (type) {
+  case TypeRow:
     m_typeParameterController.setRecord(m_record);
     stack->push(&m_typeParameterController);
     return true;
-  case 1:
+  case DomainRow:
     m_domainParameterController.setRecord(m_record);
     stack->push(&m_domainParameterController);
     return true;
-  case 2:
+  case DerivativesRow:
+    m_derivativesParameterController.setRecord(m_record);
+    stack->push(&m_derivativesParameterController);
+    return true;
+  case RenameRow:
     renameFunction();
     return true;
   default:
-    return Shared::ListParameterController::handleEnterOnRow(rowIndex - 3);
+    return Shared::ListParameterController::handleEnterOnRow(type - k_numberOfOwnRowTypes);
   }
 }
 

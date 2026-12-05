@@ -14,12 +14,15 @@ public:
   void setMessage(I18n::Message textContent, KDColor textColor = Palette::PrimaryText);
   void setAlignment(float horizontalAlignment, float verticalAlignment);
   void setMessageFont(const KDFont * font) { m_messageTextView.setFont(font); }
+  // NUM : marge à gauche du texte (par défaut, celle des cellules)
+  void setLeftMargin(KDCoordinate margin) { m_leftMargin = margin; layoutSubviews(); }
 protected:
   constexpr static KDCoordinate k_horizontalMargin = Metric::CellMargin;
   int numberOfSubviews() const override;
   View * subviewAtIndex(int index) override;
   void layoutSubviews(bool force = false) override;
   MessageTextView m_messageTextView;
+  KDCoordinate m_leftMargin;
 };
 
 #endif

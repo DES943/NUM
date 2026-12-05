@@ -68,6 +68,24 @@ void GraphView::drawRect(KDContext * ctx, KDRect rect) const {
             Poincare::Context * c = (Poincare::Context *)context;
             return f->evaluateXYAtParameter(t, c);
           });
+      /* NUM : courbes des dérivées f' et f'', en trait fin. f' a la couleur de
+       * la fonction, f'' une version plus claire. La dérivée est calculée
+       * symboliquement une fois pour tout le tracé. */
+      for (int order = 1; order <= 2; order++) {
+        if (!f->plotDerivative(order)) {
+          continue;
+        }
+        Poincare::Expression derivative = f->derivativeExpression(order, context());
+        if (derivative.isUninitialized() || derivative.isUndefined()) {
+          continue;
+        }
+        KDColor derivativeColor = order == 1 ? f->color() : KDColor::blend(f->color(), KDColorWhite, 140);
+        drawCartesianCurve(ctx, rect, tmin, tmax, [](float t, void * model, void * context) {
+              Poincare::Expression * e = (Poincare::Expression *)model;
+              Poincare::Context * c = (Poincare::Context *)context;
+              return Poincare::Coordinate2D<float>(t, ContinuousFunction::ApproximateDerivativeExpression<float>(*e, t, c));
+            }, &derivative, context(), derivativeColor, false);
+      }
       /* Draw tangent */
       if (m_tangent && record == m_selectedRecord) {
         float tangentParameterA = f->approximateDerivative(m_curveViewCursor->x(), context());

@@ -58,6 +58,8 @@ private:
   EquationStore * modelStore() override;
   StackViewController * stackController() const;
   InputViewController * inputController() override;
+  // Édition sur place à droite de l'accolade, alignée sur le texte de la ligne
+  KDRect inPlaceEditionFrame() override;
   // ListViewDataSource
   KDCoordinate notMemoizedCumulatedHeightFromIndex(int j) override { return ListViewDataSource::cumulatedHeightFromIndex(j); }
   int notMemoizedIndexFromCumulatedHeight(KDCoordinate offsetY) override { return ListViewDataSource::indexFromCumulatedHeight(offsetY); }

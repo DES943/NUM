@@ -24,10 +24,19 @@ InputViewController::InputViewController(Responder * parentResponder, ViewContro
 {
 }
 
-void InputViewController::edit(Responder * caller, Ion::Events::Event event, void * context, Invocation::Action successAction, Invocation::Action failureAction) {
+void InputViewController::edit(Responder * caller, Ion::Events::Event event, void * context, Invocation::Action successAction, Invocation::Action failureAction, KDRect inPlaceFrame, KDColor inPlaceBackground) {
   m_successAction = Invocation(successAction, context);
   m_failureAction = Invocation(failureAction, context);
-  displayModalViewController(&m_expressionFieldController, 1.0f, 1.0f);
+  if (inPlaceFrame.isEmpty()) {
+    m_expressionFieldController.expressionField()->setInPlaceStyle(false);
+    displayModalViewController(&m_expressionFieldController, 1.0f, 1.0f);
+  } else {
+    m_expressionFieldController.expressionField()->setInPlaceStyle(true, inPlaceBackground, inPlaceFrame.height());
+    KDRect b = view()->bounds();
+    displayModalViewController(&m_expressionFieldController, 0.0f, 0.0f,
+        inPlaceFrame.y(), inPlaceFrame.x(),
+        b.height() - inPlaceFrame.y() - inPlaceFrame.height(), b.width() - inPlaceFrame.x() - inPlaceFrame.width());
+  }
   m_expressionFieldController.expressionField()->handleEvent(event);
 }
 

@@ -3,7 +3,8 @@
 
 EvenOddMessageTextCell::EvenOddMessageTextCell(const KDFont * font) :
   EvenOddCell(),
-  m_messageTextView(font, (I18n::Message)0, 0.5f, 0.5f)
+  m_messageTextView(font, (I18n::Message)0, 0.5f, 0.5f),
+  m_leftMargin(k_horizontalMargin)
 {
 }
 
@@ -37,5 +38,5 @@ View * EvenOddMessageTextCell::subviewAtIndex(int index) {
 
 void EvenOddMessageTextCell::layoutSubviews(bool force) {
   KDRect boundsThis = bounds();
-  m_messageTextView.setFrame(KDRect(k_horizontalMargin, 0, boundsThis.width() - 2*k_horizontalMargin, boundsThis.height()), force);
+  m_messageTextView.setFrame(KDRect(m_leftMargin, 0, boundsThis.width() - m_leftMargin - k_horizontalMargin, boundsThis.height()), force);
 }

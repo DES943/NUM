@@ -240,7 +240,28 @@ void ExpressionModelListController::editExpression(Ion::Events::Event event) {
       },
       [](void * context, void * sender){
         return true;
-      });
+      }, inPlaceEditionFrame());
+  highlightEditedCell();
+}
+
+void ExpressionModelListController::highlightEditedCell() {
+  HighlightCell * cell = selectableTableView()->selectedCell();
+  if (cell != nullptr) {
+    cell->setHighlighted(true);
+  }
+}
+
+KDRect ExpressionModelListController::inPlaceEditionFrame() {
+  HighlightCell * cell = selectableTableView()->selectedCell();
+  if (cell == nullptr) {
+    return KDRectZero;
+  }
+  return frameOfViewInInputController(cell, cell->bounds());
+}
+
+KDRect ExpressionModelListController::frameOfViewInInputController(View * v, KDRect rectInView) {
+  KDPoint origin = inputController()->view()->pointFromPointInView(v, rectInView.origin());
+  return KDRect(origin, rectInView.size());
 }
 
 bool ExpressionModelListController::editSelectedRecordWithText(const char * text) {

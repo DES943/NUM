@@ -60,6 +60,10 @@ public:
   InputViewController * inputViewController() override {
     return &m_inputViewController;
   }
+  bool selectFunctionModelsFromEdition() override {
+    m_listController.selectModelsButtonFromEdition();
+    return true;
+  }
 private:
   App(Snapshot * snapshot);
   Shared::PoincareLocalPool m_poincarePool;

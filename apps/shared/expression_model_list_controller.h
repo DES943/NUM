@@ -29,6 +29,15 @@ protected:
   virtual void didChangeModelsList() { resetMemoization(); }
   virtual void reinitSelectedExpression(ExpiringPointer<ExpressionModelHandle> model);
   virtual void editExpression(Ion::Events::Event event);
+  /* NUM : rectangle où éditer l'expression sélectionnée, dans les coordonnées
+   * de la vue du contrôleur de saisie. Par défaut, toute la cellule
+   * sélectionnée : l'édition se fait sur place, comme dans Epsilon. */
+  virtual KDRect inPlaceEditionFrame();
+  // Largeur de la barre grise laissée visible à gauche du champ d'édition
+  static constexpr KDCoordinate k_inPlaceEditionBarWidth = 7;
+  // La ligne éditée reste surlignée sous le champ (barre grise)
+  void highlightEditedCell();
+  KDRect frameOfViewInInputController(View * v, KDRect rectInView);
   virtual bool editSelectedRecordWithText(const char * text);
   virtual bool removeModelRow(Ion::Storage::Record record);
   virtual int modelIndexForRow(int j) { return j; }

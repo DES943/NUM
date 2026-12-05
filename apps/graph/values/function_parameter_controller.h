@@ -21,11 +21,12 @@ public:
 private:
   Shared::ExpiringPointer<Shared::ContinuousFunction> function();
 #if COPY_COLUMN
-  constexpr static int k_totalNumberOfCell = 2;
+  constexpr static int k_totalNumberOfCell = 3;
 #else
-  constexpr static int k_totalNumberOfCell = 1;
+  constexpr static int k_totalNumberOfCell = 2;
 #endif
   MessageTableCellWithSwitch m_displayDerivativeColumn;
+  MessageTableCellWithSwitch m_displaySecondDerivativeColumn;
   ValuesController * m_valuesController;
   // Index of the column corresponding to the function in the values controller
   int m_selectedFunctionColumn;

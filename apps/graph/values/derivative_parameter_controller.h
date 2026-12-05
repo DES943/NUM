@@ -21,8 +21,9 @@ public:
   KDCoordinate cellHeight() override;
   HighlightCell * reusableCell(int index) override;
   int reusableCellCount() const  override;
-  void setRecord(Ion::Storage::Record record) {
+  void setRecord(Ion::Storage::Record record, int derivativeOrder = 1) {
     m_record = record;
+    m_derivativeOrder = derivativeOrder;
   }
 private:
   ContinuousFunctionStore * functionStore();
@@ -31,7 +32,7 @@ private:
 #else
   constexpr static int k_totalNumberOfCell = 1;
 #endif
-  constexpr static int k_maxNumberOfCharsInTitle = Shared::Function::k_maxNameWithArgumentSize + 1; // +1 for the ' of the derivative
+  constexpr static int k_maxNumberOfCharsInTitle = Shared::Function::k_maxNameWithArgumentSize + 2; // +2 for the '' of the second derivative
   char m_pageTitle[k_maxNumberOfCharsInTitle];
   MessageTableCell<> m_hideColumn;
 #if COPY_COLUMN
@@ -40,6 +41,7 @@ private:
   SelectableTableView m_selectableTableView;
   Ion::Storage::Record m_record;
   ValuesController * m_valuesController;
+  int m_derivativeOrder;
 };
 
 }

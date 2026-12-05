@@ -10,6 +10,7 @@ namespace Graph {
 FunctionParameterController::FunctionParameterController(ValuesController * valuesController) :
   ValuesFunctionParameterController(),
   m_displayDerivativeColumn(I18n::Message::DerivativeFunctionColumn),
+  m_displaySecondDerivativeColumn(I18n::Message::SecondDerivativeFunctionColumn),
   m_valuesController(valuesController)
 {
 }
@@ -18,10 +19,13 @@ bool FunctionParameterController::handleEvent(Ion::Events::Event event) {
   if (event == Ion::Events::OK || event == Ion::Events::EXE) {
     switch (selectedRow()) {
       case 0:
+      case 1:
       {
-        bool isDisplayingDerivative = function()->displayDerivative();
-        function()->setDisplayDerivative(!isDisplayingDerivative);
-        m_valuesController->selectCellAtLocation(isDisplayingDerivative ? m_selectedFunctionColumn : m_selectedFunctionColumn + 1, m_valuesController->selectedRow());
+        // Ligne 0 : colonne f', ligne 1 : colonne f''
+        int order = selectedRow() + 1;
+        bool isDisplaying = function()->displayDerivative(order);
+        function()->setDisplayDerivative(!isDisplaying, order);
+        m_valuesController->selectCellAtLocation(m_selectedFunctionColumn, m_valuesController->selectedRow());
         m_selectableTableView.reloadData();
         return true;
       }
@@ -46,9 +50,9 @@ HighlightCell * FunctionParameterController::reusableCell(int index) {
   assert(index >= 0);
   assert(index < k_totalNumberOfCell);
 #if COPY_COLUMN
-  HighlightCell * cells[] = {&m_displayDerivativeColumn, &m_copyColumn};
+  HighlightCell * cells[] = {&m_displayDerivativeColumn, &m_displaySecondDerivativeColumn, &m_copyColumn};
 #else
-  HighlightCell * cells[] = {&m_displayDerivativeColumn};
+  HighlightCell * cells[] = {&m_displayDerivativeColumn, &m_displaySecondDerivativeColumn};
 #endif
   return cells[index];
 }
@@ -63,9 +67,10 @@ void FunctionParameterController::viewWillAppear() {
 }
 
 void FunctionParameterController::willDisplayCellForIndex(HighlightCell * cell, int index) {
-  if (cell == &m_displayDerivativeColumn) {
-    SwitchView * switchView = (SwitchView *)m_displayDerivativeColumn.accessoryView();
-    switchView->setState(function()->displayDerivative());
+  if (cell == &m_displayDerivativeColumn || cell == &m_displaySecondDerivativeColumn) {
+    int order = cell == &m_displayDerivativeColumn ? 1 : 2;
+    SwitchView * switchView = (SwitchView *)static_cast<MessageTableCellWithSwitch *>(cell)->accessoryView();
+    switchView->setState(function()->displayDerivative(order));
   }
 }
 

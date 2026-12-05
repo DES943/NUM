@@ -70,6 +70,15 @@ Apps register through their own `Makefile`: `apps += Ns::App`, `app_headers`, `a
 
 There is **no dynamic allocation on device**. Large buffers live inside app objects or snapshots.
 
+### In-place editing and the Grapheur app (`apps/graph/`)
+
+- Expressions are edited **in place**, as in Epsilon, not in a box at the bottom. `InputViewController::edit(..., inPlaceFrame, background)` shows the modal `ExpressionField` exactly over that rectangle (`ExpressionField::setInPlaceStyle`). `ExpressionModelListController::inPlaceEditionFrame()` gives the selected cell; Solver and Graph override it to line the field up with the text.
+- Graph is called **Grapheur**. Its list (`Shared::FunctionListController`, one column; only Graph uses it, the Sequence app is not compiled and no longer builds against it) shows `Graph::FunctionCell` rows: colour bar, `f(x)=…`, function type caption (`FunctionTypeHelper`) and a right button selected with Left/Right: `…` (options) or `Modèles` (empty function, `FunctionModelsController`).
+- A row is edited as `name(var)=expr`. `FunctionApp::setEditingFunctionDefinition` lets a top-level `=` (and an empty right side) through while editing; `ListController::setDefinitionOfSelectedFunction` reads the raw text (`InputViewController::rawTextBody`, unparsed so an unknown `g(x)` survives) and renames the record if needed. A `Record` is identified by the CRC of its name: fetch it again after renaming.
+- `ContinuousFunction` stores derivative flags in one byte: f′/f″ columns in the values table, and f′/f″ plotted on the graph (`…` > Options > Dérivées, `DerivativesParameterController`; cartesian only). f″ uses the symbolic derivative.
+- While editing, the edited cell stays highlighted, so a grey bar (`k_inPlaceEditionBarWidth`) shows left of the field. In Solver the field spans the whole row.
+- `Modèles` opens as a popup over the app (`App::displayModalViewController`). Right at the end of an empty `g(x)=` leaves editing and selects that button: `LayoutField` now hands Right to its delegate when the cursor is already at the end (`cursorIsAtEnd`), and `FunctionApp::selectFunctionModelsFromEdition` does the rest. An `ExpressionTableCell` becomes the first responder when selected; give it a parent responder or keys get lost.
+
 ### Chat app (`apps/chat/`)
 
 - `ChatController` talks only to the abstract `Chat::Transport` (`transport.h`), which has three methods: `isConnected`, `send` and `receive`. `receive` is called by a 300 ms timer.

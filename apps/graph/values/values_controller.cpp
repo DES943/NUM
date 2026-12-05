@@ -107,12 +107,12 @@ void ValuesController::willDisplayCellAtLocation(HighlightCell * cell, int i, in
     Shared::BufferFunctionTitleCell * myFunctionCell = (Shared::BufferFunctionTitleCell *)cell;
     const size_t bufferNameSize = Shared::Function::k_maxNameWithArgumentSize + 1;
     char bufferName[bufferNameSize];
-    bool isDerivative = false;
-    Ion::Storage::Record record = recordAtColumn(i, &isDerivative);
+    int derivativeOrder = 0;
+    Ion::Storage::Record record = recordAtColumn(i, &derivativeOrder);
     Shared::ExpiringPointer<ContinuousFunction> function = functionStore()->modelForRecord(record);
     myFunctionCell->setHorizontalAlignment(0.5f);
-    if (isDerivative) {
-      function->derivativeNameWithArgument(bufferName, bufferNameSize);
+    if (derivativeOrder > 0) {
+      function->derivativeNameWithArgument(bufferName, bufferNameSize, derivativeOrder);
     } else {
       function->nameWithArgument(bufferName, bufferNameSize);
     }
@@ -179,11 +179,11 @@ void ValuesController::updateNumberOfColumns() const {
 // Model getters
 
 Ion::Storage::Record ValuesController::recordAtColumn(int i) {
-  bool isDerivative = false;
-  return recordAtColumn(i, &isDerivative);
+  int derivativeOrder = 0;
+  return recordAtColumn(i, &derivativeOrder);
 }
 
-Ion::Storage::Record ValuesController::recordAtColumn(int i, bool * isDerivative) {
+Ion::Storage::Record ValuesController::recordAtColumn(int i, int * derivativeOrder) {
   assert(typeAtLocation(i, 0) == k_functionTitleCellType);
   ContinuousFunction::PlotType plotType = plotTypeAtColumn(&i);
   int index = 1;
@@ -192,7 +192,12 @@ Ion::Storage::Record ValuesController::recordAtColumn(int i, bool * isDerivative
     const int numberOfColumnsForCurrentRecord = numberOfColumnsForRecord(record);
     if (index <= i && i < index + numberOfColumnsForCurrentRecord) {
       ExpiringPointer<ContinuousFunction> f = functionStore()->modelForRecord(record);
-      *isDerivative = i != index && f->plotType() == ContinuousFunction::PlotType::Cartesian;
+      /* Colonnes d'une fonction cartésienne : f, puis f' et f'' si elles sont
+       * affichées. */
+      *derivativeOrder = 0;
+      if (i != index && f->plotType() == ContinuousFunction::PlotType::Cartesian) {
+        *derivativeOrder = (i == index + 1 && f->displayDerivative(1)) ? 1 : 2;
+      }
       return record;
     }
     index += numberOfColumnsForCurrentRecord;
@@ -214,8 +219,8 @@ int ValuesController::numberOfColumnsForAbscissaColumn(int column) {
 int ValuesController::numberOfColumnsForRecord(Ion::Storage::Record record) const {
   ExpiringPointer<ContinuousFunction> f = functionStore()->modelForRecord(record);
   ContinuousFunction::PlotType plotType = f->plotType();
-  return 1 +
-    (plotType == ContinuousFunction::PlotType::Cartesian && f->displayDerivative());
+  bool cartesian = plotType == ContinuousFunction::PlotType::Cartesian;
+  return 1 + (cartesian && f->displayDerivative(1)) + (cartesian && f->displayDerivative(2));
 }
 
 int ValuesController::numberOfColumnsForPlotType(int plotTypeIndex) const {
@@ -265,15 +270,15 @@ int ValuesController::absoluteColumnForValuesColumn(int column) {
 
 void ValuesController::fillMemoizedBuffer(int column, int row, int index) {
   double abscissa = intervalAtColumn(column)->element(row-1); // Subtract the title row from row to get the element index
-  bool isDerivative = false;
+  int derivativeOrder = 0;
   double evaluationX = NAN;
   double evaluationY = NAN;
-  Ion::Storage::Record record = recordAtColumn(column, &isDerivative);
+  Ion::Storage::Record record = recordAtColumn(column, &derivativeOrder);
   Shared::ExpiringPointer<ContinuousFunction> function = functionStore()->modelForRecord(record);
   Poincare::Context * context = textFieldDelegateApp()->localContext();
   bool isParametric = function->plotType() == ContinuousFunction::PlotType::Parametric;
-  if (isDerivative) {
-    evaluationY = function->approximateDerivative(abscissa, context);
+  if (derivativeOrder > 0) {
+    evaluationY = function->approximateDerivative(abscissa, context, derivativeOrder);
   } else {
     Poincare::Coordinate2D<double> eval = function->evaluate2DAtParameter(abscissa, context);
     evaluationY = eval.x2();
@@ -301,13 +306,13 @@ void ValuesController::fillMemoizedBuffer(int column, int row, int index) {
 // Parameter controllers
 
 ViewController * ValuesController::functionParameterController() {
-  bool isDerivative = false;
-  Ion::Storage::Record record = recordAtColumn(selectedColumn(), &isDerivative);
+  int derivativeOrder = 0;
+  Ion::Storage::Record record = recordAtColumn(selectedColumn(), &derivativeOrder);
   if (functionStore()->modelForRecord(record)->plotType() != ContinuousFunction::PlotType::Cartesian) {
     return nullptr;
   }
-  if (isDerivative) {
-    m_derivativeParameterController.setRecord(record);
+  if (derivativeOrder > 0) {
+    m_derivativeParameterController.setRecord(record, derivativeOrder);
     return &m_derivativeParameterController;
   }
   m_functionParameterController.setRecord(record);

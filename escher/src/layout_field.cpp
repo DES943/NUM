@@ -437,6 +437,12 @@ bool LayoutField::handleEvent(Ion::Events::Event event) {
   if (m_delegate && event != Ion::Events::XNT) {
     m_delegate->layoutFieldDidReceiveNoneXNTEvent();
   }
+  /* NUM : au bout du texte, la flèche droite ne déplace plus rien ; le
+   * délégué peut alors s'en servir (le Grapheur va sur « Modèles »). */
+  if (event == Ion::Events::Right && m_delegate && isEditing() && cursorIsAtEnd()
+      && m_delegate->layoutFieldDidReceiveEvent(this, event)) {
+    return true;
+  }
   bool didHandleEvent = false;
   KDSize previousSize = minimalSizeForOptimalDisplay();
   bool shouldRecomputeLayout = m_contentView.cursor()->showEmptyLayoutIfNeeded();
@@ -485,6 +491,20 @@ bool LayoutField::handleEvent(Ion::Events::Event event) {
     reload(previousSize);
   }
   return true;
+}
+
+bool LayoutField::cursorIsAtEnd() {
+  Poincare::LayoutCursor * cursor = m_contentView.cursor();
+  if (cursor->position() != Poincare::LayoutCursor::Position::Right) {
+    return false;
+  }
+  Poincare::Layout root = layout();
+  Poincare::Layout l = cursor->layout();
+  if (l == root) {
+    return true;
+  }
+  int n = root.numberOfChildren();
+  return root.type() == Poincare::LayoutNode::Type::HorizontalLayout && n > 0 && l == root.childAtIndex(n - 1);
 }
 
 void LayoutField::deleteSelection() {

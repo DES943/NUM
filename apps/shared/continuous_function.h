@@ -55,10 +55,20 @@ public:
   }
 
   // Derivative
-  bool displayDerivative() const;
-  void setDisplayDerivative(bool display);
-  int derivativeNameWithArgument(char * buffer, size_t bufferSize);
-  double approximateDerivative(double x, Poincare::Context * context) const;
+  /* NUM : dérivées première (order = 1) et seconde (order = 2). « display » :
+   * colonne dans le tableau de valeurs ; « plot » : courbe dans le graphique. */
+  bool displayDerivative(int order = 1) const;
+  void setDisplayDerivative(bool display, int order = 1);
+  bool plotDerivative(int order) const;
+  void setPlotDerivative(bool plot, int order);
+  int derivativeNameWithArgument(char * buffer, size_t bufferSize, int order = 1);
+  double approximateDerivative(double x, Poincare::Context * context, int order = 1) const;
+  /* Expression réduite de la dérivée d'ordre order, dérivée symboliquement quand
+   * c'est possible. La variable est UCodePointUnknown, comme dans
+   * expressionReduced. Coûteuse : à calculer une fois par tracé. */
+  Poincare::Expression derivativeExpression(int order, Poincare::Context * context) const;
+  // Valeur en x d'une expression renvoyée par derivativeExpression
+  template<typename T> static T ApproximateDerivativeExpression(Poincare::Expression derivative, T x, Poincare::Context * context);
 
   int printValue(double cursorT, double cursorX, double cursorY, char * buffer, int bufferSize, int precision, Poincare::Context * context) override;
 
@@ -104,12 +114,12 @@ private:
       Function::RecordDataBuffer(color),
       m_plotType(PlotType::Cartesian),
       m_domain(-INFINITY, INFINITY),
-      m_displayDerivative(false)
+      m_derivativeFlags(0)
     {}
     PlotType plotType() const { return m_plotType; }
     void setPlotType(PlotType plotType) { m_plotType = plotType; }
-    bool displayDerivative() const { return m_displayDerivative; }
-    void setDisplayDerivative(bool display) { m_displayDerivative = display; }
+    bool flag(uint8_t mask) const { return (m_derivativeFlags & mask) != 0; }
+    void setFlag(uint8_t mask, bool value) { m_derivativeFlags = value ? (m_derivativeFlags | mask) : (m_derivativeFlags & ~mask); }
     float tMin() const { return m_domain.min(); }
     float tMax() const { return m_domain.max(); }
     void setTMin(float tMin) { m_domain.setMin(tMin); }
@@ -117,9 +127,12 @@ private:
   private:
     PlotType m_plotType;
     Range1D m_domain;
-    bool m_displayDerivative;
-    /* In the record, after the boolean flag about displayDerivative, there is
-     * the expression of the function, directly copied from the pool. */
+    /* NUM : cet octet était un booléen « afficher la dérivée » (bit 0) : les
+     * fonctions déjà enregistrées restent lisibles. Bits : 0 colonne f',
+     * 1 colonne f'', 2 courbe f', 3 courbe f''. */
+    uint8_t m_derivativeFlags;
+    /* In the record, after the derivative flags, there is the expression of
+     * the function, directly copied from the pool. */
     //char m_expression[0];
   };
   class Model : public ExpressionModel {

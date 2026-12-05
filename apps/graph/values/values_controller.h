@@ -60,7 +60,8 @@ private:
 
   // Model getters
   Ion::Storage::Record recordAtColumn(int i) override;
-  Ion::Storage::Record recordAtColumn(int i, bool * isDerivative);
+  // derivativeOrder : 0 pour la fonction, 1 pour f', 2 pour f''
+  Ion::Storage::Record recordAtColumn(int i, int * derivativeOrder);
   ContinuousFunctionStore * functionStore() const override { return static_cast<ContinuousFunctionStore *>(Shared::ValuesController::functionStore()); }
   Shared::Interval * intervalAtColumn(int columnIndex) override;
 

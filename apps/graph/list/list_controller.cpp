@@ -1,192 +1,259 @@
 #include "list_controller.h"
+#include "function_type_helper.h"
 #include "../app.h"
 #include <apps/i18n.h>
+#include <apps/constant.h>
+#include <apps/shared/global_context.h>
+#include <poincare/layout_helper.h>
+#include <poincare/horizontal_layout.h>
+#include <ion/unicode/utf8_decoder.h>
 #include <assert.h>
-#include <escher/metric.h>
-#include <apps/apps_container.h>
+#include <string.h>
 
 using namespace Shared;
+using namespace Poincare;
 
 namespace Graph {
 
+static constexpr size_t k_definitionBufferSize = Constant::MaxSerializedExpressionSize + Shared::Function::k_maxNameWithArgumentSize + 1;
+
 ListController::ListController(Responder * parentResponder, ButtonRowController * header, ButtonRowController * footer, InputEventHandlerDelegate * inputEventHandlerDelegate) :
   Shared::FunctionListController(parentResponder, header, footer, I18n::Message::AddFunction),
-  m_functionTitleCells{ //TODO find better initialization
-    TextFieldFunctionTitleCell(this),
-    TextFieldFunctionTitleCell(this),
-    TextFieldFunctionTitleCell(this),
-    TextFieldFunctionTitleCell(this),
-    TextFieldFunctionTitleCell(this),
-  },
-  m_expressionCells{},
-  m_parameterController(this, this, I18n::Message::FunctionColor, I18n::Message::DeleteFunction, inputEventHandlerDelegate)
+  m_functionCells{},
+  m_parameterController(this, this, I18n::Message::FunctionColor, I18n::Message::DeleteFunction, inputEventHandlerDelegate),
+  m_modelsController(this, this)
 {
-  for (int i = 0; i < k_maxNumberOfDisplayableRows; i++) {
-    m_expressionCells[i].setLeftMargin(k_expressionMargin);
-  }
+  m_addNewModel.setAlignment(0.0f, 0.5f);
+  m_addNewModel.setLeftMargin(FunctionCell::k_textLeftMargin);
 }
 
 const char * ListController::title() {
   return I18n::translate(I18n::Message::FunctionTab);
 }
 
-void ListController::renameSelectedFunction() {
-  assert(selectedColumn() == 0);
-  assert(selectedRow() >= 0 && selectedRow() < numberOfRows()-1); // TODO change if sometimes the addFunction row is not displayed
+/* Cellules */
 
-  // Increase the size of the name column
-  computeTitlesColumnWidth(true);
-  selectableTableView()->reloadData();
-
-  AppsContainer::sharedAppsContainer()->setShiftAlphaStatus(Ion::Events::ShiftAlphaStatus::AlphaLock);
-  TextFieldFunctionTitleCell * selectedTitleCell = (TextFieldFunctionTitleCell *)(selectableTableView()->selectedCell());
-  selectedTitleCell->setHorizontalAlignment(1.0f);
-  Container::activeApp()->setFirstResponder(selectedTitleCell);
-  selectedTitleCell->setEditing(true);
+HighlightCell * ListController::functionCells(int index) {
+  assert(index >= 0 && index < k_maxNumberOfDisplayableRows);
+  return &m_functionCells[index];
 }
 
-bool ListController::textFieldDidFinishEditing(TextField * textField, const char * text, Ion::Events::Event event) {
-  assert(textField != nullptr);
-  // Compute the new name
-  size_t textLength = strlen(text);
-  size_t argumentLength = UTF8Helper::HasCodePoint(text, UCodePointGreekSmallLetterTheta) ? Function::k_parenthesedThetaArgumentByteLength : Function::k_parenthesedXNTArgumentByteLength;
-  constexpr int maxBaseNameSize = Function::k_maxNameWithArgumentSize;
-  char baseName[maxBaseNameSize];
-  if (textLength <= argumentLength) {
-    // The user entered an empty name. Use a default function name.
-    ContinuousFunction::DefaultName(baseName, maxBaseNameSize);
-    /* We don't need to update the textfield edited text here because we are
-     * sure that the default name is compliant. It will thus lead to the end of
-     * edition and its content will be reloaded by willDisplayTitleCellAtIndex. */
-  } else {
-    assert(argumentLength <= textLength + 1);
-    strlcpy(baseName, text, textLength - argumentLength + 1);
+void ListController::setButtonSelectedInCell(HighlightCell * cell, bool selected) {
+  static_cast<FunctionCell *>(cell)->setButtonSelected(selected);
+}
+
+Layout ListController::definitionLayout(Ion::Storage::Record record) {
+  ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+  char name[Shared::Function::k_maxNameWithArgumentSize + 1];
+  int length = f->nameWithArgument(name, sizeof(name) - 1);
+  name[length++] = '=';
+  name[length] = 0;
+  HorizontalLayout result = HorizontalLayout::Builder(LayoutHelper::String(name, length));
+  Layout expression = f->layout();
+  if (!expression.isUninitialized()) {
+    result.addOrMergeChildAtIndex(expression.clone(), result.numberOfChildren(), false);
   }
+  return std::move(result);
+}
 
-  // Delete any variable with the same name
-  GlobalContext::DestroyRecordsBaseNamedWithoutExtension(baseName, Ion::Storage::funcExtension);
+KDCoordinate ListController::expressionRowHeight(int j) {
+  if (isAddEmptyRow(j)) {
+    return Metric::StoreRowHeight;
+  }
+  Ion::Storage::Record record = modelStore()->recordAtIndex(j);
+  ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+  bool hasCaption = FunctionTypeHelper::Message(f.operator->(), Container::activeApp()->localContext()) != I18n::Message::Default;
+  return FunctionCell::Height(definitionLayout(record), hasCaption);
+}
 
-  // Set the name
-  Function::NameNotCompliantError nameError = Function::BaseNameCompliant(baseName);
-  Ion::Storage::Record::ErrorStatus error = nameError == Function::NameNotCompliantError::None ? modelStore()->recordAtIndex(m_selectableTableView.selectedRow()).setBaseNameWithExtension(baseName, Ion::Storage::funcExtension) : Ion::Storage::Record::ErrorStatus::NonCompliantName;
+void ListController::willDisplayExpressionCellAtIndex(HighlightCell * cell, int j) {
+  assert(j >= 0 && j < modelStore()->numberOfModels());
+  FunctionCell * myCell = static_cast<FunctionCell *>(cell);
+  Ion::Storage::Record record = modelStore()->recordAtIndex(j);
+  myCell->setLayout(definitionLayout(record));
+  ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+  myCell->setColor(f->color());
+  myCell->setTextColor(f->isActive() ? Palette::PrimaryText : Palette::SecondaryText);
+  myCell->setCaption(FunctionTypeHelper::Message(f.operator->(), Container::activeApp()->localContext()));
+  myCell->setButton(f->isEmpty() ? FunctionCell::Button::Models : FunctionCell::Button::Ellipsis);
+}
 
-  // Handle any error
-  if (error == Ion::Storage::Record::ErrorStatus::None) {
-    bool selectTab = false;
-    textField->setEditing(false);
-    computeTitlesColumnWidth();
-    int currentRow = m_selectableTableView.selectedRow();
-    if (event == Ion::Events::Down && currentRow < numberOfRows() - 1) {
-      m_selectableTableView.selectCellAtLocation(m_selectableTableView.selectedColumn(), currentRow + 1);
-    } else if (event == Ion::Events::Up) {
-      if (currentRow > 0) {
-        m_selectableTableView.selectCellAtLocation(m_selectableTableView.selectedColumn(), currentRow - 1);
+/* Boutons */
+
+void ListController::didPressButtonAtRow(int j) {
+  Ion::Storage::Record record = modelStore()->recordAtIndex(j);
+  ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+  if (f->isEmpty()) {
+    m_modelsController.setRecord(record);
+    m_modelsController.present();
+  } else {
+    configureFunction(record);
+  }
+}
+
+void ListController::selectModelsButtonFromEdition() {
+  FunctionApp::app()->setEditingFunctionDefinition(false);
+  inputController()->abortEditionAndDismiss();
+  Container::activeApp()->setFirstResponder(selectableTableView());
+  resetMemoizationForIndex(k_memoizedCellsCount/2);
+  selectableTableView()->reloadData();
+  setButtonSelected(true);
+}
+
+void ListController::didChangeFunctionFromModel() {
+  resetMemoizationForIndex(k_memoizedCellsCount/2);
+  setButtonSelected(false);
+  selectableTableView()->reloadData();
+}
+
+/* Édition sur place */
+
+KDRect ListController::inPlaceEditionFrame() {
+  HighlightCell * cell = selectableTableView()->selectedCell();
+  if (cell == nullptr) {
+    return KDRectZero;
+  }
+  KDRect main = static_cast<FunctionCell *>(cell)->mainFrame();
+  /* Après la barre de couleur, une barre grise (la cellule surlignée), puis le
+   * champ ; son texte tombe à k_textLeftMargin. On garde la séparation du
+   * bas. */
+  KDCoordinate x = FunctionCell::k_colorBarWidth + FunctionCell::k_editionBarWidth;
+  KDRect frame(x, main.y(), main.x() + main.width() - x, main.height() - 1);
+  return frameOfViewInInputController(cell, frame);
+}
+
+void ListController::editExpression(Ion::Events::Event event) {
+  Ion::Storage::Record record = modelStore()->recordAtIndex(modelIndexForRow(selectedRow()));
+  ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+  constexpr size_t bufferSize = k_definitionBufferSize;
+  char initialText[bufferSize];
+  int length = f->nameWithArgument(initialText, bufferSize);
+  initialText[length++] = '=';
+  initialText[length] = 0;
+  bool keepExpression = event == Ion::Events::OK || event == Ion::Events::EXE;
+  if (keepExpression) {
+    f->text(initialText + length, bufferSize - length);
+  }
+  inputController()->setTextBody(initialText);
+  FunctionApp::app()->setEditingFunctionDefinition(true);
+  inputController()->edit(this, Ion::Events::OK, this,
+      [](void * context, void * sender) {
+        ListController * list = static_cast<ListController *>(context);
+        InputViewController * input = static_cast<InputViewController *>(sender);
+        char buffer[k_definitionBufferSize];
+        input->rawTextBody(buffer, k_definitionBufferSize);
+        if (!list->setDefinitionOfSelectedFunction(buffer)) {
+          return false;
+        }
+        FunctionApp::app()->setEditingFunctionDefinition(false);
+        list->selectableTableView()->reloadData();
+        return true;
+      },
+      [](void * context, void * sender) {
+        FunctionApp::app()->setEditingFunctionDefinition(false);
+        return true;
+      }, inPlaceEditionFrame(), Palette::BackgroundHard);
+  highlightEditedCell();
+  if (!keepExpression) {
+    // Une touche tapée remplace l'expression, après « f(x)= »
+    Responder * field = Container::activeApp()->firstResponder();
+    if (field != nullptr) {
+      field->handleEvent(event);
+    }
+  }
+}
+
+/* Lit « nom(variable)=expression ». Sans signe =, tout le texte est
+ * l'expression. */
+bool ListController::setDefinitionOfSelectedFunction(const char * text) {
+  Ion::Storage::Record record = modelStore()->recordAtIndex(modelIndexForRow(selectedRow()));
+  const char * equal = strchr(text, '=');
+  const char * expression = text;
+  if (equal != nullptr) {
+    expression = equal + 1;
+    // Le membre de gauche doit être « nom(variable) », avec la variable du type
+    char symbol[5];
+    {
+      ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+      int n = UTF8Decoder::CodePointToChars(f->symbol(), symbol, sizeof(symbol) - 1);
+      symbol[n] = 0;
+    }
+    const char * open = strchr(text, '(');
+    size_t symbolLength = strlen(symbol);
+    bool valid = open != nullptr && open > text && open < equal
+      && static_cast<size_t>(equal - open) == symbolLength + 2
+      && strncmp(open + 1, symbol, symbolLength) == 0
+      && open[1 + symbolLength] == ')';
+    if (!valid) {
+      Container::activeApp()->displayWarning(I18n::Message::SyntaxError);
+      return false;
+    }
+    char baseName[SymbolAbstract::k_maxNameSize];
+    size_t baseNameLength = open - text;
+    if (baseNameLength >= sizeof(baseName)) {
+      Container::activeApp()->displayWarning(I18n::Message::NameTooLong);
+      return false;
+    }
+    strlcpy(baseName, text, baseNameLength + 1);
+    if (!renameFunction(record, baseName)) {
+      return false;
+    }
+    /* Un Record est repéré par l'empreinte de son nom : après un renommage,
+     * l'ancienne copie ne désigne plus rien. */
+    record = Ion::Storage::sharedStorage()->recordBaseNamedWithExtension(baseName, Ion::Storage::funcExtension);
+    assert(!record.isNull());
+  }
+  telemetryReportEvent("Edit", expression);
+  resetMemoizationForIndex(k_memoizedCellsCount/2);
+  ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+  return f->setContent(expression, Container::activeApp()->localContext()) == Ion::Storage::Record::ErrorStatus::None;
+}
+
+bool ListController::renameFunction(Ion::Storage::Record record, const char * baseName) {
+  {
+    char currentName[SymbolAbstract::k_maxNameSize];
+    ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(record);
+    f->name(currentName, sizeof(currentName));
+    if (strcmp(currentName, baseName) == 0) {
+      return true;
+    }
+  }
+  Shared::Function::NameNotCompliantError nameError = Shared::Function::BaseNameCompliant(baseName);
+  Ion::Storage::Record::ErrorStatus error = Ion::Storage::Record::ErrorStatus::NonCompliantName;
+  if (nameError == Shared::Function::NameNotCompliantError::None) {
+    // Une variable du même nom est remplacée par la fonction
+    GlobalContext::DestroyRecordsBaseNamedWithoutExtension(baseName, Ion::Storage::funcExtension);
+    error = record.setBaseNameWithExtension(baseName, Ion::Storage::funcExtension);
+  }
+  switch (error) {
+    case Ion::Storage::Record::ErrorStatus::None:
+      return true;
+    case Ion::Storage::Record::ErrorStatus::NameTaken:
+      Container::activeApp()->displayWarning(I18n::Message::NameTaken);
+      return false;
+    case Ion::Storage::Record::ErrorStatus::NonCompliantName:
+      if (nameError == Shared::Function::NameNotCompliantError::CharacterNotAllowed) {
+        Container::activeApp()->displayWarning(I18n::Message::AllowedCharactersAZaz09);
+      } else if (nameError == Shared::Function::NameNotCompliantError::NameCannotStartWithNumber) {
+        Container::activeApp()->displayWarning(I18n::Message::NameCannotStartWithNumber);
       } else {
-        selectTab = true;
+        Container::activeApp()->displayWarning(I18n::Message::ReservedName);
       }
-    }
-    m_selectableTableView.selectedCell()->setHighlighted(true);
-    m_selectableTableView.reloadData();
-    Container::activeApp()->setFirstResponder(&m_selectableTableView);
-    if (selectTab) {
-      m_selectableTableView.parentResponder()->handleEvent(event);
-    }
-    AppsContainer::sharedAppsContainer()->setShiftAlphaStatus(Ion::Events::ShiftAlphaStatus::Default);
-    return true;
-  } else if (error == Ion::Storage::Record::ErrorStatus::NameTaken) {
-    Container::activeApp()->displayWarning(I18n::Message::NameTaken);
-  } else if (error == Ion::Storage::Record::ErrorStatus::NonCompliantName) {
-    assert(nameError != Function::NameNotCompliantError::None);
-    if (nameError == Function::NameNotCompliantError::CharacterNotAllowed) {
-      Container::activeApp()->displayWarning(I18n::Message::AllowedCharactersAZaz09);
-    } else if (nameError == Function::NameNotCompliantError::NameCannotStartWithNumber) {
-      Container::activeApp()->displayWarning(I18n::Message::NameCannotStartWithNumber);
-    } else {
-      assert(nameError == Function::NameNotCompliantError::ReservedName);
-      Container::activeApp()->displayWarning(I18n::Message::ReservedName);
-    }
-  } else {
-    assert(error == Ion::Storage::Record::ErrorStatus::NotEnoughSpaceAvailable);
-    Container::activeApp()->displayWarning(I18n::Message::NameTooLong);
+      return false;
+    default:
+      Container::activeApp()->displayWarning(I18n::Message::NameTooLong);
+      return false;
   }
-  textField->setEditing(true);
-  return false;
 }
 
-bool ListController::textFieldDidAbortEditing(TextField * textField) {
-  assert(textField != nullptr);
-  // Put the name column back to normal size
-  computeTitlesColumnWidth();
-  selectableTableView()->reloadData();
-  ExpiringPointer<ContinuousFunction> function = modelStore()->modelForRecord(modelStore()->recordAtIndex(selectedRow()));
-  setFunctionNameInTextField(function, textField);
-  m_selectableTableView.selectedCell()->setHighlighted(true);
-  Container::activeApp()->setFirstResponder(&m_selectableTableView);
-  AppsContainer::sharedAppsContainer()->setShiftAlphaStatus(Ion::Events::ShiftAlphaStatus::Default);
-  return true;
-}
-
-bool ListController::textFieldShouldFinishEditing(TextField * textField, Ion::Events::Event event) {
-  return event == Ion::Events::Up || event == Ion::Events::Down || Shared::TextFieldDelegate::textFieldShouldFinishEditing(textField, event);
-}
-
-bool ListController::textFieldDidReceiveEvent(TextField * textField, Ion::Events::Event event) {
-  assert(textField != nullptr);
-  if (textField->isEditing() && textField->shouldFinishEditing(event)) {
-    return false;
-  }
-  return Shared::TextFieldDelegate::textFieldDidReceiveEvent(textField, event);
+void ListController::renameSelectedFunction() {
+  assert(selectedRow() >= 0 && !isAddEmptyRow(selectedRow()));
+  setButtonSelected(false);
+  editExpression(Ion::Events::OK);
 }
 
 Shared::ListParameterController * ListController::parameterController() {
   return &m_parameterController;
-}
-
-int ListController::maxNumberOfDisplayableRows() {
-  return k_maxNumberOfDisplayableRows;
-}
-
-FunctionTitleCell * ListController::titleCells(int index) {
-  assert(index >= 0 && index < k_maxNumberOfDisplayableRows);
-  return &m_functionTitleCells[index];
-}
-
-HighlightCell * ListController::expressionCells(int index) {
-  assert(index >= 0 && index < k_maxNumberOfDisplayableRows);
-  return &m_expressionCells[index];
-}
-
-void ListController::willDisplayTitleCellAtIndex(HighlightCell * cell, int j) {
-  assert(cell != nullptr);
-  assert(j >= 0 && j < modelStore()->numberOfModels());
-  TextFieldFunctionTitleCell * titleCell = static_cast<TextFieldFunctionTitleCell *>(cell);
-  // Update the corresponding expression cell in order to get the baseline
-  ExpressionModelListController::willDisplayExpressionCellAtIndex(m_selectableTableView.cellAtLocation(1, j), j);
-  titleCell->setBaseline(baseline(j));
-  if (!titleCell->isEditing()) {
-    // Set name and color if the name is not being edited
-    ExpiringPointer<ContinuousFunction> function = modelStore()->modelForRecord(modelStore()->recordAtIndex(j));
-    setFunctionNameInTextField(function, titleCell->textField());
-    KDColor functionNameColor = function->isActive() ? function->color() : Palette::SecondaryText;
-    titleCell->setColor(functionNameColor);
-  }
-}
-
-void ListController::willDisplayExpressionCellAtIndex(HighlightCell * cell, int j) {
-  assert(cell != nullptr);
-  assert(j >= 0 && j < modelStore()->numberOfModels());
-  Shared::FunctionListController::willDisplayExpressionCellAtIndex(cell, j);
-  FunctionExpressionCell * myCell = (FunctionExpressionCell *)cell;
-  ExpiringPointer<ContinuousFunction> f = modelStore()->modelForRecord(modelStore()->recordAtIndex(j));
-  KDColor textColor = f->isActive() ? Palette::PrimaryText : Palette::SecondaryText;
-  myCell->setTextColor(textColor);
-}
-
-void ListController::setFunctionNameInTextField(ExpiringPointer<ContinuousFunction> function, TextField * textField) {
-  assert(textField != nullptr);
-  char bufferName[BufferTextView::k_maxNumberOfChar];
-  function->nameWithArgument(bufferName, BufferTextView::k_maxNumberOfChar);
-  textField->setText(bufferName);
 }
 
 ContinuousFunctionStore * ListController::modelStore() {

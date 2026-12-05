@@ -19,10 +19,16 @@ public:
   const char * textBody() {
     return m_expressionFieldController.expressionField()->text();
   }
+  int rawTextBody(char * buffer, size_t bufferSize) {
+    return m_expressionFieldController.expressionField()->rawText(buffer, bufferSize);
+  }
   void setTextBody(const char * text) {
     m_expressionFieldController.expressionField()->setText(text);
   }
-  void edit(Responder * caller, Ion::Events::Event event, void * context, Invocation::Action successAction, Invocation::Action failureAction);
+  /* NUM : si inPlaceFrame n'est pas vide, le champ de saisie est affiché
+   * exactement sur ce rectangle (coordonnées de la vue de ce contrôleur), par
+   * exemple sur la ligne éditée d'une liste, au lieu d'en bas de l'écran. */
+  void edit(Responder * caller, Ion::Events::Event event, void * context, Invocation::Action successAction, Invocation::Action failureAction, KDRect inPlaceFrame = KDRectZero, KDColor inPlaceBackground = KDColorWhite);
   bool isEditing();
   void abortEditionAndDismiss();
 

@@ -38,13 +38,26 @@ public:
   virtual ValuesController * valuesController() = 0;
   virtual InputViewController * inputViewController() = 0;
   void willBecomeInactive() override;
+  /* NUM : pendant l'édition sur place d'une ligne « f(x)=… », le signe = de
+   * premier niveau est accepté. */
+  void setEditingFunctionDefinition(bool editing) { m_editingFunctionDefinition = editing; }
+  /* « f(x)= » sans expression est accepté : la fonction reste vide. */
+  bool textFieldDidReceiveEvent(TextField * textField, Ion::Events::Event event) override;
+  bool layoutFieldDidReceiveEvent(LayoutField * layoutField, Ion::Events::Event event) override;
+  /* Flèche droite au bout d'une définition vide : aller sur « Modèles ».
+   * Renvoie true si l'application l'a fait. */
+  virtual bool selectFunctionModelsFromEdition() { return false; }
 
 protected:
   FunctionApp(Snapshot * snapshot, ViewController * rootViewController) :
-    ExpressionFieldDelegateApp(snapshot, rootViewController)
+    ExpressionFieldDelegateApp(snapshot, rootViewController),
+    m_editingFunctionDefinition(false)
   {}
   // TextFieldDelegateApp
   bool isAcceptableExpression(const Poincare::Expression expression) override;
+private:
+  static bool IsEmptyDefinition(const char * text);
+  bool m_editingFunctionDefinition;
 };
 
 }

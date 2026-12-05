@@ -2,6 +2,7 @@
 #include <poincare/preferences.h>
 #include <assert.h>
 #include <algorithm>
+#include <string.h>
 
 constexpr KDCoordinate ExpressionField::k_maximalHeight;
 constexpr KDCoordinate ExpressionField::k_minimalHeight;
@@ -10,6 +11,8 @@ ExpressionField::ExpressionField(Responder * parentResponder, InputEventHandlerD
   Responder(parentResponder),
   View(),
   m_inputViewMemoizedHeight(0),
+  m_inPlace(false),
+  m_inPlaceMinimalHeight(0),
   m_textField(parentResponder, nullptr, k_textFieldBufferSize, k_textFieldBufferSize, inputEventHandlerDelegate, textFieldDelegate, KDFont::LargeFont, 0.0f, 0.5f, Palette::PrimaryText, Palette::ExpressionInputBackground),
   m_layoutField(parentResponder, inputEventHandlerDelegate, layoutFieldDelegate)
 {
@@ -19,6 +22,15 @@ ExpressionField::ExpressionField(Responder * parentResponder, InputEventHandlerD
   // Initialize layout field
   m_layoutField.setMargins(k_verticalMargin, k_horizontalMargin, k_verticalMargin, k_horizontalMargin);
   m_layoutField.setBackgroundColor(Palette::ExpressionInputBackground);
+}
+
+void ExpressionField::setInPlaceStyle(bool inPlace, KDColor backgroundColor, KDCoordinate minimalHeight) {
+  m_inPlace = inPlace;
+  m_inPlaceMinimalHeight = minimalHeight;
+  KDColor background = inPlace ? backgroundColor : Palette::ExpressionInputBackground;
+  m_textField.setBackgroundColor(background);
+  m_layoutField.setBackgroundColor(background);
+  markRectAsDirty(bounds());
 }
 
 void ExpressionField::setEditing(bool isEditing, bool reinitDraftBuffer) {
@@ -46,6 +58,13 @@ const char * ExpressionField::text() {
   return m_textField.draftTextBuffer();
 }
 
+int ExpressionField::rawText(char * buffer, size_t bufferSize) {
+  if (editionIsInTextField()) {
+    return strlcpy(buffer, m_textField.draftTextBuffer(), bufferSize);
+  }
+  return m_layoutField.layout().serializeForParsing(buffer, bufferSize);
+}
+
 void ExpressionField::setText(const char * text) {
   if (editionIsInTextField()) {
     m_textField.reinitDraftTextBuffer();
@@ -65,7 +84,7 @@ View * ExpressionField::subviewAtIndex(int index) {
 }
 
 void ExpressionField::layoutSubviews(bool force) {
-  KDRect inputViewFrame(0, k_separatorThickness, bounds().width(), bounds().height() - k_separatorThickness);
+  KDRect inputViewFrame(0, separatorThickness(), bounds().width(), bounds().height() - separatorThickness());
   if (editionIsInTextField()) {
     m_textField.setFrame(inputViewFrame, force);
     m_layoutField.setFrame(KDRectZero, force);
@@ -77,7 +96,9 @@ void ExpressionField::layoutSubviews(bool force) {
 
 void ExpressionField::drawRect(KDContext * ctx, KDRect rect) const {
   // Draw the separator
-  ctx->fillRect(KDRect(0, 0, bounds().width(), k_separatorThickness), Palette::ExpressionInputBorder);
+  if (!m_inPlace) {
+    ctx->fillRect(KDRect(0, 0, bounds().width(), k_separatorThickness), Palette::ExpressionInputBorder);
+  }
 }
 
 bool ExpressionField::handleEvent(Ion::Events::Event event) {
@@ -116,6 +137,10 @@ bool ExpressionField::handleEventWithText(const char * text, bool indentation, b
 }
 
 KDCoordinate ExpressionField::inputViewHeight() const {
+  if (m_inPlace) {
+    KDCoordinate contentHeight = editionIsInTextField() ? 0 : m_layoutField.minimalSizeForOptimalDisplay().height();
+    return std::min(k_maximalHeight, std::max(m_inPlaceMinimalHeight, contentHeight));
+  }
   return k_separatorThickness
     + (editionIsInTextField() ? k_minimalHeight :
         std::min(k_maximalHeight,

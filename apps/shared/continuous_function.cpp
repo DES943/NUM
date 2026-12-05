@@ -71,9 +71,10 @@ ContinuousFunction ContinuousFunction::NewModel(Ion::Storage::Record::ErrorStatu
   return ContinuousFunction(Ion::Storage::sharedStorage()->recordBaseNamedWithExtension(baseName, Ion::Storage::funcExtension));
 }
 
-int ContinuousFunction::derivativeNameWithArgument(char * buffer, size_t bufferSize) {
+int ContinuousFunction::derivativeNameWithArgument(char * buffer, size_t bufferSize, int order) {
+  assert(order == 1 || order == 2);
   // Fill buffer with f(x). Keep size for derivative sign.
-  int derivativeSize = UTF8Decoder::CharSizeOfCodePoint('\'');
+  int derivativeSize = order * UTF8Decoder::CharSizeOfCodePoint('\'');
   int numberOfChars = nameWithArgument(buffer, bufferSize - derivativeSize);
   assert(numberOfChars + derivativeSize < (int)bufferSize);
   char * firstParenthesis = const_cast<char *>(UTF8Helper::CodePointSearch(buffer, '('));
@@ -81,7 +82,10 @@ int ContinuousFunction::derivativeNameWithArgument(char * buffer, size_t bufferS
     return numberOfChars;
   }
   memmove(firstParenthesis + derivativeSize, firstParenthesis, numberOfChars - (firstParenthesis - buffer) + 1);
-  UTF8Decoder::CodePointToChars('\'', firstParenthesis, derivativeSize);
+  int primeSize = derivativeSize / order;
+  for (int k = 0; k < order; k++) {
+    UTF8Decoder::CodePointToChars('\'', firstParenthesis + k * primeSize, primeSize);
+  }
   return numberOfChars + derivativeSize;
 }
 
@@ -205,13 +209,49 @@ Poincare::Coordinate2D<T> ContinuousFunction::privateEvaluateXYAtParameter(T t, 
   return Coordinate2D<T>(x1x2.x2() * std::cos(angle), x1x2.x2() * std::sin(angle));
 }
 
-bool ContinuousFunction::displayDerivative() const {
-  return recordData()->displayDerivative();
+static uint8_t DisplayDerivativeMask(int order) { return order == 1 ? 1 : 2; }
+static uint8_t PlotDerivativeMask(int order) { return order == 1 ? 4 : 8; }
+
+bool ContinuousFunction::displayDerivative(int order) const {
+  assert(order == 1 || order == 2);
+  return recordData()->flag(DisplayDerivativeMask(order));
 }
 
-void ContinuousFunction::setDisplayDerivative(bool display) {
-  return recordData()->setDisplayDerivative(display);
+void ContinuousFunction::setDisplayDerivative(bool display, int order) {
+  assert(order == 1 || order == 2);
+  recordData()->setFlag(DisplayDerivativeMask(order), display);
 }
+
+bool ContinuousFunction::plotDerivative(int order) const {
+  assert(order == 1 || order == 2);
+  return recordData()->flag(PlotDerivativeMask(order));
+}
+
+void ContinuousFunction::setPlotDerivative(bool plot, int order) {
+  assert(order == 1 || order == 2);
+  recordData()->setFlag(PlotDerivativeMask(order), plot);
+}
+
+Poincare::Expression ContinuousFunction::derivativeExpression(int order, Poincare::Context * context) const {
+  assert(plotType() == PlotType::Cartesian);
+  Expression e = expressionReduced(context).clone();
+  for (int k = 0; k < order && !e.isUndefined(); k++) {
+    e = Poincare::Derivative::Builder(e, Symbol::Builder(UCodePointUnknown), Symbol::Builder(UCodePointUnknown));
+    PoincareHelpers::Reduce(&e, context, ExpressionNode::ReductionTarget::SystemForApproximation);
+  }
+  return e;
+}
+
+template<typename T>
+T ContinuousFunction::ApproximateDerivativeExpression(Poincare::Expression derivative, T x, Poincare::Context * context) {
+  constexpr int bufferSize = CodePoint::MaxCodePointCharLength + 1;
+  char unknown[bufferSize];
+  Poincare::SerializationHelper::CodePoint(unknown, bufferSize, UCodePointUnknown);
+  return PoincareHelpers::ApproximateWithValueForSymbol(derivative, unknown, x, context);
+}
+
+template float ContinuousFunction::ApproximateDerivativeExpression<float>(Poincare::Expression, float, Poincare::Context *);
+template double ContinuousFunction::ApproximateDerivativeExpression<double>(Poincare::Expression, double, Poincare::Context *);
 
 int ContinuousFunction::printValue(double cursorT, double cursorX, double cursorY, char * buffer, int bufferSize, int precision, Poincare::Context * context) {
   PlotType type = plotType();
@@ -231,10 +271,14 @@ int ContinuousFunction::printValue(double cursorT, double cursorX, double cursor
   return result;
 }
 
-double ContinuousFunction::approximateDerivative(double x, Poincare::Context * context) const {
+double ContinuousFunction::approximateDerivative(double x, Poincare::Context * context, int order) const {
   assert(plotType() == PlotType::Cartesian);
   if (x < tMin() || x > tMax()) {
     return NAN;
+  }
+  if (order == 2) {
+    // Dérivée seconde : expression dérivée symboliquement, puis évaluée en x
+    return ApproximateDerivativeExpression<double>(derivativeExpression(2, context), x, context);
   }
   Poincare::Derivative derivative = Poincare::Derivative::Builder(expressionReduced(context).clone(), Symbol::Builder(UCodePointUnknown), Poincare::Float<double>::Builder(x)); // derivative takes ownership of Poincare::Float<double>::Builder(x) and the clone of expression
   /* TODO: when we approximate derivative, we might want to simplify the

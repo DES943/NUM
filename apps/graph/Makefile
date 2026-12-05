@@ -21,10 +21,13 @@ app_graph_src = $(addprefix apps/graph/,\
   graph/intersection_graph_controller.cpp \
   graph/root_graph_controller.cpp \
   graph/tangent_graph_controller.cpp \
+  list/derivatives_parameter_controller.cpp \
   list/domain_parameter_controller.cpp \
+  list/function_cell.cpp \
+  list/function_models_controller.cpp \
+  list/function_type_helper.cpp \
   list/list_controller.cpp \
   list/list_parameter_controller.cpp \
-  list/text_field_function_title_cell.cpp \
   list/type_helper.cpp \
   list/type_parameter_controller.cpp \
   values/abscissa_title_cell.cpp \

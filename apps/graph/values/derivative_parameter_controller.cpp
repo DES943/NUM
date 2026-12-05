@@ -13,12 +13,14 @@ DerivativeParameterController::DerivativeParameterController(ValuesController * 
 #endif
   m_selectableTableView(this),
   m_record(),
-  m_valuesController(valuesController)
+  m_valuesController(valuesController),
+  m_derivativeOrder(1)
 {
 }
 
 void DerivativeParameterController::viewWillAppear() {
-  functionStore()->modelForRecord(m_record)->derivativeNameWithArgument(m_pageTitle, k_maxNumberOfCharsInTitle);
+  functionStore()->modelForRecord(m_record)->derivativeNameWithArgument(m_pageTitle, k_maxNumberOfCharsInTitle, m_derivativeOrder);
+  m_hideColumn.setMessage(m_derivativeOrder == 1 ? I18n::Message::HideDerivativeColumn : I18n::Message::HideSecondDerivativeColumn);
 }
 
 const char * DerivativeParameterController::title() {
@@ -40,7 +42,7 @@ bool DerivativeParameterController::handleEvent(Ion::Events::Event event) {
       case 0:
       {
         m_valuesController->selectCellAtLocation(m_valuesController->selectedColumn()-1, m_valuesController->selectedRow());
-        functionStore()->modelForRecord(m_record)->setDisplayDerivative(false);
+        functionStore()->modelForRecord(m_record)->setDisplayDerivative(false, m_derivativeOrder);
         StackViewController * stack = (StackViewController *)(parentResponder());
         stack->pop();
         return true;
