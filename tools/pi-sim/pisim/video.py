@@ -23,7 +23,7 @@ Sources :
   sinon ffmpeg s'il est installé), fichier .numv préparé (numv.py, sans
   décodeur).
 
-Pendant la lecture, la calculatrice envoie PAUSE, REPRENDRE, AVANCE et STOP
+Pendant la lecture, la calculatrice envoie PAUSE, REPRENDRE, AVANCE, VITESSE et STOP
 sur le port du catalogue (§8.7) ; pi-sim répond par des POSITION.
 """
 
@@ -56,6 +56,7 @@ END_REASONS = {0: "fin de la vidéo", 1: "arrêtée (Retour)", 2: "app quittée"
 # Catalogue (§8.7), canal 2
 PORT_CATALOG = 18
 LIST, PLAY, PAUSE, RESUME, SEEK, STOP = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25
+SPEED = 0x26                    # VITESSE + pourcentage u16 (100, 200 : OK tenu sur la calculatrice)
 ENTRY, LIST_END, POSITION, ERROR = 0xA0, 0xA1, 0xA2, 0xA3
 POSITION_PERIOD = 1.0           # POSITION toutes les secondes pendant la lecture
 PALETTE = 0x12                  # Pi -> calculatrice, canal 2, port 17 : couleurs de la palette
@@ -1240,6 +1241,7 @@ class Streamer:
         self.stopped = False
         self.paused = False
         self._seek = 0                  # secondes demandées, pas encore faites
+        self.speed = 1.0                # VITESSE : 2.0 tant que OK est tenu
         self._position_due = False
         self._calc_palette = None       # palette de la calculatrice (None : fixe, remise par le DÉBUT)
         self.palettes = 0               # palettes envoyées
@@ -1286,6 +1288,10 @@ class Streamer:
             self._seek += int.from_bytes(data[1:3], "little", signed=True)
         elif command == STOP:
             self.stopped = True
+        elif command == SPEED and len(data) >= 3:
+            percent = int.from_bytes(data[1:3], "little")
+            self.speed = min(4.0, max(0.25, percent / 100)) if percent else 1.0
+            self._position_due = True
         elif self.on_command is not None:
             self.on_command(data)
 
@@ -1450,16 +1456,25 @@ class Streamer:
         cost = None                     # durée moyenne de préparation + envoi d'une image (s)
         target = None                   # instant (vidéo) de la prochaine image
 
+        self.speed = 1.0
+        speed = 1.0                     # vitesse en cours (VITESSE de la calculatrice)
+
         def media_time(now):
             if paused_at is not None or preparing:
                 return media_base
-            return media_base + (now - media_start)
+            return media_base + (now - media_start) * speed
         try:
             while self.session.connected and not self.stopped:
                 now = time.monotonic()
                 if duration is not None and now - start >= duration:
                     break
                 # Commandes de la calculatrice
+                if self.speed != speed:
+                    # Le temps de la vidéo repart d'ici au nouveau rythme
+                    media_base, media_start = media_time(now), now
+                    if paused_at is not None:
+                        paused_at = now
+                    speed = self.speed
                 if self.paused and paused_at is None:
                     media_base, paused_at = media_time(now), now
                 elif not self.paused and paused_at is not None:
@@ -1540,8 +1555,9 @@ class Streamer:
                 spent = time.monotonic() - began
                 cost = spent if cost is None else 0.8 * cost + 0.2 * spent
                 if regular:
-                    wanted = max(1, min(MAX_STRIDE, math.ceil(cost / base - 0.1)))
-                    floor = max(1, round(1 / (base * ADAPT_MIN_FPS)))     # une sur floor : ADAPT_MIN_FPS
+                    # En 2x, une image de la source ne dure que base / speed
+                    wanted = max(1, min(MAX_STRIDE, math.ceil(cost * speed / base - 0.1)))
+                    floor = max(1, round(speed / (base * ADAPT_MIN_FPS)))  # une sur floor : ADAPT_MIN_FPS
                     if wanted > self.stride:
                         if adaptive and wanted > floor and self.quality < len(QUALITY_STEPS) - 1:
                             # Assez d'images/s retirées : la qualité baisse d'un cran par seconde
@@ -1553,12 +1569,12 @@ class Streamer:
                                 quality_changed = now
                         else:
                             self.stride = wanted
-                    elif self.quality > 0 and cost < self.stride * base * 0.6 and now - quality_changed >= 2.0:
+                    elif self.quality > 0 and cost * speed < self.stride * base * 0.6 and now - quality_changed >= 2.0:
                         # De la marge : la qualité remonte d'abord, les images/s ensuite
                         self.quality -= 1
                         source.min_change = QUALITY_STEPS[self.quality]
                         quality_changed = now
-                    elif self.quality == 0 and wanted < self.stride and cost < (self.stride - 1) * base * 0.85:
+                    elif self.quality == 0 and wanted < self.stride and cost * speed < (self.stride - 1) * base * 0.85:
                         self.stride -= 1
                 target += self.stride * base
                 if report and now - last_report >= 1.0:

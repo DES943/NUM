@@ -507,6 +507,12 @@ size_t EncodeSeek(int16_t seconds, uint8_t * out) {
   return 3;
 }
 
+size_t EncodeSpeed(uint16_t percent, uint8_t * out) {
+  out[0] = k_speed;
+  put16(out + 1, percent);
+  return 3;
+}
+
 void FormatDuration(uint32_t milliseconds, char * out) {
   uint32_t seconds = milliseconds / 1000;
   uint32_t hours = seconds / 3600;

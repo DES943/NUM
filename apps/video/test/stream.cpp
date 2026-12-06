@@ -263,6 +263,8 @@ QUIZ_CASE(video_catalog_messages) {
   quiz_assert(EncodePlay("chat", out, sizeof(out)) == 5 && out[0] == k_play && memcmp(out + 1, "chat", 4) == 0);
   quiz_assert(EncodePlay("un nom bien trop long", out, 8) == 8);
   quiz_assert(EncodeSeek(-5, out) == 3 && out[0] == k_seek && out[1] == 0xFB && out[2] == 0xFF);
+  quiz_assert(EncodeSpeed(200, out) == 3 && out[0] == k_speed && out[1] == 200 && out[2] == 0);
+  quiz_assert(EncodeSpeed(100, out) == 3 && out[1] == 100);
   // IMAGE COMPLÈTE d'une bande : lignes 214 à 226 (barre de lecture cachée)
   quiz_assert(EncodeKeyframeRequest(214, 227, out) == 5 && out[0] == k_keyframe);
   quiz_assert(out[1] == 214 && out[2] == 0 && out[3] == 227 && out[4] == 0);

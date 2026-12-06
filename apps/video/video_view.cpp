@@ -170,8 +170,10 @@ VideoView::VideoView(const Status * status) :
   m_status(status),
   m_banner(status),
   m_progress(status),
+  m_speed(),
   m_bannerLines(1),
-  m_keptStrip(KDRectZero)
+  m_keptStrip(KDRectZero),
+  m_keptBadge(KDRectZero)
 {
 }
 
@@ -320,6 +322,120 @@ void VideoView::layoutSubviews(bool force) {
   KDCoordinate banner = bannerHeight();
   m_banner.setFrame(visible ? KDRect(0, height - banner, bounds().width(), banner) : KDRectZero, force);
   m_progress.setFrame(progressFrame(), force);
+  m_speed.setFrame(speedFrame(), force);
+}
+
+/* Badge « 2x », en haut au milieu (comme YouTube) */
+static constexpr KDCoordinate k_speedWidth = 52;
+static constexpr KDCoordinate k_speedHeight = 22;
+static constexpr KDCoordinate k_speedTop = 10;
+
+KDRect VideoView::speedFrame() const {
+  if (m_status->mode != Mode::Streaming || !m_status->fast) {
+    return KDRectZero;
+  }
+  return KDRect((bounds().width() - k_speedWidth) / 2, k_speedTop, k_speedWidth, k_speedHeight);
+}
+
+KDRect VideoView::speedVisibilityChanged() {
+  KDRect freed = m_status->fast ? KDRectZero
+    : KDRect((bounds().width() - k_speedWidth) / 2, k_speedTop, k_speedWidth, k_speedHeight);
+  m_keptBadge = freed;
+  layoutSubviews();
+  return freed;
+}
+
+void VideoView::SpeedView::drawRect(KDContext * ctx, KDRect rect) const {
+  static const KDColor background = KDColor::RGB24(0x1E1E1E);
+  KDCoordinate w = bounds().width();
+  KDCoordinate h = bounds().height();
+  KDCoordinate radius = h / 2;
+  /* Pilule : les coins hors de l'arrondi ne sont pas peints (l'image
+   * d'avant y reste) ; le reste une seule fois, ligne par ligne */
+  KDColor line[k_speedWidth];
+  const KDFont * font = KDFont::SmallFont;
+  KDSize text = font->stringSize("2x");
+  constexpr KDCoordinate triangle = 6;          // largeur d'un triangle ; hauteur 2 × 5 + 1
+  KDCoordinate contentWidth = text.width() + 4 + 2 * triangle + 1;
+  KDCoordinate textX = (w - contentWidth) / 2;
+  KDCoordinate triX = textX + text.width() + 4;
+  KDCoordinate triTop = (h - 11) / 2;
+  for (KDCoordinate y = 0; y < h; y++) {
+    KDCoordinate from = 0;
+    KDCoordinate to = w;
+    // Arrondi : demi-disques à gauche et à droite
+    int dy2 = 2 * y + 1 - h;               // en demi-pixels depuis le milieu
+    for (KDCoordinate x = 0; x < radius; x++) {
+      int dx2 = 2 * x + 1 - 2 * radius;
+      if (dx2 * dx2 + dy2 * dy2 <= 4 * radius * radius) {
+        break;
+      }
+      from = x + 1;
+    }
+    to = w - from;
+    for (KDCoordinate x = from; x < to; x++) {
+      line[x] = background;
+      // Deux triangles pleins ▶▶
+      int ty = y - triTop;
+      if (ty >= 0 && ty < 11) {
+        int half = ty <= 5 ? ty : 10 - ty;      // largeur du triangle à cette ligne
+        int tx = x - triX;
+        if ((tx >= 0 && tx <= half) || (tx >= triangle + 1 && tx - triangle - 1 <= half)) {
+          line[x] = KDColorWhite;
+        }
+      }
+    }
+    if (to > from) {
+      ctx->fillRectWithPixels(KDRect(from, y, to - from, 1), line + from, nullptr);
+    }
+  }
+  ctx->drawString("2x", KDPoint(textX, (h - text.height()) / 2), font, KDColorWhite, background);
+}
+
+/* Cercle de chargement (comme YouTube), au centre de l'écran, ou au-dessus
+ * du texte de préparation */
+static constexpr KDCoordinate k_spinnerBox = 2 * k_spinnerRadius + 2;
+
+bool VideoView::spinnerVisible() const {
+  return m_status->mode == Mode::Streaming && (m_status->preparing || m_status->waitingImage);
+}
+
+KDRect VideoView::spinnerFrame() const {
+  KDCoordinate centerY = m_status->preparing ? 62 : bounds().height() / 2;
+  return KDRect((bounds().width() - k_spinnerBox) / 2, centerY - k_spinnerBox / 2, k_spinnerBox, k_spinnerBox);
+}
+
+void VideoView::reloadSpinner() {
+  if (spinnerVisible()) {
+    markRectAsDirty(spinnerFrame());
+  }
+}
+
+void VideoView::drawSpinnerArea(KDContext * ctx, KDRect rect) const {
+  KDRect box = spinnerFrame();
+  KDRect inside = rect.intersectedWith(box);
+  // Le noir autour du cercle : au plus quatre rectangles, chaque pixel une fois
+  if (inside.isEmpty()) {
+    ctx->fillRect(rect, KDColorBlack);
+    return;
+  }
+  KDCoordinate rectBottom = rect.y() + rect.height();
+  KDCoordinate insideBottom = inside.y() + inside.height();
+  ctx->fillRect(KDRect(rect.x(), rect.y(), rect.width(), inside.y() - rect.y()), KDColorBlack);
+  ctx->fillRect(KDRect(rect.x(), insideBottom, rect.width(), rectBottom - insideBottom), KDColorBlack);
+  ctx->fillRect(KDRect(rect.x(), inside.y(), inside.x() - rect.x(), inside.height()), KDColorBlack);
+  KDCoordinate insideRight = inside.x() + inside.width();
+  ctx->fillRect(KDRect(insideRight, inside.y(), rect.x() + rect.width() - insideRight, inside.height()), KDColorBlack);
+  KDColor line[k_spinnerBox];
+  KDCoordinate cx = box.x() + box.width() / 2;
+  KDCoordinate cy = box.y() + box.height() / 2;
+  for (KDCoordinate y = inside.y(); y < insideBottom; y++) {
+    for (KDCoordinate x = inside.x(); x < insideRight; x++) {
+      uint8_t alpha = SpinnerCoverage(2 * (x - cx) + 1, 2 * (y - cy) + 1, m_status->spinnerMs);
+      line[x - inside.x()] = KDColor::blend(KDColorWhite, KDColorBlack, alpha);
+    }
+    ctx->fillRectWithPixels(KDRect(inside.x(), y, inside.width(), 1), line, nullptr);
+  }
 }
 
 void VideoView::drawRect(KDContext * ctx, KDRect rect) const {
@@ -328,12 +444,16 @@ void VideoView::drawRect(KDContext * ctx, KDRect rect) const {
       // Début du flux, préparation ou bandeau masqué : du noir, les tuiles viendront dessus
       if (m_status->preparing) {
         drawPreparation(ctx, rect);
-      } else if (!m_keptStrip.isEmpty() && m_keptStrip.containsRect(rect)) {
-        // Barre cachée : l'ancienne reste visible jusqu'aux tuiles (pas de noir entre les deux)
+      } else if ((!m_keptStrip.isEmpty() && m_keptStrip.containsRect(rect))
+                 || (!m_keptBadge.isEmpty() && m_keptBadge.containsRect(rect))) {
+        // Barre ou badge cachés : restent visibles jusqu'aux tuiles (pas de noir entre les deux)
+      } else if (m_status->waitingImage) {
+        drawSpinnerArea(ctx, rect);
       } else {
         ctx->fillRect(rect, KDColorBlack);
       }
       m_keptStrip = KDRectZero;
+      m_keptBadge = KDRectZero;
       return;
     case Mode::Home:
       drawHome(ctx, rect);
@@ -360,7 +480,10 @@ void VideoView::drawPreparation(KDContext * ctx, KDRect rect) const {
   // Le noir autour de la bande du texte, puis la bande elle-même
   KDCoordinate width = bounds().width();
   if (rect.y() < center.y()) {
-    ctx->fillRect(KDRect(rect.x(), rect.y(), rect.width(), center.y() - rect.y()), KDColorBlack);
+    // Au-dessus du texte : le cercle de chargement
+    KDCoordinate rectBottom = rect.y() + rect.height();
+    KDCoordinate end = rectBottom < center.y() ? rectBottom : center.y();
+    drawSpinnerArea(ctx, KDRect(rect.x(), rect.y(), rect.width(), end - rect.y()));
   }
   KDCoordinate bottom = rect.y() + rect.height();
   if (bottom > center.y() + center.height()) {

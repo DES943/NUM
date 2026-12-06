@@ -1208,6 +1208,7 @@ DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 | `0x23` REPRENDRE | — |
 | `0x24` AVANCE | secondes i16 (négatif : recule) |
 | `0x25` STOP | — (la calculatrice envoie ensuite son BILAN, §8.6) |
+| `0x26` VITESSE | pourcentage u16 (`100` normale, `200` : 2x tant que OK est tenu sur la calculatrice). Un Pi plus ancien l'ignore |
 
 **Pi → calculatrice** :
 
@@ -1215,7 +1216,7 @@ DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 |---|---|
 | `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19, puis état u8 (facultatif : `0` lisible, `1` aucun décodeur vidéo sur le Pi, `2` illisible ; la calculatrice grise la vidéo et donne la raison). Format, taille et images ne sont plus utilisés par la calculatrice |
 | `0xA1` FIN DE LISTE | total u16, drapeaux u8 (facultatif ; bit 0 : réglages acceptés dans LIRE) |
-| `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
+| `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE, AVANCE ou VITESSE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
 | `0xA4` PRÉPARATION | pourcentage u8 @1, secondes prêtes ×10 u16 @2 (facultatif) : le Pi convertit encore, la lecture attend ; la calculatrice remplace l'image par « Préparation n % » jusqu'à la tuile suivante (~4 fois par seconde) |
 | `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3 (`0xFFFF` : pas mesurée ; le Bilan affiche « ? Mo »), cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (`0xFFFF` : sans objet) ; valeurs bornées à `0xFFFF` |
@@ -1242,8 +1243,15 @@ réglages illisibles valent les valeurs par défaut.
 
 - Lecture : LIRE → DÉBUT (§8.6, port 17) → tuiles → FIN → BILAN. Pendant
   la lecture, PAUSE arrête l'envoi (l'image reste), AVANCE repart de la
-  position ± n s (bornée à la vidéo ; image complète tout de suite), STOP
-  arrête sans FIN. `pi-sim video FICHIER` suit aussi ces commandes, sans
+  position ± n s (bornée à la vidéo ; image complète tout de suite ; ←/→
+  tenues : la calculatrice additionne les sauts et envoie une AVANCE
+  toutes les 250 ms au plus), VITESSE change le rythme du temps de la
+  vidéo (le Pi repart de la position courante ; en 2x, la cadence
+  d'images reste celle de la liaison, l'adaptation saute des images
+  plus tôt), STOP arrête sans FIN. Sur la calculatrice, OK bref = pause
+  (au relâchement), OK tenu 400 ms = 2x avec un badge « 2x » en haut au
+  milieu (les tuiles passent autour ; badge caché : IMAGE COMPLÈTE de sa
+  bande). `pi-sim video FICHIER` suit aussi ces commandes, sans
   répondre à LISTE (la calculatrice reste alors sur l'écran d'attente).
 - **Écrans** : à la connexion, l'accueil (« Vidéos » : nombre de vidéos ;
   « Réglages » : résumé). Réglages : ↑/↓ choisit, ←/→ (ou OK) change, une

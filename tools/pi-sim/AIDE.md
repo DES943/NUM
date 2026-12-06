@@ -177,10 +177,19 @@ pisim stream
 pisim stream --bench
 ```
 
-Sur la calculatrice, pendant la lecture : OK = pause ou reprise, ←/→ =
-recule ou avance de 5 s, ↑/↓ = cache ou montre la ligne de mesures,
+Sur la calculatrice, pendant la lecture : OK = pause ou reprise (appui
+bref), OK tenu = lecture en 2x tant qu'on le tient (badge « 2x » en haut,
+comme YouTube ; il faut un pi-sim à jour), ←/→ = recule ou avance de 5 s
+(tenues : ça continue, comme plusieurs appuis), ↑/↓ = cache ou montre la
+ligne de mesures,
 Boîte à outils = garde la barre de lecture affichée, Retour = arrête et
 montre le Bilan (un appui revient à la liste), Home = quitte l'app.
+Un cercle tourne au milieu de l'écran tant que pi-sim prépare la vidéo ou
+que la première image n'est pas arrivée.
+
+Dans les listes et les réglages (Vidéo, et partout ailleurs), une flèche
+tenue se répète comme plusieurs appuis : après 0,2 s, puis 20 fois par
+seconde.
 
 
 ### Bibliothèque
@@ -220,6 +229,11 @@ pisim library --workers 0
 
 **pisim pong** : pi-sim joue la raquette de droite. App : **Pong**.
 Flèches haut et bas (ou z/s, w/s) au clavier de l'ordinateur, q quitte.
+Sous Windows, la raquette avance à vitesse constante tant que la touche
+est tenue (attention : même si la fenêtre de pi-sim n'est pas devant) ;
+sur Mac, chaque appui la fait glisser de 14 px. Sur la calculatrice, la
+raquette de pi-sim est rejouée avec un petit retard (30 à 150 ms, selon
+la régularité de la liaison) pour glisser sans à-coups.
 Sur la calculatrice : flèches haut/bas, OK ou EXE recommence la partie.
 
 - `--auto` : la raquette de pi-sim suit la balle toute seule.
@@ -406,10 +420,12 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 | `.venv\Scripts\pip.exe` ou `.venv\Scripts\python.exe` bloqué | Windows bloque les exécutables du venv | pas de venv sous Windows : `py -m pip install --user …` puis `py -m pisim …`, ou la clé portable |
 | `commande illisible : No closing quotation` (console /send, /get) ; dans PowerShell, la commande attend la suite (`>>`) ; fichier introuvable dans un dossier comme `Vidéos d'été` | apostrophe ou espace dans le chemin | mettre le chemin entre guillemets doubles : `pisim send "C:\Vidéos d'été\a.py"`, `/send "C:\Vidéos d'été\a.py"` |
 | `OSError: [Errno 48] Address already in use` (Mac) ou `[WinError 10048]` | port 5555 déjà pris (un autre pi-sim tcp tourne) | fermer l'autre pi-sim, ou `--port 6000` et lancer le simulateur avec `NUM_LINK_PORT=6000` |
-| `calculatrice déconnectée (… Pipe error)`, `session perdue (plus rien reçu depuis 3 s)`, `l'autre côté a fermé la session` | câble débranché, app quittée (Home), calculatrice éteinte ou en veille | rouvrir l'app : pi-sim se reconnecte seul ; sinon débrancher et rebrancher le câble, ou relancer pi-sim |
+| `calculatrice déconnectée ([Errno 32] Pipe error)` ou `calculatrice déconnectée ([Errno 19] No such device …)`, `session perdue (plus rien reçu depuis 3 s)`, `l'autre côté a fermé la session` | câble débranché, app quittée (Home), calculatrice éteinte ou en veille | rouvrir l'app : pi-sim se reconnecte seul ; sinon débrancher et rebrancher le câble, ou relancer pi-sim |
 | `calculatrice : pas de bilan reçu (liaison fermée ?)` | la liaison a été coupée avant que la calculatrice envoie son Bilan (câble, Home pendant la lecture, Ctrl+C trop tôt) | sans gravité : les chiffres de pi-sim restent ; pour un bilan complet, arrêter avec Retour sur la calculatrice |
 | écran « LA CALCULATRICE EST CONNECTÉE » | câble branché hors des apps NUM Link : mode calculatrice connectée (webDFU) | Retour sur la calculatrice, puis ouvrir Discussion, Vidéo ou Pong |
 | webDFU ne voit plus la calculatrice | une app NUM Link est ouverte : la calculatrice n'est pas un périphérique DFU tant que la liaison est ouverte ; ou une autre page web lui parle | Home pour quitter l'app, débrancher et rebrancher ; fermer les autres pages (my.numworks.com, autre webDFU) ; Chrome ou Edge seulement |
+| la vidéo ne passe pas en 2x quand OK est tenu (le badge « 2x » s'affiche quand même) | pi-sim trop ancien : il ignore la commande VITESSE | mettre pi-sim à jour (clé : `build_portable.py … --maj`) |
+| Pong : la raquette de pi-sim saccade sur la calculatrice | OS NUM trop ancien sur la calculatrice (avant le lissage de la raquette) | reflasher `epsilon.A.bin` dans le slot A |
 | une app ne répond plus | blocage pendant la liaison | 1) Home ; 2) débrancher le câble ; 3) en dernier recours, bouton reset au dos (trou, avec un trombone) : la calculatrice redémarre et **efface ses données (scripts compris)** ; sauvegarder les scripts avant si la liaison marche encore |
 | caractère inconnu en fin de ligne d'un script, ou script en une seule ligne dans le Bloc-notes | fins de ligne : Windows écrit CRLF, la calculatrice garde LF | rien à faire à l'envoi (converti) ; pour relire sous Windows : `pisim get NOM DESTINATION --crlf` |
 | e-mail de GitHub : quota de minutes Actions dépassé | anciens workflows Upsilon | supprimés du dépôt (pas de dossier `.github/workflows`) ; on compile en local avec `scripts/build-*.sh` ; si un workflow réapparaît, le supprimer |

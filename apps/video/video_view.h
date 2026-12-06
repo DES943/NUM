@@ -56,6 +56,9 @@ struct Status {
   uint8_t preparePercent;
   bool progressVisible;     // barre de lecture, au-dessus de la ligne de mesures
   ProgressState progress;
+  bool fast;                // OK tenu : lecture en 2x, badge « 2x » en haut
+  bool waitingImage;        // flux commencé, aucune tuile encore : cercle de chargement
+  uint32_t spinnerMs;       // instant de l'animation du cercle
   // Charge de pi-sim (CONSO), pour la ligne de mesures et le bilan
   bool hasUsage;
   Usage usage;
@@ -113,6 +116,14 @@ public:
    * d'un passage par le noir ; renvoie la bande libérée (vide sinon) */
   KDRect progressVisibilityChanged();
   void streamStarted();          // ligne de mesures remise à une ligne
+  /* Badge « 2x » montré ou caché ; caché : ses pixels restent jusqu'aux
+   * tuiles de cette bande (demandées au Pi), renvoie la zone libérée */
+  KDRect speedVisibilityChanged();
+  // Zone que les tuiles ne touchent pas (badge « 2x »), vide sinon
+  KDRect videoHole() const { return speedFrame(); }
+  // Cercle de chargement : préparation, ou flux sans image encore
+  bool spinnerVisible() const;
+  void reloadSpinner();
   // Les tuiles ne descendent pas sous cette ligne (barre de lecture, ligne de mesures)
   KDCoordinate videoBottom() const;
   static constexpr KDCoordinate k_progressHeight = 13;
@@ -131,6 +142,12 @@ private:
     const Status * m_status;
   };
 
+  class SpeedView : public View {
+  public:
+    SpeedView() : View() {}
+    void drawRect(KDContext * ctx, KDRect rect) const override;
+  };
+
   class ProgressView : public View {
   public:
     ProgressView(const Status * status) : View(), m_status(status) {}
@@ -141,10 +158,16 @@ private:
     const Status * m_status;
   };
 
-  int numberOfSubviews() const override { return 2; }
+  int numberOfSubviews() const override { return 3; }
   View * subviewAtIndex(int index) override {
-    return index == 0 ? static_cast<View *>(&m_banner) : static_cast<View *>(&m_progress);
+    if (index == 0) {
+      return &m_banner;
+    }
+    return index == 1 ? static_cast<View *>(&m_progress) : static_cast<View *>(&m_speed);
   }
+  KDRect speedFrame() const;
+  KDRect spinnerFrame() const;
+  void drawSpinnerArea(KDContext * ctx, KDRect rect) const;   // noir autour, cercle dedans
   KDRect progressFrame() const;
   KDRect progressStrip() const;   // où la barre est (ou serait) montrée
   void layoutSubviews(bool force = false) override;
@@ -164,8 +187,10 @@ private:
   const Status * m_status;
   BannerView m_banner;
   ProgressView m_progress;
+  SpeedView m_speed;
   int m_bannerLines;             // ne diminue pas pendant un flux (rien ne clignote)
   mutable KDRect m_keptStrip;    // bande de la barre cachée : pas repeinte en noir
+  mutable KDRect m_keptBadge;    // badge « 2x » caché : pareil
 };
 
 }

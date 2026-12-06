@@ -8,6 +8,9 @@ namespace Ion {
 namespace Events {
 
 static int sLogAfterNumberOfEvents = -1;
+
+// NUM : pas de touche tenue ici (événements lus un par un)
+bool isRepeating() { return false; }
 static int sEventCount = 0;
 
 Event getEvent(int * timeout) {

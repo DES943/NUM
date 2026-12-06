@@ -2,6 +2,7 @@
 #define VIDEO_VIDEO_CONTROLLER_H
 
 #include <escher.h>
+#include <ion/keyboard.h>
 #include <apps/shared/link/session.h>
 #include "progress.h"
 #include "stream.h"
@@ -14,9 +15,12 @@ namespace Video {
  * À la connexion, la calculatrice demande la LISTE et montre l'accueil
  * (Vidéos, Réglages). OK sur une vidéo envoie LIRE avec les réglages, et
  * le Pi répond par un DÉBUT, des PRÉPARATION tant qu'il convertit, puis
- * les tuiles. Pendant la lecture : OK pause/reprise, ←/→ recul/avance
- * de 5 s, ↑/↓ bandeau, Boîte à outils barre de lecture en permanence,
- * Retour STOP (bilan, puis liste). La barre de lecture se montre quelques
+ * les tuiles. Pendant la lecture : OK pause/reprise (au relâchement ; tenu,
+ * 2x tant qu'il est tenu, badge « 2x » en haut), ←/→ recul/avance de 5 s
+ * (tenues : regroupées, une AVANCE toutes les 250 ms au plus), ↑/↓
+ * bandeau, Boîte à outils barre de lecture en permanence, Retour STOP
+ * (bilan, puis liste). Un cercle tourne pendant la préparation et avant la
+ * première image. La barre de lecture se montre quelques
  * secondes au début, après une reprise et à chaque ←/→, et pendant toute
  * la pause. Home quitte : le BILAN part avant le BYE (prepareToClose).
  *
@@ -65,6 +69,10 @@ private:
   void updateProgress(uint64_t now);
   uint32_t estimatedPosition(uint64_t now) const;
   bool handleStreamingEvent(Ion::Events::Event event);
+  void togglePause(uint64_t now);
+  void setFast(bool fast);
+  void flushSeek(uint64_t now);
+  void streamingFrame(uint64_t now);
   void setMessage(const char * text);
 
   Status m_status;
@@ -83,6 +91,10 @@ private:
   ProgressVisibility m_progressVisibility;
   uint64_t m_positionAt;       // réception de la dernière POSITION
   uint32_t m_bufferedMs;       // converti jusque-là (k_unknownMs : on ne sait pas)
+  HoldButton m_okHold;         // OK (ou EXE) : pause, ou 2x s'il est tenu
+  Ion::Keyboard::Key m_okKey;
+  SeekBatch m_seekBatch;
+  uint64_t m_spinnerAt;        // dernière image du cercle de chargement
   uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée
 };
 

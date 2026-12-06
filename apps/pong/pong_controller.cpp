@@ -22,16 +22,13 @@ PongController::PongController(Responder * parentResponder, Link::Session * sess
   m_frameNumber(0),
   m_lastPiTime(0),
   m_lastPiTimeAt(0),
-  m_rightFrom(0),
-  m_rightTo(0),
-  m_rightAt(0),
-  m_rightSpan(k_stateIntervalMs),
+  m_rightTrack(),
   m_rttCount(0),
   m_rttNext(0)
 {
   // Seule la dernière position compte, dans les deux sens (§5.4)
   m_session->setFastLatestOnly(k_port, true);
-  m_rightFrom = m_rightTo = m_game.rightPaddle();
+  m_rightTrack.reset(m_game.rightPaddle());
 }
 
 void PongController::viewWillAppear() {
@@ -62,8 +59,7 @@ bool PongController::handleEvent(Ion::Events::Event event) {
     return true;               // lues directement sur le clavier
   }
   if (event == Ion::Events::OK || event == Ion::Events::EXE) {
-    m_game.reset();            // nouvelle partie
-    m_rightFrom = m_rightTo = m_game.rightPaddle();
+    m_game.reset();            // nouvelle partie (la raquette du Pi reste où il l'a mise)
     m_view.reloadAll();
     return true;
   }
@@ -79,15 +75,8 @@ void PongController::receive(uint64_t now) {
       continue;
     }
     m_piMessagesSince++;
-    /* Interpolation : la raquette va de là où elle est affichée à la
-     * nouvelle position, en autant de temps qu'il s'en est écoulé depuis le
-     * message précédent (30 Hz en régime normal) */
-    int span = static_cast<int>(now - m_rightAt);
-    m_rightSpan = span < 10 ? 10 : (span > 100 ? 100 : span);
-    m_rightFrom = m_game.rightPaddle();
-    m_rightTo = get16(message + 1);
-    m_rightAt = now;
     m_lastPiTime = get32(message + 3);
+    m_rightTrack.add(m_lastPiTime, get16(message + 1), now);
     m_lastPiTimeAt = now;
     uint32_t echo = get32(message + 7);
     uint32_t held = static_cast<uint16_t>(message[11] | (message[12] << 8));
@@ -103,12 +92,7 @@ void PongController::receive(uint64_t now) {
 }
 
 void PongController::interpolateRightPaddle(uint64_t now) {
-  int elapsed = static_cast<int>(now - m_rightAt);
-  if (elapsed >= m_rightSpan) {
-    m_game.setRightPaddle(m_rightTo);
-    return;
-  }
-  m_game.setRightPaddle(m_rightFrom + (m_rightTo - m_rightFrom) * elapsed / m_rightSpan);
+  m_game.setRightPaddle(m_rightTrack.position(now));
 }
 
 void PongController::sendState(uint64_t now) {
@@ -139,7 +123,7 @@ void PongController::frame() {
   bool statusChanged = connected != m_status.connected;
   if (connected && !m_status.connected) {
     m_game.reset();            // un nouvel adversaire : nouvelle partie
-    m_rightFrom = m_rightTo = m_game.rightPaddle();
+    m_rightTrack.reset(m_game.rightPaddle());
     m_rttCount = m_rttNext = 0;
     m_lastPiTime = 0;
   }

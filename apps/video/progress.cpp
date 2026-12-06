@@ -1,4 +1,5 @@
 #include "progress.h"
+#include <math.h>
 
 namespace Video {
 
@@ -104,7 +105,7 @@ ProgressState ComputeProgress(uint32_t positionMs, uint32_t durationMs, uint32_t
 }
 
 uint32_t EstimatePosition(uint32_t positionMs, uint32_t durationMs, uint64_t receivedAt, uint64_t now,
-                          bool running) {
+                          bool running, uint16_t speedPercent) {
   if (!running || now <= receivedAt) {
     return positionMs;
   }
@@ -112,11 +113,53 @@ uint32_t EstimatePosition(uint32_t positionMs, uint32_t durationMs, uint64_t rec
   if (gone > 2000) {
     gone = 2000;              // POSITION en retard : on n'invente pas plus
   }
+  gone = gone * speedPercent / 100;     // 2x : la vidéo avance deux fois plus vite
   uint64_t estimate = positionMs + gone;
   if (durationMs > 0 && durationMs != k_unknownMs && estimate > durationMs) {
     estimate = durationMs;
   }
   return static_cast<uint32_t>(estimate);
+}
+
+static float clamp01(float v) {
+  return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+uint8_t SpinnerCoverage(int dx2, int dy2, uint32_t timeMs) {
+  constexpr float pi = 3.14159265f;
+  float x = dx2 * 0.5f;
+  float y = dy2 * 0.5f;
+  float r = sqrtf(x * x + y * y);
+  // Anneau, bords adoucis sur un pixel
+  float outer = k_spinnerRadius;
+  float inner = k_spinnerRadius - k_spinnerThickness;
+  float ring = clamp01(outer + 0.5f - r) * clamp01(r - inner + 0.5f);
+  if (ring <= 0.0f) {
+    return 0;
+  }
+  /* Angle du pixel depuis le haut, dans le sens des aiguilles d'une montre
+   * (y vers le bas à l'écran), en tours [0, 1) */
+  float turn = atan2f(x, -y) / (2.0f * pi);
+  if (turn < 0.0f) {
+    turn += 1.0f;
+  }
+  // La tête tourne à 1,3 tour/s ; l'arc va de 0,1 à 0,75 tour et revient en 1,4 s
+  float t = timeMs / 1000.0f;
+  float head = t * 1.3f;
+  head -= floorf(head);
+  float wave = 0.5f - 0.5f * cosf(2.0f * pi * t / 1.4f);
+  float length = 0.1f + 0.65f * wave;
+  // Distance (en tours) derrière la tête, dans [0, 1)
+  float behind = head - turn;
+  behind -= floorf(behind);
+  if (behind > length) {
+    // Bord arrondi d'un pixel de chaque côté de l'arc
+    float edge = (1.0f - behind) * 2.0f * pi * r;   // avant la tête
+    float tail = (behind - length) * 2.0f * pi * r; // après la queue
+    float d = edge < tail ? edge : tail;
+    ring *= clamp01(0.5f - d);
+  }
+  return static_cast<uint8_t>(ring * 255.0f + 0.5f);
 }
 
 }

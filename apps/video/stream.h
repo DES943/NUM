@@ -30,6 +30,7 @@ constexpr uint8_t k_pause = 0x22;       // PAUSE
 constexpr uint8_t k_resume = 0x23;      // REPRENDRE
 constexpr uint8_t k_seek = 0x24;        // AVANCE + secondes i16 (négatif : recule)
 constexpr uint8_t k_stop = 0x25;        // STOP
+constexpr uint8_t k_speed = 0x26;       // VITESSE + pourcentage u16 (100 : normale, 200 : 2x)
 // Pi -> calculatrice
 constexpr uint8_t k_entry = 0xA0;       // ENTRÉE (une vidéo)
 constexpr uint8_t k_listEnd = 0xA1;     // FIN DE LISTE
@@ -311,6 +312,8 @@ bool ParsePosition(const uint8_t * payload, size_t length, Position * position);
 size_t EncodePlay(const char * name, uint8_t * out, size_t outSize, const Settings * settings = nullptr);
 // AVANCE + secondes (négatif : recule) ; 3 octets
 size_t EncodeSeek(int16_t seconds, uint8_t * out);
+// VITESSE + pourcentage (100, 200) ; 3 octets. Un Pi d'avant l'ignore.
+size_t EncodeSpeed(uint16_t percent, uint8_t * out);
 /* IMAGE COMPLÈTE limitée à une bande de l'écran (lignes top à bottom - 1,
  * en pixels de l'écran) : 5 octets. Un Pi d'avant envoie tout l'écran. */
 size_t EncodeKeyframeRequest(uint16_t top, uint16_t bottom, uint8_t * out);

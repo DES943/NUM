@@ -108,3 +108,36 @@ def test_pong_player_answers_with_echo_and_follows_ball():
     player.step()
     _, message = session.sent[-1]
     assert len(message) == 13
+
+
+def test_pong_paddle_glides_instead_of_jumping():
+    """Un appui fait glisser la raquette (pas de saut de 14 px d'un coup) ;
+    une touche tenue (Windows) la fait avancer à vitesse constante."""
+    from pisim.pong import KEY_SPEED, KEY_STEP
+    now = [0.0]
+    session = FakeSession()
+    player = PongPlayer(session, clock=lambda: now[0])
+    session.inbox.append((PORT_GAME, state(ball_y=100)))
+    player.step()
+    start = player.paddle
+    player.nudge(KEY_STEP)
+    positions = []
+    for _ in range(10):
+        now[0] += 0.016
+        player.step()
+        positions.append(player.paddle)
+    steps = [b - a for a, b in zip([start] + positions, positions)]
+    assert max(steps) <= KEY_SPEED * 0.016 + 1e-6          # glisse, image par image
+    assert abs(player.paddle - (start + KEY_STEP)) < 1e-6   # et arrive au bout
+    # Touche tenue 0,25 s : KEY_SPEED px/s, puis plus rien quand on la lâche
+    player.hold(-1)
+    before = player.paddle
+    for _ in range(25):
+        now[0] += 0.01
+        player.step()
+    assert abs((before - player.paddle) - KEY_SPEED * 0.25) < 1.0
+    player.hold(0)
+    stopped = player.paddle
+    now[0] += 0.1
+    player.step()
+    assert player.paddle == stopped

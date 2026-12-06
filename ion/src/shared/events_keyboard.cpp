@@ -35,10 +35,14 @@ Event sLastEvent = Events::None;
 Keyboard::State sLastKeyboardState;
 bool sLastEventShift;
 bool sLastEventAlpha;
-bool sEventIsRepeating = 0;
 int sEventRepetitionCount = 0;
-constexpr int delayBeforeRepeat = 200;
-constexpr int delayBetweenRepeat = 50;
+// Gardée d'un appel à l'autre : voir KeyRepeat (key_transitions.h)
+static KeyRepeat sKeyRepeat;
+static bool sLastWasRepeat = false;
+
+bool isRepeating() {
+  return sLastWasRepeat;
+}
 
 static bool canRepeatEvent(Event e) {
   return e == Events::Left
@@ -65,9 +69,7 @@ void resetLongRepetition() {
 }
 
 static inline Event innerGetEvent(int * timeout) {
-  assert(*timeout > delayBeforeRepeat);
-  assert(*timeout > delayBetweenRepeat);
-  int time = 0;
+  assert(*timeout > static_cast<int>(KeyRepeat::k_delayBeforeRepeat));
   // Gardé d'un appel à l'autre : voir key_transitions.h
   static KeyTransitions sKeyTransitions;
   uint64_t keysSeenTransitioningFromUpToDown = 0;
@@ -79,19 +81,35 @@ static inline Event innerGetEvent(int * timeout) {
   while (true) {
     // Le clavier d'abord : voir pollKeyboardThenPlatform
     Keyboard::State state;
-    Event platformEvent = pollKeyboardThenPlatform(sKeyTransitions, Keyboard::scan, getPlatformEvent,
-                                                   &state, &keysSeenTransitioningFromUpToDown);
+    // Toujours la même touche répétable, tenue avec les mêmes modificateurs
+    auto repeatDue = [](const Keyboard::State & current) {
+      return canRepeatEvent(sLastEvent)
+        && current == sLastKeyboardState
+        && sLastEventShift == current.keyDown(Keyboard::Key::Shift)
+        && sLastEventAlpha == (current.keyDown(Keyboard::Key::Alpha) || isLockActive())
+        && sKeyRepeat.due(Timing::millis());
+    };
+    bool repeat;
+    Event platformEvent = pollKeyboardThenPlatform(sKeyTransitions, Keyboard::scan, repeatDue, getPlatformEvent,
+                                                   &state, &keysSeenTransitioningFromUpToDown, &repeat);
+    if (repeat) {
+      sLastWasRepeat = true;
+      sEventRepetitionCount++;
+      ComputeAndSetRepetitionFactor(sEventRepetitionCount);
+      int elapsed = static_cast<int>(Timing::millis() - start);
+      *timeout = elapsed < initialTimeout ? initialTimeout - elapsed : 0;
+      return sLastEvent;
+    }
     if (platformEvent != None) {
       int elapsed = static_cast<int>(Timing::millis() - start);
       *timeout = elapsed < initialTimeout ? initialTimeout - elapsed : 0;
       return platformEvent;
     }
 
-    bool lock = isLockActive();
-
     if (keysSeenTransitioningFromUpToDown != 0) {
       sKeyTransitions.keyReported();
-      sEventIsRepeating = false;
+      sKeyRepeat.keyReported(Timing::millis());
+      sLastWasRepeat = false;
       resetLongRepetition();
       didPressNewKey();
       /* The key that triggered the event corresponds to the first non-zero bit
@@ -153,7 +171,6 @@ static inline Event innerGetEvent(int * timeout) {
         return Events::None;
       }
       *timeout = initialTimeout - elapsed;
-      time = elapsed;
     } else {
       constexpr int step = 10;
       if (sleepWithTimeout(step, timeout)) {
@@ -161,24 +178,8 @@ static inline Event innerGetEvent(int * timeout) {
         resetLongRepetition();
         return Events::None;
       }
-      time += step;
     }
 
-    // At this point, we know that keysSeenTransitioningFromUpToDown has *always* been zero
-    // In other words, no new key has been pressed
-    if (canRepeatEvent(sLastEvent)
-        && state == sLastKeyboardState
-        && sLastEventShift == state.keyDown(Keyboard::Key::Shift)
-        && sLastEventAlpha == (state.keyDown(Keyboard::Key::Alpha) || lock))
-    {
-      int delay = (sEventIsRepeating ? delayBetweenRepeat : delayBeforeRepeat);
-      if (time >= delay) {
-        sEventIsRepeating = true;
-        sEventRepetitionCount++;
-        ComputeAndSetRepetitionFactor(sEventRepetitionCount);
-        return sLastEvent;
-      }
-    }
   }
 }
 

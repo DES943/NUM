@@ -75,3 +75,66 @@ QUIZ_CASE(video_progress_visibility) {
   v.hide();
   quiz_assert(!v.visible(100001, false, false));
 }
+
+QUIZ_CASE(video_progress_speed) {
+  quiz_assert(EstimatePosition(10000, 60000, 1000, 1500, true, 200) == 11000);     // 2x
+  quiz_assert(EstimatePosition(10000, 60000, 1000, 9000, true, 200) == 14000);     // 2 s au plus, en 2x
+  quiz_assert(EstimatePosition(10000, 60000, 1000, 1500, false, 200) == 10000);
+}
+
+QUIZ_CASE(video_progress_hold_button) {
+  HoldButton b;
+  quiz_assert(b.update(0, false) == HoldButton::Action::None);    // rien d'appuyé
+  // Appui bref : pause au relâchement
+  b.press(1000);
+  quiz_assert(b.update(1100, true) == HoldButton::Action::None);
+  quiz_assert(b.update(1200, false) == HoldButton::Action::Pause);
+  quiz_assert(b.update(1300, false) == HoldButton::Action::None);
+  // Appui long : 2x tant qu'il est tenu, puis retour à 1x, sans pause
+  b.press(2000);
+  quiz_assert(b.update(2399, true) == HoldButton::Action::None && !b.fast());
+  quiz_assert(b.update(2400, true) == HoldButton::Action::FastStart && b.fast());
+  quiz_assert(b.update(5000, true) == HoldButton::Action::None);
+  quiz_assert(b.update(5100, false) == HoldButton::Action::FastEnd && !b.fast() && !b.held());
+  // Annulé (fin du flux) : plus rien
+  b.press(6000);
+  b.cancel();
+  quiz_assert(b.update(7000, false) == HoldButton::Action::None);
+}
+
+QUIZ_CASE(video_progress_seek_batch) {
+  SeekBatch s;
+  quiz_assert(s.take(0) == 0);
+  s.add(5);
+  quiz_assert(s.take(1000) == 5);              // le premier part tout de suite
+  s.add(5);
+  s.add(5);                                     // répétitions (toutes les 50 ms)
+  quiz_assert(s.take(1100) == 0 && s.pending() == 10);
+  quiz_assert(s.take(1250) == 10);
+  s.add(-5);
+  quiz_assert(s.take(1400) == 0 && s.take(1500) == -5);
+  s.add(5);
+  s.reset();
+  quiz_assert(s.take(9000) == 0);
+}
+
+QUIZ_CASE(video_progress_spinner) {
+  // Centre et loin du cercle : vides
+  quiz_assert(SpinnerCoverage(1, 1, 0) == 0);
+  quiz_assert(SpinnerCoverage(2 * 30 + 1, 1, 0) == 0);
+  // Sur l'anneau, juste derrière la tête (à t = 0, la tête est en haut)
+  int onRing = 2 * (k_spinnerRadius - 1) + 1;
+  quiz_assert(SpinnerCoverage(-3, -onRing, 0) > 200);       // un peu à gauche du haut : dans l'arc
+  quiz_assert(SpinnerCoverage(onRing, 1, 0) == 0);          // à droite (devant la tête) : vide
+  // L'arc tourne : le même pixel change avec le temps
+  int changes = 0;
+  uint8_t last = SpinnerCoverage(onRing, 1, 0);
+  for (uint32_t t = 40; t < 2000; t += 40) {
+    uint8_t c = SpinnerCoverage(onRing, 1, t);
+    if ((c > 128) != (last > 128)) {
+      changes++;
+    }
+    last = c;
+  }
+  quiz_assert(changes >= 2);
+}

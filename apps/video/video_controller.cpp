@@ -25,7 +25,11 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_listRequested(false),
   m_progressVisibility(),
   m_positionAt(0),
-  m_bufferedMs(k_unknownMs)
+  m_bufferedMs(k_unknownMs),
+  m_okHold(),
+  m_okKey(Ion::Keyboard::Key::OK),
+  m_seekBatch(),
+  m_spinnerAt(0)
 {
   m_status.mode = Mode::Waiting;
   m_status.bannerVisible = true;
@@ -142,21 +146,13 @@ bool VideoController::handleEvent(Ion::Events::Event event) {
 bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
   uint64_t now = Ion::Timing::millis();
   if (event == Ion::Events::OK || event == Ion::Events::EXE) {
-    bool pause = !m_status.paused;
-    sendCatalogCommand(pause ? k_pause : k_resume);
-    m_status.paused = pause;
-    if (pause) {
-      m_stats.pause(now);
-      if (!m_status.bannerVisible) {
-        m_status.bannerVisible = true;           // « En pause » doit se voir
-        m_view.bannerVisibilityChanged();
-      }
-    } else {
-      m_stats.resume(now);
-      m_progressVisibility.show(now);           // encore quelques secondes après la reprise
+    if (m_status.paused) {
+      togglePause(now);                         // reprise : tout de suite
+    } else if (!m_okHold.held()) {
+      // Pause au relâchement, ou 2x s'il reste tenu (streamingFrame)
+      m_okKey = event == Ion::Events::OK ? Ion::Keyboard::Key::OK : Ion::Keyboard::Key::EXE;
+      m_okHold.press(now);
     }
-    m_view.reloadBanner();
-    updateProgress(now);
     return true;
   }
   if (event == Ion::Events::Toolbox) {
@@ -168,6 +164,9 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     return true;
   }
   if (event == Ion::Events::Up || event == Ion::Events::Down) {
+    if (Ion::Events::isRepeating()) {
+      return true;                              // tenue : un seul basculement
+    }
     m_status.bannerVisible = !m_status.bannerVisible;
     m_view.bannerVisibilityChanged();
     if (!m_status.bannerVisible) {
@@ -179,9 +178,8 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     return true;
   }
   if (event == Ion::Events::Left || event == Ion::Events::Right) {
-    uint8_t message[3];
-    size_t length = EncodeSeek(event == Ion::Events::Left ? -k_seekSeconds : k_seekSeconds, message);
-    sendCatalog(message, length);
+    m_seekBatch.add(event == Ion::Events::Left ? -k_seekSeconds : k_seekSeconds);
+    flushSeek(now);
     m_progressVisibility.show(now);             // reste tant qu'on avance ou recule
     updateProgress(now);
     return true;
@@ -193,6 +191,84 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     return true;
   }
   return false;
+}
+
+void VideoController::togglePause(uint64_t now) {
+  bool pause = !m_status.paused;
+  sendCatalogCommand(pause ? k_pause : k_resume);
+  m_status.paused = pause;
+  if (pause) {
+    m_stats.pause(now);
+    if (!m_status.bannerVisible) {
+      m_status.bannerVisible = true;           // « En pause » doit se voir
+      m_view.bannerVisibilityChanged();
+    }
+  } else {
+    m_stats.resume(now);
+    m_progressVisibility.show(now);           // encore quelques secondes après la reprise
+  }
+  m_view.reloadBanner();
+  updateProgress(now);
+}
+
+void VideoController::setFast(bool fast) {
+  if (fast == m_status.fast) {
+    return;
+  }
+  // La position estimée change de rythme : on repart de là où elle en est
+  uint64_t now = Ion::Timing::millis();
+  if (m_status.hasPosition) {
+    m_status.position.positionMs = estimatedPosition(now);
+    m_positionAt = now;
+  }
+  m_status.fast = fast;
+  uint8_t message[3];
+  size_t length = EncodeSpeed(fast ? 200 : 100, message);
+  sendCatalog(message, length);
+  KDRect freed = m_view.speedVisibilityChanged();
+  if (!freed.isEmpty()) {
+    // Les tuiles sous l'ancien badge (la calculatrice n'a pas de copie de l'image)
+    uint8_t request[5];
+    size_t requestLength = EncodeKeyframeRequest(freed.y(), freed.y() + freed.height(), request);
+    m_session->sendNormal(k_port, request, requestLength);
+  }
+}
+
+void VideoController::flushSeek(uint64_t now) {
+  int16_t seconds = m_seekBatch.take(now);
+  if (seconds == 0) {
+    return;
+  }
+  uint8_t message[3];
+  size_t length = EncodeSeek(seconds, message);
+  if (!sendCatalog(message, length)) {
+    m_seekBatch.add(seconds);                   // file pleine : au prochain passage
+  }
+}
+
+void VideoController::streamingFrame(uint64_t now) {
+  // OK tenu ou relâché
+  bool down = m_okHold.held() && Ion::Keyboard::scan().keyDown(m_okKey);
+  switch (m_okHold.update(now, down)) {
+    case HoldButton::Action::Pause:
+      togglePause(now);
+      break;
+    case HoldButton::Action::FastStart:
+      setFast(true);
+      break;
+    case HoldButton::Action::FastEnd:
+      setFast(false);
+      break;
+    default:
+      break;
+  }
+  flushSeek(now);
+  // Cercle de chargement : 25 images/s, seule sa petite zone est redessinée
+  if (m_view.spinnerVisible() && now - m_spinnerAt >= 40) {
+    m_spinnerAt = now;
+    m_status.spinnerMs = static_cast<uint32_t>(now);
+    m_view.reloadSpinner();
+  }
 }
 
 /* ---------- Bibliothèque ---------- */
@@ -361,7 +437,8 @@ uint32_t VideoController::estimatedPosition(uint64_t now) const {
     return 0;
   }
   bool running = !m_status.paused && !m_status.preparing;
-  return EstimatePosition(m_status.position.positionMs, m_status.position.durationMs, m_positionAt, now, running);
+  return EstimatePosition(m_status.position.positionMs, m_status.position.durationMs, m_positionAt, now, running,
+                          m_status.fast ? 200 : 100);
 }
 
 void VideoController::updateProgress(uint64_t now) {
@@ -560,6 +637,12 @@ void VideoController::startStream(uint64_t now) {
   m_status.progressVisible = false;
   m_status.progress = ProgressState();
   m_bufferedMs = k_unknownMs;
+  m_status.fast = false;
+  m_okHold.cancel();
+  m_seekBatch.reset();
+  m_status.waitingImage = true;        // cercle de chargement jusqu'à la première tuile
+  m_status.spinnerMs = static_cast<uint32_t>(now);
+  m_spinnerAt = now;
   m_progressVisibility.show(now);      // quelques secondes au début
   m_status.mode = Mode::Streaming;
   m_view.streamStarted();
@@ -569,6 +652,10 @@ void VideoController::startStream(uint64_t now) {
 
 void VideoController::endStream(EndReason reason, uint64_t now) {
   m_status.preparing = false;
+  m_status.fast = false;
+  m_status.waitingImage = false;
+  m_okHold.cancel();
+  m_seekBatch.reset();
   m_stats.finish(now);
   uint32_t perMicro = Ion::Timing::cyclesPerMicrosecond();
   m_stats.setWork(m_decodeCycles / perMicro, m_drawCycles / perMicro);
@@ -665,6 +752,9 @@ void VideoController::frame() {
     requestList();             // pi-sim sans bibliothèque ne répond pas : rien ne change
   }
   if (m_status.mode == Mode::Streaming) {
+    streamingFrame(now);
+  }
+  if (m_status.mode == Mode::Streaming) {
     updateProgress(now);
   }
   if (m_status.mode == Mode::Streaming && m_stats.tick(now)) {
@@ -710,6 +800,7 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
   if (m_status.preparing) {
     setPreparing(false, now);  // la conversion a repris de l'avance
   }
+  m_status.waitingImage = false;   // les tuiles recouvrent le cercle
   m_stats.tileReceived(tile, length, now);
   drawTile(tile);
 }
@@ -728,6 +819,7 @@ void VideoController::drawTile(const Tile & tile) {
   KDCoordinate x = tile.x * scale;
   KDCoordinate width = tile.width * scale;
   KDCoordinate bottom = m_view.videoBottom();
+  KDRect hole = m_view.videoHole();          // badge « 2x » : les tuiles passent autour
   // Agrandi ×2 : la ligne et sa copie partent en un seul envoi à l'écran
   KDColor rows[2 * k_screenWidth];
   for (int r = 0; r < tile.height; r++) {
@@ -742,7 +834,28 @@ void VideoController::drawTile(const Tile & tile) {
     }
     uint32_t decoded = Ion::Timing::cycleCount();
     decodeCycles += decoded - mark;
-    Ion::Display::pushRect(KDRect(x, y, width, count), rows);
+    if (!hole.isEmpty() && y < hole.y() + hole.height() && y + count > hole.y()
+        && x < hole.x() + hole.width() && x + width > hole.x()) {
+      // À gauche et à droite du badge, ligne par ligne
+      KDCoordinate leftEnd = hole.x() > x ? hole.x() : x;
+      KDCoordinate rightStart = hole.x() + hole.width() < x + width ? hole.x() + hole.width() : x + width;
+      for (int k = 0; k < count; k++) {
+        KDCoordinate line = y + k;
+        bool inHole = line >= hole.y() && line < hole.y() + hole.height();
+        if (!inHole) {
+          Ion::Display::pushRect(KDRect(x, line, width, 1), rows + k * width);
+          continue;
+        }
+        if (leftEnd > x) {
+          Ion::Display::pushRect(KDRect(x, line, leftEnd - x, 1), rows + k * width);
+        }
+        if (rightStart < x + width) {
+          Ion::Display::pushRect(KDRect(rightStart, line, x + width - rightStart, 1), rows + k * width + (rightStart - x));
+        }
+      }
+    } else {
+      Ion::Display::pushRect(KDRect(x, y, width, count), rows);
+    }
     mark = Ion::Timing::cycleCount();
     drawCycles += mark - decoded;
   }

@@ -74,6 +74,9 @@ bool isAlphaActive();
 bool isLockActive();
 void setLongRepetition(int longRepetition);
 int repetitionFactor();
+/* NUM : le dernier événement clavier rendu par getEvent est la répétition
+ * d'une touche tenue (flèches, effacer), pas un nouvel appui */
+bool isRepeating();
 void updateModifiersFromEvent(Event e);
 void didPressNewKey();
 

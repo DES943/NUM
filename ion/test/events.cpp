@@ -87,3 +87,63 @@ QUIZ_CASE(ion_events_key_has_priority_over_link_data) {
   quiz_assert(homePresses == 1);
   quiz_assert(linkData >= 15);
 }
+
+namespace {
+/* Banc pour la répétition : Bas tenu de 100 à 600 ms, la plate-forme rend
+ * toujours LinkData et l'application met 20 ms par événement (flux vidéo). */
+State heldDownScan() {
+  return (sFakeTime >= 100 && sFakeTime < 600) ? State(Key::Down) : State(0);
+}
+}
+
+QUIZ_CASE(ion_events_key_repeat_survives_link_data) {
+  KeyTransitions transitions;
+  KeyRepeat repeat;
+  sFakeTime = 0;
+  State lastState(0);
+  bool held = false;
+  int presses = 0;
+  int repeats = 0;
+  int linkData = 0;
+  uint64_t firstRepeat = 0;
+  while (sFakeTime < 800) {
+    State state;
+    uint64_t pressed;
+    bool repeated;
+    auto due = [&](const State & current) {
+      return held && current == lastState && repeat.due(sFakeTime);
+    };
+    Event e = pollKeyboardThenPlatform(transitions, heldDownScan, due, alwaysLinkData, &state, &pressed, &repeated);
+    if (pressed != 0) {
+      transitions.keyReported();
+      repeat.keyReported(sFakeTime);
+      lastState = state;
+      held = true;
+      presses++;
+      sFakeTime += 1;
+    } else if (repeated) {
+      quiz_assert(e == None);
+      if (repeats == 0) {
+        firstRepeat = sFakeTime;
+      }
+      repeats++;
+      sFakeTime += 1;
+    } else {
+      quiz_assert(e == LinkData);
+      linkData++;
+      sFakeTime += 20;
+    }
+  }
+  quiz_assert(presses == 1);
+  // 200 ms après l'appui, puis toutes les 50 ms environ, jusqu'au relâchement
+  quiz_assert(firstRepeat >= 300 && firstRepeat < 330);
+  quiz_assert(repeats >= 5 && repeats <= 8);
+  quiz_assert(linkData >= 20);
+  // Pure : 200 ms, puis 50 ms
+  KeyRepeat r;
+  r.keyReported(1000);
+  quiz_assert(!r.due(1199) && r.due(1200) && r.repeating());
+  quiz_assert(!r.due(1249) && r.due(1250));
+  r.keyReported(2000);
+  quiz_assert(!r.repeating() && !r.due(2100));
+}

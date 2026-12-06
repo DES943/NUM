@@ -31,6 +31,39 @@ private:
   uint64_t m_seenUp;
 };
 
+/* Répétition d'une touche tenue (flèches, effacer) : 200 ms, puis toutes
+ * les 50 ms, comptées en temps réel depuis le dernier événement rapporté.
+ *
+ * NUM : avant, ce temps ne comptait que les pauses d'un même appel de
+ * getEvent. Avec la liaison NUM Link, getEvent revient toutes les quelques
+ * ms sur un LinkData : le compte repartait de zéro et une flèche tenue ne
+ * se répétait jamais (listes, réglages de l'app Vidéo, Discussion). */
+class KeyRepeat {
+public:
+  static constexpr uint64_t k_delayBeforeRepeat = 200;
+  static constexpr uint64_t k_delayBetweenRepeat = 50;
+  KeyRepeat() : m_last(0), m_repeating(false) {}
+  // Une nouvelle touche vient d'être rapportée
+  void keyReported(uint64_t now) {
+    m_last = now;
+    m_repeating = false;
+  }
+  // Toujours la même touche tenue : faut-il la répéter maintenant ?
+  bool due(uint64_t now) {
+    uint64_t delay = m_repeating ? k_delayBetweenRepeat : k_delayBeforeRepeat;
+    if (now - m_last < delay) {
+      return false;
+    }
+    m_last = now;
+    m_repeating = true;
+    return true;
+  }
+  bool repeating() const { return m_repeating; }
+private:
+  uint64_t m_last;
+  bool m_repeating;
+};
+
 /* Un passage de la boucle d'événements (innerGetEvent) : le clavier est lu
  * AVANT les événements de plate-forme, et une touche pressée passe en
  * premier (*pressed non nul, renvoie None).
@@ -40,15 +73,32 @@ private:
  * longtemps à traiter chaque LinkData (Pong dessine une image et attend
  * l'écran), chaque appel repartait aussitôt sur un LinkData sans lire le
  * clavier, et un appui bref sur Home ou Retour était perdu. */
-template <typename ScanFn, typename PlatformFn>
-inline Event pollKeyboardThenPlatform(KeyTransitions & transitions, ScanFn scan, PlatformFn platform,
-                                      Keyboard::State * state, uint64_t * pressed) {
+template <typename ScanFn, typename RepeatFn, typename PlatformFn>
+inline Event pollKeyboardThenPlatform(KeyTransitions & transitions, ScanFn scan, RepeatFn repeatDue,
+                                      PlatformFn platform, Keyboard::State * state, uint64_t * pressed,
+                                      bool * repeat) {
   *state = scan();
   *pressed = transitions.observe(static_cast<uint64_t>(*state));
+  *repeat = false;
   if (*pressed != 0) {
     return None;
   }
+  /* Puis la répétition d'une touche tenue : pendant un flux vidéo, un
+   * LinkData est presque toujours prêt, et la répétition n'aurait jamais
+   * son tour */
+  if (repeatDue(*state)) {
+    *repeat = true;
+    return None;
+  }
   return platform();
+}
+
+template <typename ScanFn, typename PlatformFn>
+inline Event pollKeyboardThenPlatform(KeyTransitions & transitions, ScanFn scan, PlatformFn platform,
+                                      Keyboard::State * state, uint64_t * pressed) {
+  bool repeat;
+  return pollKeyboardThenPlatform(transitions, scan, [](const Keyboard::State &) { return false; }, platform,
+                                  state, pressed, &repeat);
 }
 
 }

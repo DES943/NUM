@@ -9,6 +9,9 @@ mesure ainsi l'aller-retour.
 
 Raquette : flèches haut et bas (ou z/s, w/s) au clavier, ou --auto (elle
 suit la balle, avec une vitesse limitée pour rester battable). q quitte.
+La raquette glisse à vitesse constante : sous Windows, tant que la touche
+est tenue (GetAsyncKeyState) ; ailleurs, chaque appui (et chaque répétition
+du terminal) la fait glisser de KEY_STEP au lieu de la faire sauter.
 """
 
 import statistics
@@ -19,7 +22,8 @@ PORT_GAME = 16
 STATE = 0x01
 PADDLE = 0x02
 STATE_SIZE = 29
-KEY_STEP = 14              # px par appui
+KEY_STEP = 14              # px par appui (terminal sans touches tenues)
+KEY_SPEED = 240.0          # px/s : touche tenue, ou glissement vers l'appui
 AUTO_SPEED = 170.0         # px/s
 SEND_EVERY = 0.05          # au moins une RAQUETTE toutes les 50 ms
 
@@ -56,6 +60,31 @@ class Keyboard:
         self._windows = sys.platform == "win32"
         self._saved = None
         self._buffer = ""
+        self._user32 = None
+        if self._windows:
+            try:
+                import ctypes
+                user32 = ctypes.WinDLL("user32")
+                user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+                user32.GetAsyncKeyState.restype = ctypes.c_short
+                self._user32 = user32
+            except (OSError, AttributeError):
+                self._user32 = None
+
+    @property
+    def reads_held_keys(self) -> bool:
+        """Les touches tenues se lisent directement (Windows)."""
+        return self._user32 is not None
+
+    def held_direction(self) -> int:
+        """-1 (haut), 1 (bas) ou 0, selon les touches tenues (Windows)."""
+        if self._user32 is None:
+            return 0
+        def down(*codes):
+            return any(self._user32.GetAsyncKeyState(code) & 0x8000 for code in codes)
+        up = down(0x26, ord("Z"), ord("W"))          # flèche haut, z, w
+        dn = down(0x28, ord("S"))                    # flèche bas, s
+        return (1 if dn else 0) - (1 if up else 0)
 
     def __enter__(self):
         if not self._windows and sys.stdin.isatty():
@@ -121,6 +150,8 @@ class PongPlayer:
         self.round_trips = []        # ms, mesurés par l'écho de notre heure
         self._last_sent = 0.0
         self._last_auto = clock()
+        self._glide = 0.0            # px encore à parcourir (appuis au clavier)
+        self._held = 0               # touche tenue : -1, 0, 1
         self._state_at = clock()     # réception du dernier ÉTAT (délai de l'écho)
         session.set_fast_latest_only(PORT_GAME)
 
@@ -133,6 +164,14 @@ class PongPlayer:
             return
         top = self.state.height - self.state.paddle_height
         self.paddle = max(0.0, min(float(top), self.paddle + delta))
+
+    def nudge(self, delta: float) -> None:
+        """Un appui : la raquette glisse de delta px, sans sauter."""
+        self._glide += delta
+
+    def hold(self, direction: int) -> None:
+        """Touche tenue (-1, 0, 1) : la raquette avance à KEY_SPEED."""
+        self._held = direction
 
     def step(self) -> None:
         """Lit les ÉTATS reçus, joue (mode auto) et répond."""
@@ -154,8 +193,16 @@ class PongPlayer:
         if self.paddle is None:
             self.paddle = float(self.state.right)
         now = self._clock()
+        dt, self._last_auto = min(0.1, now - self._last_auto), now
+        if self._held:
+            self.move(self._held * KEY_SPEED * dt)
+            self._glide = 0.0
+        elif self._glide:
+            step = min(abs(self._glide), KEY_SPEED * dt)
+            delta = step if self._glide > 0 else -step
+            self.move(delta)
+            self._glide -= delta
         if self.auto:
-            dt, self._last_auto = now - self._last_auto, now
             target = self.state.ball_y + self.state.ball_size / 2 - self.state.paddle_height / 2
             step = AUTO_SPEED * dt
             self.move(max(-step, min(step, target - self.paddle)))
@@ -190,8 +237,11 @@ def run(link, session, log, auto=False, duration=None) -> int:
                 keys = keyboard.keys()
                 if "quit" in keys:
                     break
-                for key in keys:
-                    player.move(-KEY_STEP if key == "up" else KEY_STEP)
+                if keyboard.reads_held_keys:
+                    player.hold(keyboard.held_direction())
+                else:
+                    for key in keys:
+                        player.nudge(-KEY_STEP if key == "up" else KEY_STEP)
                 player.step()
                 now = time.monotonic()
                 if now - last_report >= 0.5 and player.state is not None:

@@ -263,6 +263,43 @@ def test_library_list_play_pause_seek_stop(tmp_path):
     assert kinds[0] == video.START and kinds[1] == video.PALETTE and result["palettes"] >= 1
 
 
+def test_speed_command_plays_twice_as_fast(tmp_path):
+    """OK tenu sur la calculatrice : VITESSE 200, la vidéo avance deux fois
+    plus vite (POSITION), puis VITESSE 100."""
+    import time as _time
+    make_gif(os.path.join(tmp_path, "clip.gif"), count=200)        # 20 s
+    wire = Wire()
+    lib = library.Library([str(tmp_path)], log=lambda _: None)
+    server = library.Server(wire, wire.pi, lib, lambda _: None, fps=30)
+    state = {"samples": []}
+
+    def on_calc(port, data):
+        calc = wire.calc
+        if port == video.PORT_VIDEO and data[0] == video.START:
+            calc.send_normal(video.PORT_CATALOG, bytes([video.SPEED]) + (200).to_bytes(2, "little"))
+        elif port == video.PORT_CATALOG and data[0] == video.POSITION:
+            state["samples"].append((_time.monotonic(), int.from_bytes(data[1:5], "little") / 1000))
+            if len(state["samples"]) == 4:
+                calc.send_normal(video.PORT_CATALOG, bytes([video.SPEED]) + (100).to_bytes(2, "little"))
+            if len(state["samples"]) >= 7:
+                calc.send_normal(video.PORT_CATALOG, bytes([video.STOP]))
+                calc.send_normal(video.PORT_VIDEO, summary(reason=1))
+    wire.on_calc = on_calc
+    original_print = video.print_result
+    video.print_result = lambda result, log: None
+    try:
+        assert server.play(lib.scan()[0].name, library.PlaySettings(colors=1, fps=15))
+    finally:
+        video.print_result = original_print
+    samples = state["samples"]
+    # Rythme entre deux POSITION (une par seconde) : 2x, puis 1x
+    def rate(a, b):
+        (t0, p0), (t1, p1) = samples[a], samples[b]
+        return (p1 - p0) / (t1 - t0)
+    assert 1.7 < rate(1, 3) < 2.3
+    assert 0.8 < rate(5, 6) < 1.2
+
+
 def test_play_unknown_name_sends_error(tmp_path):
     wire = Wire()
     lib = library.Library([str(tmp_path)], log=lambda _: None)

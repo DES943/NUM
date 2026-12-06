@@ -4,6 +4,7 @@
 #include <escher.h>
 #include <apps/shared/link/session.h>
 #include "game.h"
+#include "paddle_track.h"
 #include "pong_view.h"
 
 namespace Pong {
@@ -47,11 +48,7 @@ private:
   uint16_t m_frameNumber;
   uint32_t m_lastPiTime;       // renvoyée en écho dans chaque ÉTAT
   uint64_t m_lastPiTimeAt;     // quand on l'a reçue (pour le délai de l'écho)
-  // Raquette du Pi : de m_rightFrom à m_rightTo entre m_rightAt et m_rightAt + m_rightSpan
-  int m_rightFrom;
-  int m_rightTo;
-  uint64_t m_rightAt;
-  int m_rightSpan;
+  PaddleTrack m_rightTrack;    // raquette du Pi, rejouée selon l'heure du Pi
   int m_rtt[k_rttSamples];
   int m_rttCount;
   int m_rttNext;

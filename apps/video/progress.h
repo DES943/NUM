@@ -47,7 +47,78 @@ ProgressState ComputeProgress(uint32_t positionMs, uint32_t durationMs, uint32_t
 /* Position entre deux POSITION (une par seconde) : avance avec l'horloge
  * tant que la lecture court, sans dépasser la durée ni 2 s d'avance */
 uint32_t EstimatePosition(uint32_t positionMs, uint32_t durationMs, uint64_t receivedAt, uint64_t now,
-                          bool running);
+                          bool running, uint16_t speedPercent = 100);
+
+/* OK pendant la lecture (comme YouTube) : un appui bref met en pause au
+ * relâchement ; tenu k_holdMs, la vidéo passe en 2x tant qu'on le tient. */
+class HoldButton {
+public:
+  static constexpr uint32_t k_holdMs = 400;
+  enum class Action : uint8_t { None, Pause, FastStart, FastEnd };
+  HoldButton() : m_downAt(0), m_down(false), m_fast(false) {}
+  void press(uint64_t now) { m_downAt = now; m_down = true; m_fast = false; }
+  // Appelée à chaque image avec l'état de la touche
+  Action update(uint64_t now, bool down) {
+    if (!m_down) {
+      return Action::None;
+    }
+    if (down) {
+      if (!m_fast && now - m_downAt >= k_holdMs) {
+        m_fast = true;
+        return Action::FastStart;
+      }
+      return Action::None;
+    }
+    m_down = false;
+    if (m_fast) {
+      m_fast = false;
+      return Action::FastEnd;
+    }
+    return Action::Pause;
+  }
+  void cancel() { m_down = m_fast = false; }
+  bool held() const { return m_down; }
+  bool fast() const { return m_fast; }
+private:
+  uint64_t m_downAt;
+  bool m_down;
+  bool m_fast;
+};
+
+/* ←/→ tenues se répètent toutes les 50 ms : les sauts sont additionnés et
+ * partent au plus toutes les k_intervalMs (le Pi ne recommence pas sa
+ * conversion 20 fois par seconde). */
+class SeekBatch {
+public:
+  static constexpr uint32_t k_intervalMs = 250;
+  SeekBatch() : m_pending(0), m_lastSent(0), m_sent(false) {}
+  void add(int16_t seconds) { m_pending += seconds; }
+  // Secondes à envoyer maintenant (0 : rien)
+  int16_t take(uint64_t now) {
+    if (m_pending == 0 || (m_sent && now - m_lastSent < k_intervalMs)) {
+      return 0;
+    }
+    int32_t value = m_pending;
+    value = value > 32767 ? 32767 : (value < -32768 ? -32768 : value);
+    m_pending = 0;
+    m_lastSent = now;
+    m_sent = true;
+    return static_cast<int16_t>(value);
+  }
+  int32_t pending() const { return m_pending; }
+  void reset() { m_pending = 0; m_sent = false; }
+private:
+  int32_t m_pending;
+  uint64_t m_lastSent;
+  bool m_sent;
+};
+
+/* Cercle de chargement (comme YouTube) : un arc qui tourne et s'allonge
+ * puis se raccourcit. Couverture 0-255 du pixel (dx, dy) depuis le centre
+ * (en demi-pixels : 2 × écart + 1, centres des pixels), à l'instant t ms. */
+constexpr int k_spinnerRadius = 14;       // rayon extérieur, en pixels
+constexpr int k_spinnerThickness = 3;
+uint8_t SpinnerCoverage(int dx2, int dy2, uint32_t timeMs);
 
 /* Quand la barre se montre : quelques secondes au début, après une
  * reprise et à chaque ←/→ (elle reste tant qu'on avance ou recule, et
