@@ -6,8 +6,14 @@ namespace Chat {
 constexpr int k_maxMessages = 16;   // messages gardes en memoire
 constexpr int k_maxLength = 120;    // octets max par message
 
+enum class Kind : unsigned char {
+  Received,                         // bulle grise a gauche
+  Sent,                             // bulle verte a droite
+  Notice                            // avis du systeme, centre en rouge
+};
+
 struct Message {
-  bool fromMe;                      // true = envoye, false = recu
+  Kind kind;
   char text[k_maxLength + 1];
 };
 
@@ -22,6 +28,9 @@ struct ChatState {
   int cursor = 0;                   // position du curseur (en caracteres)
   int inputFirst = 0;               // premier caractere visible de la saisie
   bool connected = false;           // le correspondant est-il joignable ?
+  /* Bandeau temporaire au-dessus de la saisie (envoi impossible...),
+   * efface a la touche suivante. nullptr = pas de bandeau. */
+  const char * banner = nullptr;
 };
 
 }

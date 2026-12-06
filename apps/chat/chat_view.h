@@ -29,6 +29,7 @@ private:
   static int wrap(const char * text, int maxGlyphsPerLine, Line lines[], int maxLines);
   void drawHistory(KDContext * ctx, KDCoordinate bottom) const;
   void drawInput(KDContext * ctx, KDCoordinate top) const;
+  KDCoordinate drawBanner(KDContext * ctx, KDCoordinate bottom) const;
 
   const ChatState * m_state;
 };

@@ -11,6 +11,13 @@ bool sLastUSBEnumerated = false;
 bool sLastBatteryCharging = false;
 
 Event getPlatformEvent() {
+  /* NUM Link : la pile USB n'avance que si on la sert. On le fait à chaque
+   * passage, soit toutes les 10 ms quand on attend une touche
+   * (docs/protocole.md, §6.4). */
+  if (USB::Link::isActive()) {
+    USB::Link::service();
+  }
+
   // First, check if the USB device has been connected to an USB host
   bool usbEnumerated = USB::isEnumerated();
   if (usbEnumerated != sLastUSBEnumerated) {

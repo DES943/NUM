@@ -1,0 +1,6 @@
+pytest>=8
+# USB (python -m pisim usb) : pyusb, et la bibliothèque libusb-1.0
+# (fournie par libusb-package sous Windows et macOS ; sur le Pi :
+# sudo apt install libusb-1.0-0)
+pyusb>=1.2
+libusb-package>=1.0

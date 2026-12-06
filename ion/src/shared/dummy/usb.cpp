@@ -24,14 +24,15 @@ void enable() {
 void disable() {
 }
 
-namespace Chat {
+namespace Link {
 void start(void *, unsigned int) {}
 void stop() {}
 bool isActive() { return false; }
-void poll(int) {}
+void service() {}
 bool hostIsConnected() { return false; }
-bool send(const char *) { return false; }
-bool receive(char *, unsigned int) { return false; }
+bool write(const unsigned char *, unsigned int) { return false; }
+unsigned int read(unsigned char *, unsigned int) { return 0; }
+void flush() {}
 }
 
 }

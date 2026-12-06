@@ -1,0 +1,320 @@
+"""Session NUM Link : canal 0 (contrôle) et canal 2 (normal).
+
+docs/protocole.md, §5.1 et §5.3. Les canaux 1 et 3 viendront ensuite.
+
+La session ne fait aucune entrée-sortie : elle reçoit des octets par feed(),
+émet des octets par la fonction send_bytes qu'on lui donne, et avance ses
+minuteurs à chaque tick(). L'horloge est injectable, pour les tests.
+"""
+
+from collections import deque
+from dataclasses import dataclass
+import time
+
+from .frame import (DEFAULT_MTU, FIRST_LAST, Channel, Decoder, Frame, Type,
+                    encode)
+
+PROTOCOL_VERSION = 1
+
+ROLE_CALCULATOR = 1
+ROLE_PI = 2
+
+CAP_FILES = 1 << 0
+CAP_CHAT = 1 << 1
+CAP_FAST = 1 << 2
+CAP_PYTHON = 1 << 3
+
+PORT_CHAT = 1
+PORT_FILES = 2
+PORT_CONSOLE = 3
+
+PING_AFTER = 1.0     # s sans rien recevoir avant d'envoyer PING
+LOST_AFTER = 3.0     # s sans rien recevoir : session perdue
+
+NORMAL_MAX_PAYLOAD = 255
+NORMAL_RTO = 1.0     # délai de renvoi du canal 2
+NORMAL_MAX_RETRIES = 3
+NORMAL_QUEUE = 4     # messages en attente d'émission
+
+ERROR_VERSION = 1
+ERROR_UNKNOWN_PORT = 2
+
+
+@dataclass
+class Hello:
+    version: int = PROTOCOL_VERSION
+    role: int = ROLE_PI
+    mtu: int = DEFAULT_MTU
+    window: int = 4
+    capabilities: int = CAP_CHAT
+    name: str = "pi-sim"
+
+    def encode(self) -> bytes:
+        name = self.name.encode("utf-8")[:32]
+        return (bytes([self.version, self.role])
+                + self.mtu.to_bytes(2, "little")
+                + bytes([self.window])
+                + self.capabilities.to_bytes(2, "little")
+                + bytes([len(name)]) + name)
+
+    @staticmethod
+    def decode(payload: bytes) -> "Hello":
+        if len(payload) < 8:
+            raise ValueError("HELLO trop court")
+        name_length = payload[7]
+        name = payload[8:8 + name_length].decode("utf-8", errors="replace")
+        return Hello(
+            version=payload[0],
+            role=payload[1],
+            mtu=int.from_bytes(payload[2:4], "little"),
+            window=payload[4],
+            capabilities=int.from_bytes(payload[5:7], "little"),
+            name=name,
+        )
+
+
+class NormalChannel:
+    """Canal 2 : arrêt-et-attente, renvois limités, échec non bloquant (§5.3).
+
+    Numérotation propre à ce canal, dans chaque sens.
+    """
+
+    def __init__(self, clock, rx_capacity: int = NORMAL_QUEUE):
+        self._clock = clock
+        self.rx_capacity = rx_capacity
+        self.reset()
+
+    def reset(self) -> None:
+        # Émission
+        self._queue = deque()        # (port, données) en attente
+        self._next_seq = 0
+        self._in_flight = None       # (seq, port, données)
+        self._sent_at = 0.0
+        self._retries = 0
+        # Réception
+        self._last_delivered = None  # aucun après ouverture ou RESET
+        self.rx = deque()            # (port, données) livrés, pas encore lus
+
+    # --- Émission ---
+
+    def queue(self, port: int, data: bytes) -> bool:
+        # La file compte aussi le message en attente d'ACK : 4 au total
+        if len(data) > NORMAL_MAX_PAYLOAD or self.pending >= NORMAL_QUEUE:
+            return False
+        self._queue.append((port, bytes(data)))
+        return True
+
+    @property
+    def pending(self) -> int:
+        return len(self._queue) + (1 if self._in_flight else 0)
+
+    def poll(self):
+        """Renvoie (trames à émettre, messages abandonnés)."""
+        frames, failed = [], []
+        now = self._clock()
+        if self._in_flight is not None and now - self._sent_at >= NORMAL_RTO:
+            if self._retries >= NORMAL_MAX_RETRIES:
+                _, port, data = self._in_flight
+                failed.append((port, data))
+                self._in_flight = None
+            else:
+                self._retries += 1
+                frames.append(self._data_frame())
+                self._sent_at = now
+        if self._in_flight is None and self._queue:
+            port, data = self._queue.popleft()
+            self._in_flight = (self._next_seq, port, data)
+            self._next_seq = (self._next_seq + 1) & 0xFF
+            self._retries = 0
+            frames.append(self._data_frame())
+            self._sent_at = now
+        return frames, failed
+
+    def _data_frame(self) -> Frame:
+        seq, port, data = self._in_flight
+        return Frame(Channel.NORMAL, Type.DATA, FIRST_LAST, port, seq, data)
+
+    def on_ack(self, frame: Frame) -> bool:
+        """True si l'ACK confirme le message en attente."""
+        if self._in_flight is None:
+            return False
+        if frame.seq != (self._in_flight[0] + 1) & 0xFF:
+            return False          # ACK en retard ou doublon
+        self._in_flight = None
+        return True
+
+    # --- Réception ---
+
+    def on_data(self, frame: Frame):
+        """Renvoie l'ACK à émettre, ou None (file pleine : pas d'ACK)."""
+        duplicate = frame.seq == self._last_delivered
+        if not duplicate:
+            if len(self.rx) >= self.rx_capacity:
+                return None       # l'émetteur renverra
+            self.rx.append((frame.port, frame.payload))
+            self._last_delivered = frame.seq
+        credit = self.rx_capacity - len(self.rx)
+        return Frame(Channel.NORMAL, Type.ACK, 0, frame.port,
+                     (frame.seq + 1) & 0xFF, bytes([credit]))
+
+
+class Session:
+    """Session côté Pi : envoie HELLO à l'ouverture de la liaison."""
+
+    def __init__(self, send_bytes, close_link=None, hello: Hello = None,
+                 clock=time.monotonic, log=None):
+        self._send_bytes = send_bytes
+        self._close_link = close_link or (lambda: None)
+        self._clock = clock
+        self._log = log or (lambda message: None)
+        self.local_hello = hello or Hello()
+        self.remote_hello = None
+        self.normal = NormalChannel(clock)
+        self.failed = deque()       # messages du canal 2 abandonnés
+        self.link_open = False
+        self.connected = False      # poignée de main faite
+        self._reset_state()
+
+    # --- Liaison ---
+
+    def link_opened(self) -> None:
+        self._reset_state()
+        self.link_open = True
+        self._last_rx = self._clock()
+        if self.local_hello.role == ROLE_PI:
+            self._send(Frame(Channel.CONTROL, Type.HELLO,
+                             payload=self.local_hello.encode()))
+
+    def link_closed(self) -> None:
+        was_connected = self.connected
+        self._reset_state()
+        self.link_open = False
+        if was_connected:
+            self._log("session fermée")
+
+    def close(self) -> None:
+        """Fermeture volontaire : BYE, puis on coupe la liaison."""
+        if self.link_open:
+            self._send(Frame(Channel.CONTROL, Type.BYE))
+        self.link_closed()
+        self._close_link()
+
+    def _reset_state(self) -> None:
+        self.connected = False
+        self.remote_hello = None
+        self.mtu = self.local_hello.mtu
+        self.window = self.local_hello.window
+        self._decoder = Decoder(self.local_hello.mtu)
+        self._last_rx = self._clock()
+        self._last_ping = None
+        self.normal.reset()
+
+    # --- Réception ---
+
+    def feed(self, data: bytes) -> None:
+        for frame in self._decoder.feed(data):
+            self._last_rx = self._clock()
+            self._handle(frame)
+
+    def _handle(self, frame: Frame) -> None:
+        if frame.channel == Channel.CONTROL:
+            self._handle_control(frame)
+            return
+        if not self.connected:
+            return                # avant la poignée de main : ignoré (§5.1)
+        if frame.channel == Channel.NORMAL:
+            if frame.type == Type.DATA:
+                ack = self.normal.on_data(frame)
+                if ack is not None:
+                    self._send(ack)
+            elif frame.type == Type.ACK:
+                if self.normal.on_ack(frame):
+                    self._pump()  # message suivant tout de suite
+        # Canaux 1 et 3 : pas encore gérés, trames ignorées
+
+    def _handle_control(self, frame: Frame) -> None:
+        kind = frame.type
+        if kind in (Type.HELLO, Type.HELLO_ACK):
+            try:
+                remote = Hello.decode(frame.payload)
+            except ValueError:
+                return
+            if remote.version != PROTOCOL_VERSION:
+                self._send(Frame(Channel.CONTROL, Type.ERROR,
+                                 payload=bytes([ERROR_VERSION])))
+                return
+            if kind == Type.HELLO:
+                # L'autre côté (re)démarre : on repart de zéro, puis on répond
+                was_connected = self.connected
+                self._reset_state()
+                if was_connected:
+                    self._log("l'autre côté a redémarré")
+                self._send(Frame(Channel.CONTROL, Type.HELLO_ACK,
+                                 payload=self.local_hello.encode()))
+            elif self.connected:
+                return            # HELLO_ACK en double
+            self.remote_hello = remote
+            self.mtu = min(self.local_hello.mtu, remote.mtu)
+            self.window = max(1, min(self.local_hello.window, remote.window))
+            self.connected = True
+            self._log(f"connecté à « {remote.name} » (MTU {self.mtu}, "
+                      f"fenêtre {self.window})")
+        elif kind == Type.PING:
+            self._send(Frame(Channel.CONTROL, Type.PONG))
+        elif kind == Type.BYE:
+            self._log("l'autre côté a fermé la session")
+            self.link_closed()
+            self._close_link()
+        elif kind == Type.RESET:
+            if frame.payload[:1] == bytes([Channel.NORMAL]):
+                self.normal.reset()
+        elif kind == Type.ERROR:
+            code = frame.payload[0] if frame.payload else 255
+            self._log(f"erreur reçue : {code}")
+        # PONG : rien à faire, sa réception a déjà rafraîchi _last_rx
+
+    # --- Émission ---
+
+    def _send(self, frame: Frame) -> None:
+        if self.link_open:
+            self._send_bytes(encode(frame))
+
+    def send_chat(self, text: str) -> bool:
+        return self.send_normal(PORT_CHAT, text.encode("utf-8"))
+
+    def send_normal(self, port: int, data: bytes) -> bool:
+        if not self.connected:
+            return False
+        if not self.normal.queue(port, data):
+            return False
+        self._pump()
+        return True
+
+    def receive_normal(self):
+        """(port, données) du plus ancien message reçu, ou None."""
+        return self.normal.rx.popleft() if self.normal.rx else None
+
+    def _pump(self) -> None:
+        frames, failed = self.normal.poll()
+        for frame in frames:
+            self._send(frame)
+        self.failed.extend(failed)
+
+    # --- Minuteurs ---
+
+    def tick(self) -> None:
+        if not self.link_open:
+            return
+        now = self._clock()
+        silence = now - self._last_rx
+        if silence >= LOST_AFTER:
+            self._log("session perdue (plus rien reçu depuis 3 s)")
+            self.link_closed()
+            self._close_link()
+            return
+        if silence >= PING_AFTER and (self._last_ping is None
+                                      or now - self._last_ping >= PING_AFTER):
+            self._send(Frame(Channel.CONTROL, Type.PING))
+            self._last_ping = now
+        if self.connected:
+            self._pump()

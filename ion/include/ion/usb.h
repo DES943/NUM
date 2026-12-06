@@ -12,20 +12,28 @@ void DFU(bool exitWithKeyboard = true, void * data = nullptr);
 void enable();
 void disable();
 
-/* Mode "Discussion" : la calculatrice se presente au PC comme un peripherique
- * USB a part (au lieu du mode DFU) et echange des messages texte par des
- * requetes de controle "vendeur". */
-namespace Chat {
-/* La memoire du peripherique USB (environ 3,5 Ko) est fournie par
- * l'application : elle n'occupe ainsi de la RAM que pendant son execution. */
-constexpr unsigned int k_storageSize = 4096;
-void start(void * storage, unsigned int storageSize); // passe en mode Discussion
-void stop();                  // revient au comportement normal (DFU)
+/* NUM Link (docs/protocole.md, §6) : pendant qu'une application ouvre la
+ * liaison, la calculatrice quitte le mode DFU et se présente au PC (ou au
+ * module) comme un périphérique à part. Les trames passent par des requêtes
+ * de contrôle « vendeur » sur l'endpoint 0 ; Ion ne fait que transporter des
+ * octets, le protocole est dans apps/shared/link. */
+namespace Link {
+/* La mémoire du périphérique USB est fournie par l'application : elle
+ * n'occupe de la RAM que pendant son exécution. */
+constexpr unsigned int k_storageSize = 7680;
+constexpr unsigned int k_bufferSize = 2048;   // par sens
+void start(void * storage, unsigned int storageSize);
+void stop();                  // retour au comportement normal (DFU)
 bool isActive();
-void poll(int durationMs);    // traite les requetes USB pendant durationMs
-bool hostIsConnected();       // le programme du PC nous parle-t-il ?
-bool send(const char * text); // met un message en attente pour le PC
-bool receive(char * buffer, unsigned int bufferSize); // message venu du PC
+/* Traite les requêtes USB en attente pendant quelques millisecondes. Appelé
+ * toutes les 10 ms par la boucle d'événements tant que le lien est actif. */
+void service();
+bool hostIsConnected();       // le PC a fait une requête depuis moins de 2 s
+// Tout ou rien : false s'il n'y a pas la place
+bool write(const unsigned char * data, unsigned int length);
+// Octets reçus du PC, 0 s'il n'y a rien
+unsigned int read(unsigned char * buffer, unsigned int bufferSize);
+void flush();                 // vide les deux tampons
 }
 
 }

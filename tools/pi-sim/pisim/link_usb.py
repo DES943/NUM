@@ -1,0 +1,251 @@
+"""Liaison USB (docs/protocole.md, §6) : pi-sim est l'hôte, la calculatrice
+le périphérique NUM Link (VID 0x0483, PID 0xC4A7, bcdDevice 0x0200).
+
+Tout passe par des requêtes de contrôle « vendeur » sur l'endpoint 0 :
+  0x70 ÉCRIRE (OUT) : une ou plusieurs trames entières, au plus 2048 octets ;
+  0x71 LIRE   (IN)  : zéro, une ou plusieurs trames entières ;
+  0x72 ÉTAT   (IN)  : 8 octets (version, drapeaux, place libre, en attente,
+                      lots refusés).
+
+La calculatrice ne répond que quand elle sert sa pile USB (toutes les 10 ms
+environ) : une requête peut donc attendre un peu, ce n'est pas une erreur.
+Tout est non bloquant du point de vue de la boucle principale : poll() fait
+au plus une série de requêtes, à la cadence du §6.3.
+"""
+
+import time
+
+VENDOR_ID = 0x0483
+PRODUCT_ID = 0xC4A7
+BCD_LINK_V1 = 0x0200       # 0x0100 = ancien Chat texte
+
+REQUEST_WRITE = 0x70
+REQUEST_READ = 0x71
+REQUEST_STATUS = 0x72
+MAX_TRANSFER = 2048
+
+REQUEST_TIMEOUT_MS = 500
+ACTIVE_PERIOD = 0.003      # lien actif : on interroge toutes les 3 ms
+IDLE_PERIOD = 0.050        # lien calme : toutes les 50 ms
+ACTIVE_FOR = 1.0           # actif = données échangées depuis moins d'1 s
+                           # (PING et PONG ne comptent pas)
+RETRY_PERIOD = 1.0         # recherche de la calculatrice
+
+
+def carries_data(data: bytes) -> bool:
+    """Le lot contient-il une trame hors canal 0 (contrôle) ?"""
+    offset = 0
+    while offset + 10 <= len(data):
+        if data[offset + 3] != 0:
+            return True
+        offset += 12 + int.from_bytes(data[offset + 8:offset + 10], "little")
+    return False
+
+
+class UsbTimeout(Exception):
+    """La calculatrice n'a pas répondu à temps (occupée) : on réessaiera."""
+
+
+class UsbGone(Exception):
+    """La calculatrice a disparu (débranchée, sortie de l'app...)."""
+
+
+class Status:
+    def __init__(self, raw: bytes):
+        raw = bytes(raw) + bytes(8)
+        self.version = raw[0]
+        self.has_data = bool(raw[1] & 1)
+        self.free = int.from_bytes(raw[2:4], "little")
+        self.pending = int.from_bytes(raw[4:6], "little")
+        self.rejected = int.from_bytes(raw[6:8], "little")
+
+
+class PyUsbDevice:
+    """Adaptateur minimal autour de pyusb (importé seulement ici, pour que
+    les tests et le mode TCP n'en aient pas besoin)."""
+
+    def __init__(self, device):
+        import usb.util
+        self._usb_util = usb.util
+        self._device = device
+        try:
+            device.set_configuration()
+        except Exception:
+            pass                # déjà configurée (cas normal sous Windows)
+        try:
+            usb.util.claim_interface(device, 0)
+        except Exception:
+            pass                # pas indispensable pour l'endpoint 0
+
+    @property
+    def bcd_device(self) -> int:
+        return self._device.bcdDevice
+
+    def _call(self, *args):
+        import usb.core
+        try:
+            return self._device.ctrl_transfer(*args, timeout=REQUEST_TIMEOUT_MS)
+        except usb.core.USBTimeoutError as error:
+            raise UsbTimeout() from error
+        except usb.core.USBError as error:
+            raise UsbGone(str(error)) from error
+
+    def ctrl_in(self, request: int, length: int) -> bytes:
+        return bytes(self._call(0xC0, request, 0, 0, length))
+
+    def ctrl_out(self, request: int, data: bytes) -> None:
+        self._call(0x40, request, 0, 0, data)
+
+    def close(self) -> None:
+        try:
+            self._usb_util.dispose_resources(self._device)
+        except Exception:
+            pass
+
+
+def _backend():
+    """Sous Windows (et sur Mac sans Homebrew), la DLL libusb-1.0 vient du
+    paquet pip libusb-package. Sinon, pyusb cherche libusb tout seul."""
+    try:
+        import libusb_package
+    except ImportError:
+        return None
+    return libusb_package.get_libusb1_backend()
+
+
+def find_calculator(log):
+    """Renvoie un PyUsbDevice, ou None si aucune calculatrice NUM Link."""
+    try:
+        import usb.core
+    except ImportError:
+        raise SystemExit("pyusb manque : .venv/bin/pip install -r requirements.txt")
+    try:
+        device = usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID,
+                               backend=_backend())
+    except usb.core.NoBackendError:
+        raise SystemExit("libusb introuvable : .venv/bin/pip install libusb-package")
+    if device is None:
+        return None
+    return PyUsbDevice(device)
+
+
+class UsbHostLink:
+    def __init__(self, session, log=None, clock=time.monotonic, finder=None):
+        self.session = session
+        self._log = log or (lambda message: None)
+        self._clock = clock
+        self._finder = finder or (lambda: find_calculator(self._log))
+        self._device = None
+        self._frames = []          # trames entières à écrire, dans l'ordre
+        self._retry_at = 0.0
+        self._next_poll = 0.0
+        self._last_traffic = 0.0
+        self._rejected = 0
+        self._warned_old = False
+        self._warned_missing = False
+
+    # Branchés sur la session
+
+    def send(self, data: bytes) -> None:
+        # La session appelle send une fois par trame : on garde les frontières
+        if self._device is not None:
+            self._frames.append(bytes(data))
+
+    def close_client(self) -> None:
+        """Session perdue ou fermée : on lâche la calculatrice et on la
+        rouvrira dans 1 s, ce qui renverra un HELLO neuf."""
+        if self._device is not None:
+            self._device.close()
+            self._device = None
+        self._frames.clear()
+        self._retry_at = self._clock() + RETRY_PERIOD
+
+    def close(self) -> None:
+        self.close_client()
+
+    @property
+    def is_open(self) -> bool:
+        return self._device is not None
+
+    # Boucle principale
+
+    def poll(self) -> None:
+        now = self._clock()
+        if self._device is None:
+            if now >= self._retry_at:
+                self._retry_at = now + RETRY_PERIOD
+                self._open()
+            return
+        if now < self._next_poll and not self._frames:
+            return
+        try:
+            self._exchange()
+        except UsbTimeout:
+            pass                   # calculatrice occupée : on réessaiera
+        except UsbGone as error:
+            self._drop(f"calculatrice déconnectée ({error})")
+            return
+        active = self._clock() - self._last_traffic < ACTIVE_FOR
+        self._next_poll = self._clock() + (ACTIVE_PERIOD if active else IDLE_PERIOD)
+
+    def _open(self) -> None:
+        device = self._finder()
+        if device is None:
+            if not self._warned_missing:
+                self._log("en attente de la calculatrice (ouvrir l'app Discussion)")
+                self._warned_missing = True
+            return
+        self._warned_missing = False
+        if device.bcd_device != BCD_LINK_V1:
+            if not self._warned_old:
+                self._log(f"calculatrice trouvée, mais protocole 0x{device.bcd_device:04x} : "
+                          "mettre à jour l'OS NUM (slot A)")
+                self._warned_old = True
+            device.close()
+            return
+        self._device = device
+        self._frames.clear()
+        self._rejected = 0
+        self._last_traffic = self._clock()   # poignée de main au rythme rapide
+        self._log("liaison USB ouverte avec la calculatrice")
+        self.session.link_opened()
+
+    def _drop(self, reason: str) -> None:
+        self._log(reason)
+        if self._device is not None:
+            self._device.close()
+            self._device = None
+        self._frames.clear()
+        self._retry_at = self._clock() + RETRY_PERIOD
+        self.session.link_closed()
+
+    def _exchange(self) -> None:
+        # 1. Écrire : autant de trames entières que la calculatrice a de place
+        if self._frames:
+            status = Status(self._device.ctrl_in(REQUEST_STATUS, 8))
+            self._note_rejected(status)
+            budget = min(MAX_TRANSFER, status.free)
+            batch = bytearray()
+            count = 0
+            for frame in self._frames:
+                if len(batch) + len(frame) > budget:
+                    break
+                batch += frame
+                count += 1
+            if count:
+                self._device.ctrl_out(REQUEST_WRITE, bytes(batch))
+                del self._frames[:count]
+                if carries_data(batch):
+                    self._last_traffic = self._clock()
+        # 2. Lire ce que la calculatrice a préparé (réponse vide = rien)
+        data = self._device.ctrl_in(REQUEST_READ, MAX_TRANSFER)
+        if data:
+            if carries_data(data):
+                self._last_traffic = self._clock()
+            self.session.feed(data)
+
+    def _note_rejected(self, status: Status) -> None:
+        if status.rejected != self._rejected:
+            self._log(f"la calculatrice a refusé {status.rejected - self._rejected} "
+                      "lot(s) faute de place")
+            self._rejected = status.rejected

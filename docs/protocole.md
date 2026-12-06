@@ -1,0 +1,521 @@
+# Protocole NUM Link (v1) — calculatrice ↔ Pi
+
+Statut : **validé** (décisions au §11). Mis en œuvre par étapes : canaux 0 et 2,
+en TCP (simulateur) et en USB par l'endpoint 0 (calculatrice), côté
+calculatrice et côté `pi-sim`. Canaux 1 et 3 à venir.
+
+Ce document décrit le protocole qui relie la calculatrice (NUM, slot A) à un
+module « Pi » : d'abord le programme `pi-sim` sur un ordinateur, plus tard un
+Raspberry Pi Zero 2 WH. Un seul lien physique porte trois canaux de qualité
+de service différente :
+
+| Canal | Nom | Usage | Garantie |
+|---|---|---|---|
+| 1 | **fiable** | fichiers, scripts | tout arrive, dans l'ordre, ou erreur explicite |
+| 2 | **normal** | chat | chaque message est confirmé ; échec signalé après quelques essais |
+| 3 | **rapide** | jeux, streaming | aucune confirmation ; une trame perdue ou périmée est abandonnée |
+
+Le canal 0 sert au contrôle de la session (poignée de main, présence).
+
+---
+
+## 1. Point de départ : le transport actuel du Chat
+
+### 1.1 Côté application (`apps/chat/`)
+
+- `Chat::Transport` (`transport.h`) a trois méthodes : `isConnected()`,
+  `send(const char *)` et `receive(char *, size_t)`. L'unité échangée est une
+  **chaîne C**, sans type ni numéro.
+- `ChatController` appelle `receive` toutes les 300 ms (minuteur Escher).
+- Trois implémentations, choisies à la compilation (`apps/chat/Makefile`) :
+  - `UsbTransport` (calculatrice) : simple adaptateur vers `Ion::USB::Chat`.
+  - `TcpTransport` (simulateur, **Linux seulement** d'après le Makefile) :
+    pair symétrique — il tente de se connecter à `CHAT_HOST:CHAT_PORT`
+    (défaut `127.0.0.1:5555`), sinon il écoute. Messages délimités par `'\n'`.
+  - `LoopbackTransport` (simulateur macOS, faute de TCP) : renvoie
+    `Echo: …`.
+
+### 1.2 Côté Ion (`ion/src/device/shared/usb/chat*.cpp`)
+
+- `Ion::USB::Chat::start()` coupe le DFU et construit un `ChatDevice`
+  (VID `0x0483`, PID `0xC4A7`, interface de classe `0xFF`, **aucun endpoint
+  en plus de l'endpoint 0**) dans 4 Ko fournis par l'application. Un
+  descripteur Microsoft OS fait installer WinUSB automatiquement sous Windows.
+- Tout passe par des **requêtes de contrôle « vendeur »** :
+  - `0x60` (OUT, PC → calculatrice) : un message ;
+  - `0x61` (IN, calculatrice → PC) : le plus ancien message en attente, ou
+    une réponse vide.
+- Deux files `MessageQueue` de **4 messages de 128 octets** (`\0` compris),
+  une par sens.
+- Le PC est « présent » s'il a fait une requête depuis moins de 2 s.
+- La pile USB n'a pas d'interruption : la calculatrice ne répond que pendant
+  `poll(ms)`. `UsbTransport` appelle `poll(30)` toutes les 300 ms, et
+  `poll(10)` à chaque envoi.
+
+### 1.3 Limites à corriger
+
+1. **Pertes silencieuses.** Si la file `fromHost` est pleine,
+   `wholeDataReceivedCallback` ignore l'échec de `push` : le PC croit le
+   message livré. Côté calculatrice, `send` renvoie `false` mais rien ne dit
+   au PC qu'un message a été refusé.
+2. **Aucun type, aucun numéro, aucune confirmation** : impossible de
+   distinguer un fichier d'un message, de détecter un doublon ou de reprendre
+   après une coupure.
+3. **Troncature** à 127 octets côté USB, 120 côté application.
+4. **Débit et latence bornés par le service USB** : la calculatrice écoute
+   30 ms toutes les 300 ms (10 % du temps). Une requête qui tombe hors de
+   cette fenêtre attend jusqu'à 270 ms (le contrôleur USB renvoie NAK, l'hôte
+   réessaie). Au mieux un message de 127 octets par passage, soit de l'ordre
+   de **0,5 Ko/s** : trop peu pour des fichiers, beaucoup trop pour des jeux.
+5. **Deux formats différents** : texte + `'\n'` en TCP, un message par
+   requête en USB. `pi-sim` devrait gérer deux protocoles.
+6. **Pas de TCP sur le simulateur macOS** (restriction du Makefile ; le code
+   est POSIX et compilerait sur macOS).
+
+Ce qui est bon et qu'on garde : la mémoire du périphérique fournie par
+l'application, l'installation WinUSB automatique, le retour au DFU à la
+sortie, et l'idée d'un `Transport` abstrait.
+
+---
+
+## 2. Architecture en couches
+
+```
+ Calculatrice                                   pi-sim / Pi
+ ┌───────────────────────────┐                ┌───────────────────────────┐
+ │ Apps : Chat, fichiers,    │                │ Apps : chat console,      │
+ │ jeux, module Python…      │                │ envoi de fichiers, bench… │
+ ├───────────────────────────┤                ├───────────────────────────┤
+ │ Canaux 0 1 2 3  (§5)      │  ◄── même ──►  │ Canaux 0 1 2 3            │
+ │ Trames          (§4)      │      format    │ Trames                    │
+ ├───────────────────────────┤                ├───────────────────────────┤
+ │ Liaison : octets bruts    │                │ Liaison : octets bruts    │
+ │  USB EP0 (§6) | TCP (§7)  │◄── câble/TCP ─►│  pyusb (§6) | socket (§7) │
+ └───────────────────────────┘                └───────────────────────────┘
+```
+
+- **Liaison** : ne fait que transporter des octets (lots de trames entières
+  en USB, flux en TCP). C'est la seule partie qui change selon la plateforme.
+- **Trames** : un format unique, identique partout (§4).
+- **Canaux** : la logique de fiabilité, identique des deux côtés (§5).
+- **Ports** : à l'intérieur d'un canal, un octet `port` désigne l'application
+  destinataire (chat, fichiers, jeu…). Le canal dit *comment* livrer, le port
+  dit *à qui*.
+
+Conséquence : `pi-sim` a un seul moteur de protocole et deux petits
+adaptateurs de liaison (TCP, USB) ; le futur Pi réutilise l'adaptateur USB.
+
+---
+
+## 3. Conventions
+
+- Entiers en **petit-boutiste** (little-endian).
+- Texte en **UTF-8, forme NFC** (lettres précomposées : `é` = `C3 A9`). La
+  calculatrice compose déjà les accents dans le Chat (`Utf8::composeFrench`) ;
+  elle décompose si besoin pour l'affichage.
+- Numéros de séquence sur 8 bits, comparés **modulo 256** : `a` est « avant »
+  `b` si `(b - a) mod 256` est entre 1 et 127.
+- **Chaque canal a sa propre numérotation, dans chaque sens.** Les canaux 1, 2
+  et 3 ont chacun leur compteur d'émission, qui part de 0 à l'ouverture de la
+  session et après un `RESET` de ce canal ; un `ACK` du canal 2 ne parle que
+  des trames du canal 2. Les deux sens sont indépendants. Le canal 0 ne
+  numérote pas (`seq` = 0).
+- « MTU » : taille maximale de la charge utile d'une trame, négociée (§5.1).
+
+---
+
+## 4. Format d'une trame
+
+```
+ 0      1      2      3      4      5      6      7      8      9      10 …         n-2   n-1
+┌──────┬──────┬──────┬──────┬──────┬──────┬──────┬──────┬─────────────┬────────────┬───────────┐
+│ 'N'  │ 'M'  │ ver  │canal │ type │flags │ port │ seq  │ longueur L  │ charge (L) │ CRC-16    │
+│ 0x4E │ 0x4D │ 0x01 │      │      │      │      │      │ u16         │            │ u16       │
+└──────┴──────┴──────┴──────┴──────┴──────┴──────┴──────┴─────────────┴────────────┴───────────┘
+```
+
+| Champ | Taille | Rôle |
+|---|---|---|
+| magique | 2 | `4E 4D` (« NM ») : début de trame, sert à se resynchroniser en TCP |
+| `ver` | 1 | version du format, `1` |
+| `canal` | 1 | `0` contrôle, `1` fiable, `2` normal, `3` rapide |
+| `type` | 1 | voir ci-dessous |
+| `flags` | 1 | bit 0 `FIRST`, bit 1 `LAST` (découpage), autres bits à 0 |
+| `port` | 1 | application destinataire (§8) |
+| `seq` | 1 | numéro de séquence (`DATA`) ou prochain numéro attendu (`ACK`) |
+| `L` | 2 | longueur de la charge utile, 0 ≤ L ≤ MTU |
+| charge | L | données |
+| CRC | 2 | CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, sans réflexion, sans XOR final) sur **tous les octets précédents**, magique compris |
+
+En-tête 10 octets + CRC 2 octets = **12 octets** de surcoût par trame.
+
+Le CRC n'est pas indispensable sur USB (le bus a le sien) ni sur TCP, mais il
+coûte peu, attrape les bogues d'implémentation et resservira si le Pi passe un
+jour par une liaison série. Une trame dont le CRC est faux est **ignorée** ;
+la fiabilité du canal 1 et 2 s'occupe de la renvoyer.
+
+### Types
+
+| Type | Valeur | Canaux | Rôle |
+|---|---|---|---|
+| `DATA` | `0x01` | 1, 2, 3 | données |
+| `ACK` | `0x02` | 1, 2 | accusé de réception (§5.2, §5.3) |
+| `HELLO` | `0x10` | 0 | ouverture de session |
+| `HELLO_ACK` | `0x11` | 0 | réponse à `HELLO` |
+| `PING` | `0x12` | 0 | présence |
+| `PONG` | `0x13` | 0 | réponse à `PING` |
+| `RESET` | `0x14` | 0 | réinitialise un canal (charge : numéro du canal) |
+| `ERROR` | `0x15` | 0 | erreur (charge : code u8 + texte facultatif) |
+| `BYE` | `0x16` | 0 | fermeture propre |
+
+Une trame de type inconnu est ignorée (compatibilité future).
+
+---
+
+## 5. Canaux
+
+### 5.0 Priorités d'émission
+
+Quand plusieurs trames attendent, l'émetteur choisit dans cet ordre :
+**contrôle (0) > normal (2) > rapide (3) > fiable (1)**.
+
+Pour qu'un transfert de fichier ne soit jamais bloqué par un jeu, le canal 1
+a droit à **au moins une trame sur quatre** quand il a des données en
+attente. Les `ACK` partent toujours en priorité contrôle.
+
+### 5.1 Canal 0 — contrôle et session
+
+**Ouverture.** Le Pi (ou `pi-sim`) envoie `HELLO` dès que la liaison est
+établie ; la calculatrice répond `HELLO_ACK`. Charge utile des deux :
+
+| Octets | Champ |
+|---|---|
+| 1 | version du protocole (`1`) |
+| 1 | rôle : `1` calculatrice, `2` Pi |
+| 2 | MTU maximal accepté en réception |
+| 1 | fenêtre du canal 1 acceptée en réception (1 à 8) |
+| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python ; autres à 0) |
+| 1 + n | nom lisible (longueur puis UTF-8, ≤ 32 octets), ex. `NUM 1.1` |
+
+Valeurs effectives : MTU = minimum des deux, fenêtre = minimum des deux.
+Valeurs proposées : calculatrice MTU **512**, fenêtre **4**.
+
+**Règles.**
+- Avant la poignée de main, toute trame autre que `HELLO`/`HELLO_ACK` est
+  ignorée.
+- Un `HELLO` reçu en pleine session signifie que l'autre côté a redémarré :
+  on réinitialise **tous** les canaux (files vidées, numéros à 0, transferts
+  en cours annulés et signalés en erreur aux applications), puis on répond.
+- **Présence** : sans aucune trame reçue depuis 1 s, on envoie `PING` ; sans
+  aucune trame depuis **3 s**, la session est considérée perdue (même effet
+  qu'un `HELLO` : tout est réinitialisé, l'application affiche « déconnecté »).
+- `BYE` : fermeture volontaire (sortie de l'application côté calculatrice,
+  arrêt de `pi-sim`). L'autre côté réinitialise sans attendre les 3 s.
+
+**Codes `ERROR`** : `1` version non gérée, `2` port inconnu, `3` plus de
+place (stockage plein), `4` fichier refusé, `5` canal réinitialisé, `255`
+autre.
+
+### 5.2 Canal 1 — fiable (fichiers, scripts)
+
+Fenêtre glissante « go-back-N » avec accusés cumulés et contrôle de flux.
+
+**Émission.**
+- Chaque `DATA` porte un `seq` qui augmente de 1 (modulo 256).
+- Au plus `W` trames non confirmées (W = fenêtre négociée, ≤ 8, donc bien
+  moins que 128 : pas d'ambiguïté modulo 256).
+- Chaque trame non confirmée est gardée pour être renvoyée.
+- **Délai de renvoi** (RTO) : 500 ms au départ, doublé à chaque échec jusqu'à
+  4 s, remis à 500 ms dès qu'un `ACK` fait avancer la fenêtre.
+- Au bout de **8 renvois** sans progrès : le canal envoie `RESET` (charge
+  `1`), signale l'erreur à l'application, et repart à zéro.
+
+**Réception.**
+- On n'accepte que `seq` = prochain attendu ; tout le reste (doublon, trame
+  en avance) est jeté.
+- On répond par un `ACK` (canal 1) dont `seq` = **prochain numéro attendu**
+  et dont la charge (1 octet) = **crédit**, le nombre de trames que l'on peut
+  encore recevoir. Crédit 0 : l'émetteur s'arrête et sonde avec la plus
+  ancienne trame à chaque RTO.
+- On peut regrouper les `ACK` (un pour plusieurs trames), mais au plus 50 ms
+  après la dernière trame reçue.
+
+**Messages longs.** Une unité applicative plus grande que le MTU est
+découpée : `FIRST` sur la première trame, `LAST` sur la dernière, les deux
+sur une trame unique. Taille maximale d'un message : 64 Ko (au-delà, utiliser
+le transfert de fichier, §8.2, qui découpe en blocs).
+
+### 5.3 Canal 2 — normal (chat)
+
+Un message = une trame (`FIRST|LAST`), au plus **255 octets** de charge.
+
+- Arrêt-et-attente (fenêtre 1) : un seul message non confirmé à la fois, ce
+  qui garde l'ordre.
+- Le récepteur **accepte tout `seq` différent du dernier livré** : il le livre,
+  le retient comme « dernier livré », et répond `ACK` (`seq` = ce numéro + 1,
+  charge = crédit). Un `seq` égal au dernier livré est un doublon : il est
+  jeté mais confirmé quand même (son premier `ACK` s'est peut-être perdu).
+  Le récepteur n'attend donc pas un numéro précis : quand l'émetteur abandonne
+  un message et passe au suivant, celui-ci est accepté et le canal ne se
+  bloque pas.
+- Après l'ouverture de la session ou un `RESET`, il n'y a pas de « dernier
+  livré » : la première trame est acceptée quel que soit son `seq`.
+- Si la file de réception est pleine, la trame est jetée **sans `ACK`** :
+  l'émetteur la renverra (contrôle de flux).
+- L'émetteur considère un `ACK` comme le sien si son `seq` vaut le `seq` du
+  message en attente + 1 ; les autres `ACK` (en retard, doublons) sont
+  ignorés.
+- RTO **1 s**, au plus **3 renvois**. Ensuite, le message est abandonné et
+  l'application est prévenue (le Chat peut afficher le message comme non
+  remis). Le canal continue avec le message suivant.
+- File d'émission : 4 messages ; si elle est pleine, `send` échoue tout de
+  suite (l'application le sait, contrairement à aujourd'hui).
+
+Différence avec le canal 1 : pas de découpage, pas de fenêtre, et un échec
+n'arrête pas le canal.
+
+### 5.4 Canal 3 — rapide (jeux, streaming)
+
+- Pas d'`ACK`, pas de renvoi.
+- `seq` sert seulement à repérer les pertes et le désordre : une trame plus
+  ancienne que la dernière livrée **pour le même port** est jetée.
+- Une trame = une unité (`FIRST|LAST`) ; pas de découpage.
+- File d'émission courte (2 trames par défaut). Si elle est pleine, la **plus
+  ancienne est remplacée** : pour un jeu ou un flux, seule la dernière image
+  compte.
+- L'application peut demander pour un port le mode « dernière valeur
+  seulement » : file d'une seule trame, chaque envoi écrase le précédent
+  (position d'un joueur, état d'une manette).
+
+---
+
+## 6. Liaison USB (calculatrice réelle ↔ Windows, puis Raspberry Pi)
+
+### 6.1 Périphérique
+
+On garde le périphérique actuel (VID `0x0483`, PID `0xC4A7`, interface
+`0xFF`, WinUSB automatique sous Windows), avec :
+- `bcdDevice` = `0x0200` (protocole v1 de ce document, pour distinguer de
+  l'ancien Chat texte) ;
+- chaîne d'interface `NUM Link`.
+
+### 6.2 Requêtes (endpoint 0)
+
+Nouvelles requêtes vendeur, pour ne pas confondre avec l'ancien Chat
+(`0x60`/`0x61` disparaissent) :
+
+| Requête | Sens | `wLength` | Données |
+|---|---|---|---|
+| `0x70` ÉCRIRE | OUT | 1 à 2048 | une ou plusieurs **trames entières** |
+| `0x71` LIRE | IN | 2048 | zéro, une ou plusieurs **trames entières** (réponse vide = rien à envoyer) |
+| `0x72` ÉTAT | IN | 8 | voir ci-dessous |
+
+2048 octets = taille maximale d'un transfert de l'endpoint 0 dans la pile
+actuelle (`Endpoint0::MaxTransferSize`). Une trame n'est jamais coupée entre
+deux requêtes.
+
+Réponse à ÉTAT :
+
+| Octets | Champ |
+|---|---|
+| 1 | version du protocole |
+| 1 | drapeaux : bit 0 = des trames attendent d'être lues |
+| 2 | place libre en réception (octets) |
+| 2 | octets en attente d'émission |
+| 2 | lots ÉCRIRE refusés faute de place, depuis l'ouverture de l'app |
+
+**Contrôle de flux USB.** L'hôte lit ÉTAT avant d'écrire et n'envoie pas
+plus que la place libre annoncée. Si une écriture arrive quand même sans
+place, la calculatrice ignore le lot **en entier** (jamais à moitié) et
+incrémente le compteur des octets 6–7 de ÉTAT. (La pile USB de la
+calculatrice ne sait pas répondre STALL à une requête OUT.) Les trames des
+canaux confirmés perdues ainsi sont renvoyées par le canal lui-même : aucune
+perte silencieuse.
+
+**Ouverture et fermeture.** Côté calculatrice, la liaison est « ouverte »
+tant que l'hôte l'interroge (une requête depuis moins de 2 s). L'hôte
+l'interroge au moins toutes les 50 ms, et envoie HELLO dès qu'il a trouvé le
+périphérique. Quand la session est perdue, la calculatrice vide ses tampons
+et attend un nouveau HELLO ; l'hôte lâche le périphérique, le rouvre 1 s plus
+tard et renvoie HELLO.
+
+### 6.3 Cadence côté hôte (`pi-sim`, Pi)
+
+- Lien actif (trame de données, hors canal 0, échangée depuis moins
+  d'1 s) : LIRE toutes les **3 ms** ; lien calme : toutes les **50 ms**.
+  ÉTAT n'est lu qu'avant une écriture.
+- Délai d'attente d'une requête : 500 ms. Une requête expirée n'est pas une
+  erreur (la calculatrice peut être occupée à un calcul) ; la session n'est
+  perdue qu'après 3 s sans réponse (§5.1).
+
+### 6.4 Service USB côté calculatrice
+
+C'est le point dur : la pile USB de la calculatrice n'avance que pendant
+`poll()`. Le débit et la latence dépendent entièrement de la fréquence de ce
+service. Le protocole demande donc :
+
+- un appel de service **à chaque tour de la boucle d'événements** tant que le
+  lien est ouvert, pas seulement toutes les 300 ms (fait : Ion sert la pile
+  pendant 3 ms toutes les 10 ms quand il attend une touche) ;
+- un appel régulier depuis les boucles qui bloquent l'interface (jeux,
+  scripts Python) ;
+- pendant chaque service, traiter toutes les requêtes en attente (quelques
+  millisecondes), sans attente active inutile.
+
+Ordres de grandeur attendus (à mesurer avec la commande de test de `pi-sim`) :
+latence du canal rapide de l'ordre de 10 ms, débit du canal fiable de
+quelques dizaines de Ko/s en contrôle sur l'endpoint 0.
+
+**Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
+64 octets en Full Speed) pour plus de débit. Le format des trames ne change
+pas, seule la liaison change.
+
+---
+
+## 7. Liaison TCP (simulateur sur Mac ↔ `pi-sim`)
+
+- `pi-sim` **écoute** sur `127.0.0.1:5555` (variables `NUM_LINK_HOST`,
+  `NUM_LINK_PORT`). Le simulateur de la calculatrice se **connecte** (le
+  `TcpTransport` actuel essaie déjà de se connecter avant d'écouter) et
+  réessaie toutes les secondes tant qu'il n'y arrive pas.
+- Le flux TCP transporte les trames bout à bout, sans séparateur.
+- **Resynchronisation** : si le magique, la version, la longueur (> MTU) ou
+  le CRC est faux, on avance d'un octet et on cherche le prochain `4E 4D`.
+- Fermeture de la socket = session perdue (§5.1). Inversement, une session
+  perdue (3 s sans trame) ferme la socket : la reconnexion repart d'un
+  `HELLO` neuf.
+- Le simulateur macOS doit être compilé avec le transport TCP (aujourd'hui
+  réservé à Linux dans `apps/chat/Makefile`). Le simulateur Windows n'est pas
+  visé : sous Windows, `pi-sim` parle à la vraie calculatrice en USB.
+
+---
+
+## 8. Ports et services
+
+| Port | Service | Canal |
+|---|---|---|
+| 0 | réservé (contrôle) | 0 |
+| 1 | chat | 2 |
+| 2 | fichiers | 1 |
+| 3 | console / commandes (`ping`, version, infos) | 2 |
+| 16–31 | jeux et flux (choisis par l'application) | 3 |
+| 32–63 | scripts Python (module `link`, plus tard) | 1, 2 ou 3 |
+| 64–255 | libres pour la suite | — |
+
+### 8.1 Chat (port 1, canal 2)
+
+Charge = le texte du message, UTF-8 NFC, ≤ 255 octets. Rien d'autre :
+l'expéditeur est implicite (c'est l'autre bout du lien).
+
+### 8.2 Fichiers (port 2, canal 1)
+
+Chaque message commence par un octet de commande :
+
+| Code | Commande | Contenu | Sens |
+|---|---|---|---|
+| `0x01` | OFFRE | id (u8), taille (u32), CRC-32 (u32), nom (longueur u8 + UTF-8) | celui qui envoie |
+| `0x02` | ACCEPTE | id | celui qui reçoit |
+| `0x03` | REFUSE | id, code (§5.1 : `3` plus de place, `4` refusé) | celui qui reçoit |
+| `0x04` | BLOC | id, position (u32), données | celui qui envoie |
+| `0x05` | FIN | id | celui qui envoie |
+| `0x06` | RÉSULTAT | id, `0` ok / `1` CRC faux / `2` écriture impossible | celui qui reçoit |
+| `0x07` | LISTE? | filtre d'extension (ex. `py`), vide = tout | Pi → calculatrice |
+| `0x08` | LISTE | suite de (taille u32, nom) | calculatrice → Pi |
+| `0x09` | DEMANDE | nom | Pi → calculatrice (la calculatrice répond par une OFFRE) |
+| `0x0A` | ANNULE | id | les deux |
+
+- CRC-32 : IEEE 802.3 (celui de `zlib.crc32` en Python).
+- Les noms sont ceux du stockage de la calculatrice (`script.py`,
+  `f.func`…). La calculatrice refuse les extensions qu'elle ne sait pas
+  gérer.
+- **Contrainte calculatrice** : le stockage utilisateur fait 64 Ko en tout.
+  À l'OFFRE, la calculatrice vérifie la place libre et répond REFUSE `3` si
+  elle manque. Sinon elle crée tout de suite l'enregistrement à sa taille
+  finale et écrit chaque BLOC à sa position ; en cas d'échec ou d'ANNULE,
+  elle le supprime. Pas de tampon de la taille du fichier en RAM.
+- Un seul transfert à la fois par sens en v1.
+
+### 8.3 Console (port 3, canal 2)
+
+Lignes de texte UTF-8 : `ping` → `pong`, `version` → version de NUM,
+`free` → place libre. Sert au diagnostic depuis `pi-sim`.
+
+### 8.4 Jeux et flux (ports 16–31, canal 3)
+
+Format libre, défini par chaque application. Recommandation : premier octet
+= type de message de l'application.
+
+---
+
+## 9. Implémentation prévue (pour validation, rien n'est codé)
+
+### 9.1 Calculatrice
+
+- **Ion** : `Ion::USB::Chat` devient un lien d'octets générique (nom à
+  décider, par ex. `Ion::Link`) : `start`, `stop`, `service`, `write(lot de
+  trames)`, `read(lot)`, `status`. Versions : USB (calculatrice), TCP
+  (simulateur macOS et Linux), boucle locale (tests).
+- **Moteur de protocole** : C++ portable, sans allocation, dans
+  `apps/shared/link/` (trames, CRC, canaux, session). Testé par des
+  `QUIZ_CASE` avec une liaison simulée qui perd, duplique et retarde des
+  trames.
+- **Applications** : le Chat utilise le port 1 ; un service de fichiers et
+  un module Python viendront ensuite.
+- **Mémoire** : tout vit dans l'objet de l'application qui ouvre le lien,
+  donc seulement pendant qu'elle tourne. La plus grosse application occupe
+  déjà ~108 Ko et le Chat ~6,5 Ko : le Chat dispose d'une large marge sans
+  toucher aux 5,6 Ko libres de la RAM. Budget estimé avec MTU 512 et
+  fenêtre 4 :
+
+| Poste | Taille |
+|---|---|
+| périphérique USB (actuel) | 4 Ko |
+| canal 1 : 4 trames en émission + 1 message en réception | ~5 Ko |
+| canal 2 : 4 messages par sens | ~2 Ko |
+| canal 3 : 2 trames par sens | ~2 Ko |
+| tampons de liaison (lot de 2048 par sens) | 4 Ko |
+| **total** | **~17 Ko** |
+
+### 9.2 `pi-sim`
+
+- Python 3.10 ou plus, une seule base de code pour Mac, Windows et Pi.
+- Modules : `frame` (codage, CRC), `session` (HELLO, PING), `channels`
+  (fiable, normal, rapide), `link_tcp` (socket), `link_usb` (pyusb), et des
+  outils : chat en console, envoi/réception de fichiers, test de débit et de
+  latence.
+- USB : `pyusb` avec le backend libusb-1.0. Sous Windows, le pilote WinUSB
+  s'installe tout seul grâce au descripteur Microsoft OS ; il faut seulement
+  la DLL libusb-1.0 (paquet `libusb-package` de pip, qui sert aussi sur
+  Mac). Sur le Pi, `apt install
+  libusb-1.0-0` et une règle udev pour l'accès sans root.
+- Tests : `pytest` sur le moteur, avec les mêmes vecteurs que la
+  calculatrice (§10) et la même liaison qui perd des trames.
+- Emplacement proposé : `tools/pi-sim/` (le dossier `python/` du dépôt est
+  celui de MicroPython).
+
+---
+
+## 10. Vecteurs de test
+
+CRC-16/CCITT-FALSE de `"123456789"` = `0x29B1`.
+
+| Trame | Octets (hexadécimal) |
+|---|---|
+| Chat `DATA`, port 1, seq 0, `FIRST|LAST`, « Salut » | `4e 4d 01 02 01 03 01 00 05 00 53 61 6c 75 74 4c 98` |
+| Chat `ACK`, port 1, prochain attendu 1, crédit 1 | `4e 4d 01 02 02 00 01 01 01 00 01 13 c6` |
+| `PING` | `4e 4d 01 00 12 00 00 00 00 00 2a 7d` |
+
+---
+
+## 11. Décisions
+
+1. `pi-sim` vit dans **`tools/pi-sim/`** (le dossier `python/` est celui de
+   MicroPython).
+2. USB : **endpoint 0 seul en v1**, endpoints *bulk* en v2.
+3. Le lien est ouvert **seulement par les applications qui en ont besoin**
+   (Chat, puis Python) ; pendant ce temps la calculatrice n'est plus visible
+   en DFU.
+4. Valeurs par défaut retenues : MTU 512, fenêtre 4, RTO 500 ms (canal 1) et
+   1 s (canal 2), perte de session à 3 s.
+5. L'ancien Chat texte (`0x60`/`0x61`, texte + `'\n'` en TCP) est
+   **abandonné**.

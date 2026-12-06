@@ -3,10 +3,8 @@
 
 #include <escher.h>
 #include "chat_controller.h"
-#if CHAT_USE_TCP
-#include "tcp_transport.h"
-#elif CHAT_USE_USB
-#include "usb_transport.h"
+#if CHAT_USE_LINK
+#include "link_transport.h"
 #else
 #include "loopback_transport.h"
 #endif
@@ -28,10 +26,8 @@ public:
   };
 private:
   App(Snapshot * snapshot);
-#if CHAT_USE_TCP
-  TcpTransport m_transport;
-#elif CHAT_USE_USB
-  UsbTransport m_transport;
+#if CHAT_USE_LINK
+  LinkTransport m_transport;
 #else
   LoopbackTransport m_transport;
 #endif

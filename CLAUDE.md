@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-NUM is a personal fork of **Upsilon** (itself derived from Omega/Epsilon) for the **NumWorks N0110**. It runs in **slot A** of the Upsilon bootloader; slot B holds the unmodified official Epsilon for exams, so nothing here should touch slot B. The project's own work is the **Chat** app plus its USB link; next steps are a Raspberry Pi Zero 2 WH module (USB ↔ Bluetooth/Wi-Fi) and Python libraries in `python/` to use that link. The README, the comments and the commit messages are in French.
+NUM is a personal fork of **Upsilon** (itself derived from Omega/Epsilon) for the **NumWorks N0110**. It runs in **slot A** of the Upsilon bootloader; slot B holds the unmodified official Epsilon for exams, so nothing here should touch slot B. The project's own work is the **Chat** app plus its link to a Raspberry Pi Zero 2 WH module (USB ↔ Bluetooth/Wi-Fi). The link protocol is specified in `docs/protocole.md`; the Pi side is simulated by `tools/pi-sim/` (Python). `python/` is MicroPython, not the Pi code. The README, the comments and the commit messages are in French.
 
 ## Commands
 
@@ -83,23 +83,30 @@ There is **no dynamic allocation on device**. Large buffers live inside app obje
 
 - `ChatController` talks only to the abstract `Chat::Transport` (`transport.h`), which has three methods: `isConnected`, `send` and `receive`. `receive` is called by a 300 ms timer.
 - `app.h` picks the concrete transport at compile time, based on flags set in `apps/chat/Makefile`:
-  - `CHAT_USE_USB` (`PLATFORM=device`): `UsbTransport`.
-  - `CHAT_USE_TCP` (simulator with `TARGET=linux` only): `TcpTransport`.
-  - Otherwise, including the **macOS simulator**: `LoopbackTransport`.
+  - `CHAT_USE_LINK`: `LinkTransport`, NUM Link protocol (`docs/protocole.md`), channel 2, port 1. On the device (`CHAT_LINK_USB`) it uses `Link::UsbLink`; on the simulator with `TARGET=macos` or `linux`, `Link::TcpLink` to pi-sim.
+  - Otherwise: `LoopbackTransport`.
+- `Transport::takeFailedCount()` reports sent messages that were never acknowledged; the controller adds a red `Kind::Notice` line ("Message non remis"). A failed `send` keeps the text and shows `ChatState::banner` until the next key.
 - Text uses `KDFont::TinyFont`. `Utf8::composeFrench` (`utf8.h`) turns a letter + combining accent into the precomposed letter when a message is stored, and combining marks do not count as glyphs for wrapping and the cursor.
 - To add a new link, implement `Transport` and add a branch in `app.h` and in the Makefile.
 
-### USB link (`ion/src/device/shared/usb/chat*.cpp`)
+### NUM Link (`apps/shared/link/`, `tools/pi-sim/`)
 
-- The public API is `Ion::USB::Chat` in `ion/include/ion/usb.h`: `start`, `stop`, `poll`, `send`, `receive` and `hostIsConnected`.
-- `start()` soft-disconnects USB, then builds a custom `ChatDevice` with placement-new into memory **provided by the app**. That memory is `k_storageSize` bytes, held in `UsbTransport::m_storage`, and a `static_assert` guards it.
-- While the Chat app is open, the calculator stops being a DFU device; `stop()` restores normal USB.
-- `poll(ms)` must be called regularly to service host requests. `UsbTransport` does this on every `send` and `receive`.
+- `frame.*` (encoding, CRC-16, resynchronising decoder), `session.*` (channel 0 and channel 2 so far), `byte_link.h` (byte-stream interface), `usb_link.h` (device) and `tcp_link.*` (simulator client, `NUM_LINK_HOST`/`NUM_LINK_PORT`, default 127.0.0.1:5555).
+- The quiz tests are in `apps/shared/link/test/link.cpp`; they use the §10 vectors of `docs/protocole.md`, as the pytest tests do.
+- pi-sim: `cd tools/pi-sim && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `.venv/bin/python -m pytest`, or `.venv/bin/python -m pisim tcp|usb [--echo] [--say TEXTE]` and open Discussion (simulator for `tcp`, real calculator for `usb`). `link_usb.py` (pyusb + libusb-package) is tested against a fake calculator in `tests/test_link_usb.py`.
+
+### USB link (`ion/src/device/shared/usb/link*.cpp`)
+
+- The public API is `Ion::USB::Link` in `ion/include/ion/usb.h`: `start`, `stop`, `isActive`, `service`, `hostIsConnected`, `write`, `read` and `flush`. Ion only moves bytes; the protocol is in `apps/shared/link`.
+- `start()` soft-disconnects USB, then builds a `LinkDevice` (VID 0x0483, PID 0xC4A7, bcdDevice 0x0200) with placement-new into memory **provided by the app**: `k_storageSize` bytes in `Link::UsbLink::m_storage`, guarded by a `static_assert`.
+- Vendor requests on endpoint 0: 0x70 write, 0x71 read (whole frames only), 0x72 status (§6.2). Two 2048-byte buffers; an oversized write is dropped whole and counted in the status.
+- While the link is active the calculator is not a DFU device; `stop()` restores normal USB, and `AppsContainer` ignores `USBEnumeration` while `isActive()`.
+- The USB stack has no interrupts: `getPlatformEvent` (device) calls `service()` (3 ms of polling) every 10 ms while waiting for a key.
 - The simulator gets stub implementations from `ion/src/shared/dummy/usb.cpp`.
 
 ## Git
 
 - `origin` is `DES943/NUM` (push here); `upstream` is the official Upsilon repo (read-only). The main branch is `upsilon-dev`.
 - `apps/rpn` and `apps/atomic` are git submodules.
-- `builds/` is tracked on purpose, since it holds the published binaries. `output/` is not tracked.
+- `builds/device/` is tracked on purpose, since it holds the published slot-A image; `builds/simulator/` and `output/` are ignored.
 - The Upsilon app version string is in `build/config.mak` (`UPSILON_VERSION`).

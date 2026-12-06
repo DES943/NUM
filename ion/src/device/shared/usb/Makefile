@@ -31,11 +31,11 @@ ion_device_usb_src += $(addprefix ion/src/device/shared/usb/stack/descriptor/, \
   webusb_platform_descriptor.cpp\
 )
 
-# Discussion : la pile USB est aussi liee au firmware principal
-# (sans la partie DFU), pour le mode Discussion.
+# NUM Link : la pile USB est aussi liee au firmware principal
+# (sans la partie DFU), pour la liaison avec le module (docs/protocole.md, §6).
 ion_device_src += $(addsuffix :-usbxip,$(addprefix ion/src/device/shared/usb/, \
-  chat.cpp \
-  chat_device.cpp \
+  link.cpp \
+  link_device.cpp \
 ))
 ion_device_src += $(addsuffix :-usbxip,$(filter-out %/calculator.cpp %/dfu_interface.cpp,$(ion_device_usb_src)))
 

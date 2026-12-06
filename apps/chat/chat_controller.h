@@ -22,7 +22,8 @@ public:
 private:
   bool fire() override;                 // appele par le timer
   bool pollIncoming();
-  void addMessage(const char * text, bool fromMe);
+  void addMessage(const char * text, Kind kind);
+  bool pollFailures();
   void send();
   void insertText(const char * text);
   void deleteBeforeCursor();

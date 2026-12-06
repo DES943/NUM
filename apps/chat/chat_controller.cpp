@@ -37,6 +37,7 @@ void ChatController::viewDidDisappear() {
 
 bool ChatController::fire() {
   bool changed = pollIncoming();
+  changed = pollFailures() || changed;
   bool connected = m_transport->isConnected();
   if (connected != m_state.connected) {   // la connexion a change d'etat
     m_state.connected = connected;
@@ -52,20 +53,45 @@ bool ChatController::pollIncoming() {
   bool received = false;
   char buffer[k_maxLength + 1];
   while (m_transport->receive(buffer, sizeof(buffer))) {
-    addMessage(buffer, false);
+    addMessage(buffer, Kind::Received);
     received = true;
   }
   return received;
 }
 
-void ChatController::addMessage(const char * text, bool fromMe) {
+/* Messages envoyes mais jamais confirmes (3 renvois sans reponse, ou
+ * liaison coupee) : on l'ecrit dans le fil, a l'endroit ou on l'apprend. */
+bool ChatController::pollFailures() {
+  int failed = m_transport->takeFailedCount();
+  if (failed <= 0) {
+    return false;
+  }
+  char text[k_maxLength + 1];
+  if (failed == 1) {
+    strlcpy(text, "Message non remis", sizeof(text));
+  } else {
+    // Pas de printf sur la calculatrice : on compose le nombre a la main
+    char digits[4];
+    int n = failed > 99 ? 99 : failed;
+    int length = 0;
+    if (n >= 10) { digits[length++] = '0' + n / 10; }
+    digits[length++] = '0' + n % 10;
+    digits[length] = 0;
+    strlcpy(text, digits, sizeof(text));
+    strlcat(text, " messages non remis", sizeof(text));
+  }
+  addMessage(text, Kind::Notice);
+  return true;
+}
+
+void ChatController::addMessage(const char * text, Kind kind) {
   if (m_state.count == k_maxMessages) {
     for (int i = 1; i < k_maxMessages; i++) {
       m_state.history[i - 1] = m_state.history[i];
     }
     m_state.count--;
   }
-  m_state.history[m_state.count].fromMe = fromMe;
+  m_state.history[m_state.count].kind = kind;
   strlcpy(m_state.history[m_state.count].text, text, sizeof(m_state.history[0].text));
   Utf8::composeFrench(m_state.history[m_state.count].text);
   m_state.count++;
@@ -78,6 +104,8 @@ void ChatController::addMessage(const char * text, bool fromMe) {
 /* ---------- Clavier ---------- */
 
 bool ChatController::handleEvent(Ion::Events::Event event) {
+  const char * banner = m_state.banner;
+  m_state.banner = nullptr;           // le bandeau disparait a la touche suivante
   if (event == Ion::Events::EXE || event == Ion::Events::OK) {
     send();
   } else if (event == Ion::Events::Backspace) {
@@ -96,6 +124,7 @@ bool ChatController::handleEvent(Ion::Events::Event event) {
   } else if (event.hasText()) {
     insertText(event.text());
   } else {
+    if (banner != nullptr) { m_view.reload(); }
     return false;   // Back, Home... : le systeme s'en occupe
   }
   updateInputScroll();
@@ -106,11 +135,17 @@ bool ChatController::handleEvent(Ion::Events::Event event) {
 void ChatController::send() {
   if (m_state.inputBytes == 0) { return; }
   if (m_transport->send(m_state.input)) {
-    addMessage(m_state.input, true);
+    addMessage(m_state.input, Kind::Sent);
     m_state.scroll = 0;                 // on revient en bas du fil
     m_state.input[0] = 0;
     m_state.inputBytes = m_state.cursor = m_state.inputFirst = 0;
+    return;
   }
+  // Envoi impossible : le texte reste dans la saisie, on dit pourquoi
+  m_state.connected = m_transport->isConnected();
+  m_state.banner = m_state.connected
+    ? "Envoi en cours, réessaie dans un instant"
+    : "Pas de liaison : message non envoyé";
 }
 
 /* Insere text a la position du curseur. On ignore les caracteres de

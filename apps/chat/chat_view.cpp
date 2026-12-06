@@ -37,8 +37,26 @@ int ChatView::wrap(const char * text, int maxGlyphsPerLine, Line lines[], int ma
 void ChatView::drawRect(KDContext * ctx, KDRect rect) const {
   KDCoordinate inputTop = bounds().height() - k_inputHeight;
   ctx->fillRect(KDRect(0, 0, bounds().width(), inputTop), KDColorWhite);
-  drawHistory(ctx, inputTop);
+  KDCoordinate historyBottom = drawBanner(ctx, inputTop);
+  drawHistory(ctx, historyBottom);
   drawInput(ctx, inputTop);
+}
+
+static KDColor noticeColor() { return KDColor::RGB24(0xC0392B); }
+
+/* Bandeau temporaire juste au-dessus de la saisie. Renvoie le bas de la
+ * zone qui reste pour le fil. */
+KDCoordinate ChatView::drawBanner(KDContext * ctx, KDCoordinate bottom) const {
+  if (m_state->banner == nullptr) {
+    return bottom;
+  }
+  KDCoordinate h = font()->glyphSize().height() + 2 * k_padding;
+  KDColor bg = KDColor::RGB24(0xFBE3E1);
+  ctx->fillRect(KDRect(0, bottom - h, bounds().width(), h), bg);
+  KDSize s = font()->stringSize(m_state->banner);
+  ctx->drawString(m_state->banner, KDPoint((bounds().width() - s.width()) / 2, bottom - h + k_padding),
+                  font(), noticeColor(), bg);
+  return bottom - h;
 }
 
 void ChatView::drawHistory(KDContext * ctx, KDCoordinate bottom) const {
@@ -88,9 +106,19 @@ void ChatView::drawHistory(KDContext * ctx, KDCoordinate bottom) const {
     y -= h;
     if (y < 0) { break; }                 // plus de place : on s'arrete
 
-    KDCoordinate x = m.fromMe ? bounds().width() - w - k_margin : k_margin;
-    KDColor bg = m.fromMe ? KDColor::RGB24(0x008F8C) : KDColor::RGB24(0xEDEDED);
-    KDColor fg = m.fromMe ? KDColorWhite : KDColorBlack;
+    if (m.kind == Kind::Notice) {         // avis : centre, sans bulle
+      KDCoordinate x = (bounds().width() - w) / 2;
+      for (int l = 0; l < n; l++) {
+        ctx->drawString(lines[l].start, KDPoint(x + k_padding, y + k_padding + l * glyphH),
+                        font(), noticeColor(), KDColorWhite, lines[l].bytes);
+      }
+      y -= k_margin;
+      continue;
+    }
+    bool fromMe = m.kind == Kind::Sent;
+    KDCoordinate x = fromMe ? bounds().width() - w - k_margin : k_margin;
+    KDColor bg = fromMe ? KDColor::RGB24(0x008F8C) : KDColor::RGB24(0xEDEDED);
+    KDColor fg = fromMe ? KDColorWhite : KDColorBlack;
     ctx->fillRect(KDRect(x, y, w, h), bg);
     for (int l = 0; l < n; l++) {
       ctx->drawString(lines[l].start, KDPoint(x + k_padding, y + k_padding + l * glyphH),

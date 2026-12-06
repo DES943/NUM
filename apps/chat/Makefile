@@ -7,20 +7,29 @@ apps_src += $(addprefix apps/chat/,\
   chat_view.cpp \
 )
 
-# Sur le simulateur PC (Linux), on utilise le transport TCP
+# Protocole NUM Link (docs/protocole.md) : canaux 0 et 2 pour l'instant
+link_src = $(addprefix apps/shared/link/,\
+  frame.cpp \
+  session.cpp \
+)
+
+# Sur le simulateur macOS ou Linux : NUM Link en TCP vers pi-sim (tools/pi-sim)
 ifeq ($(PLATFORM),simulator)
-ifeq ($(TARGET),linux)
-SFLAGS += -DCHAT_USE_TCP=1
-apps_src += apps/chat/tcp_transport.cpp
+ifneq ($(filter macos linux,$(TARGET)),)
+SFLAGS += -DCHAT_USE_LINK=1
+apps_src += $(link_src) apps/shared/link/tcp_link.cpp
 endif
 endif
 
-# Sur la vraie calculatrice, on utilise le transport USB
+# Sur la vraie calculatrice : NUM Link en USB (endpoint 0)
 ifeq ($(PLATFORM),device)
-SFLAGS += -DCHAT_USE_USB=1
+SFLAGS += -DCHAT_USE_LINK=1 -DCHAT_LINK_USB=1
+apps_src += $(link_src)
 endif
 
 app_images += apps/chat/chat_icon.png
 i18n_files += $(call i18n_without_universal_for,chat/base)
+
+tests_src += $(link_src) apps/shared/link/test/link.cpp
 
 $(eval $(call depends_on_image,apps/chat/app.cpp,apps/chat/chat_icon.png))

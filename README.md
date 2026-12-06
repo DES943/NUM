@@ -34,7 +34,7 @@ L'idée est de brancher sur le port USB de la calculatrice un petit module :
 La calculatrice discute avec son module par le câble, et le module se charge de la partie sans fil : liaison avec une autre calculatrice équipée du même module (Bluetooth ou Wi-Fi) et connexion au Wi-Fi.
 
 ### Feuille de route
-- [x] **Étape 1** — OS personnalisé dans le slot A + application **Chat** (`apps/chat`) et liaison USB côté calculatrice (`ion/src/device/shared/usb/chat*`).
+- [x] **Étape 1** — OS personnalisé dans le slot A + application **Chat** (`apps/chat`) et liaison USB côté calculatrice (`ion/src/device/shared/usb/link*`), protocole **NUM Link** (`docs/protocole.md`) testé avec `tools/pi-sim`.
 - [ ] **Étape 2** — Module Raspberry Pi Zero 2 WH : liaison USB calculatrice ↔ module, puis module ↔ module en Bluetooth / Wi-Fi, puis accès Wi-Fi.
 - [ ] **Étape 3** — Bibliothèques **Python** pour utiliser la liaison câble / Bluetooth / Wi-Fi directement depuis l'application Python de la calculatrice.
 
@@ -121,10 +121,83 @@ make PLATFORM=simulator clean                            # nettoyer le simulateu
 | Dossier | Contenu | Sur GitHub ? |
 |---|---|---|
 | `output/` | fichiers de compilation temporaires | non |
-| `builds/simulator/` | simulateur zippé | oui |
+| `builds/simulator/` | simulateur zippé | non (ignoré par git) |
 | `builds/device/slotA/` | `epsilon.A.bin`, à flasher dans le slot A | oui |
 
 La première compilation prend plusieurs minutes ; les suivantes ne recompilent que ce qui a changé.
+
+### Tester le Chat avec pi-sim (simulateur)
+`tools/pi-sim/` est un programme Python qui joue le rôle du module Raspberry Pi. Il parle le protocole **NUM Link** (`docs/protocole.md`) avec l'app Chat du simulateur, en TCP sur `127.0.0.1:5555`.
+
+**Installation (une seule fois)** :
+```bash
+cd tools/pi-sim
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+**Lancer une discussion** (deux terminaux) :
+```bash
+# Terminal 1 : pi-sim attend la calculatrice
+cd tools/pi-sim
+.venv/bin/python -m pisim tcp
+
+# Terminal 2 : le simulateur
+./scripts/build-simu.sh --run
+```
+Dans le simulateur, ouvrir **Chat** (touche `8` deux fois depuis le menu). pi-sim affiche `connecté à « NUM »`. Ensuite :
+- une ligne tapée dans le terminal de pi-sim, puis Entrée, s'affiche sur la calculatrice ;
+- un message envoyé avec EXE sur la calculatrice s'affiche dans le terminal (`calculatrice : …`) ;
+- `/quit` ou Ctrl+C ferme pi-sim.
+
+L'ordre de lancement n'a pas d'importance : le simulateur retente la connexion toutes les secondes. En quittant Chat, la session est fermée proprement (`session fermée` dans pi-sim).
+
+**Options** :
+| Option | Effet |
+|---|---|
+| `--echo` | répond `Echo: …` à chaque message de la calculatrice |
+| `--say "Bonjour"` | envoie ce message dès la connexion (répétable) |
+| `--port 6000` / `--host 0.0.0.0` | change l'adresse d'écoute |
+| `--no-input` | ne lit pas le clavier (utile en arrière-plan) |
+| `--duration 30` | s'arrête après 30 s |
+
+Si le port est changé, le simulateur doit utiliser la même valeur. Il faut alors le lancer directement, car `open` (utilisé par `--run`) ne transmet pas les variables d'environnement :
+```bash
+NUM_LINK_PORT=6000 ./output/release/simulator/macos/epsilon.app/Contents/MacOS/Epsilon
+```
+(`NUM_LINK_HOST` change l'adresse, par défaut `127.0.0.1`.)
+
+**Tests** :
+```bash
+cd tools/pi-sim && .venv/bin/python -m pytest        # côté Pi
+make PLATFORM=simulator test.bin -j8 && ./output/release/simulator/macos/$(uname -m)/test.bin --headless   # côté calculatrice
+```
+
+
+### Tester le Chat avec la vraie calculatrice (USB, Windows / Mac)
+1. Flasher `builds/device/slotA/epsilon.A.bin` dans le slot A (voir partie 5).
+2. Sur l'ordinateur, il faut Python 3.10 ou plus et le dossier `tools/pi-sim` du dépôt (`git clone`, ou copie du dossier). Installer pi-sim (une seule fois) :
+   ```bat
+   cd tools\pi-sim
+   py -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt
+   ```
+   (sur Mac : mêmes commandes qu'au-dessus, `requirements.txt` contient aussi pyusb et libusb.)
+3. Brancher la calculatrice et ouvrir **Discussion** : elle quitte le mode « calculatrice connectée » et devient un périphérique **NUM Link**. Windows installe le pilote WinUSB tout seul (la première fois, cela peut prendre quelques secondes).
+4. Lancer pi-sim :
+   ```bat
+   .venv\Scripts\python -m pisim usb
+   ```
+   pi-sim affiche `liaison USB ouverte`, puis `connecté à « NUM »`. On discute comme avec le simulateur ; les options `--echo`, `--say`, `--no-input` et `--duration` marchent aussi.
+
+En quittant Discussion, la calculatrice redevient « calculatrice connectée » (webDFU fonctionne à nouveau) ; pi-sim l'attend et se reconnecte tout seul à la prochaine ouverture.
+
+Sur l'écran de la calculatrice :
+- pastille verte = connecté, rouge = pas de liaison ;
+- « Pas de liaison : message non envoyé » : rien n'est parti, le texte reste dans la saisie ;
+- « Message non remis » dans le fil : le message est parti mais n'a jamais été confirmé (3 renvois sans réponse, ou liaison coupée).
+
+**Si pi-sim reste sur « en attente de la calculatrice »** : vérifier que Discussion est bien ouverte, débrancher/rebrancher le câble, fermer les pages web qui parlent à la calculatrice (webDFU, my.numworks.com). Si pi-sim dit « protocole 0x0100 », la calculatrice a encore l'ancien OS : reflasher le slot A.
 
 ---
 
@@ -149,9 +222,12 @@ Ne jamais débrancher la calculatrice pendant un flash.
 |---|---|
 | `apps/` | les applications, une par dossier |
 | `apps/chat/` | **notre app Chat** |
+| `apps/shared/link/` | **protocole NUM Link côté calculatrice** (trames, session, client TCP du simulateur) |
+| `docs/protocole.md` | spécification du protocole calculatrice ↔ Pi |
+| `tools/pi-sim/` | **simulateur du module Pi** (Python) |
 | `build/config.mak` | liste des apps compilées (`EPSILON_APPS`) — une nouvelle app doit y être ajoutée |
 | `ion/` | accès au matériel (clavier, écran, USB, batterie) |
-| `ion/src/device/shared/usb/chat*` | **notre liaison USB pour le Chat** |
+| `ion/src/device/shared/usb/link*` | **périphérique USB NUM Link** (endpoint 0) |
 | `escher/` | boîte à outils d'interface (vues, listes, menus) |
 | `kandinsky/` | dessin bas niveau (pixels, texte, couleurs) |
 | `poincare/` | moteur de calcul formel |
@@ -168,8 +244,7 @@ Ne jamais débrancher la calculatrice pendant un flash.
 | `chat_view.*` | affichage |
 | `chat_state.h` | état de la conversation |
 | `transport.h` | interface commune à tous les modes de transport |
-| `usb_transport.h` | transport par câble USB (calculatrice réelle → module) |
-| `tcp_transport.*` | transport TCP (simulateur) |
+| `link_transport.h` | transport NUM Link : USB sur la calculatrice, TCP vers pi-sim sur le simulateur |
 | `loopback_transport.h` | transport de test en boucle locale |
 | `utf8.h` | gestion du texte UTF-8 |
 | `base.*.i18n` | textes traduits (un fichier par langue) |
