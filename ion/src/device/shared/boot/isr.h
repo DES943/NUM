@@ -11,6 +11,10 @@ void isr_systick();
 void recovery_start();
 
 void svcall_handler();
+/* NUM Link : défini dans ion/src/device/shared/usb/link.cpp ; faible pour
+ * les cibles qui ne lient pas la liaison (l'interruption n'y est jamais
+ * activée) */
+void isr_usb_otg_fs() __attribute__((weak));
 
 #ifdef __cplusplus
 }

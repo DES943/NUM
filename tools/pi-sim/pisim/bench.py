@@ -15,9 +15,11 @@
 
 Pour les mesures 2, 3 et 5, en USB : échanges par seconde, requêtes ÉCRIRE,
 LIRE et ÉTAT (nombre, durée moyenne et maximale, vues de pi-sim), trames par
-requête, et côté calculatrice requêtes reçues, temps passé à servir l'USB,
-images dessinées et temps d'attente de l'écran (rapport 0x82/0x83 de 37
-octets ; les anciennes versions envoient 29 octets, sans les images).
+requête (en bulk : écritures et lectures, octets chacune), et côté
+calculatrice requêtes ou paquets reçus, temps passé à servir l'USB, images
+dessinées et temps d'attente de l'écran (rapport 0x82/0x83 de 37 octets ;
+les anciennes versions envoient 29 octets, sans les images). Comparer les
+deux transports : `bench --link ep0` puis `bench --link bulk`.
 
 Les commandes passent par le canal 2, port 4 (confirmées) ; les données par le
 canal 3 (sans ACK). La calculatrice répond quelle que soit l'application qui a
@@ -40,7 +42,7 @@ ECHO_MARK = 0xEC
 ECHO_PERIOD = 0.01         # 100 trames/s
 
 PING_TIMEOUT = 1.0
-UPLOAD_QUEUE = 8          # trames gardées en attente côté pi-sim
+UPLOAD_QUEUE = 16         # trames gardées en attente côté pi-sim (un lot bulk de 8 en cours, 8 prêtes)
 
 
 class BenchError(Exception):
@@ -134,7 +136,9 @@ class Bench:
         self.link.always_active = True
         self.session.on_fast = self._on_fast
         remote = self.session.remote_hello
-        self._log(f"connecté à « {remote.name} », MTU {self.session.mtu} octets")
+        describe = getattr(self.link, "describe", None)
+        via = f", USB par {describe()}" if describe is not None else ""
+        self._log(f"connecté à « {remote.name} », MTU {self.session.mtu} octets{via}")
 
     def latency(self, count: int) -> dict:
         samples, lost = [], 0
@@ -345,18 +349,28 @@ def usb_report(result: dict, log) -> None:
                 return "—"
             mean = usb.seconds[name] / requests[name] * 1000
             return f"{mean:.2f} ms (max {usb.longest[name] * 1000:.1f})"
-        log(f"  USB : {usb.exchanges / seconds:.0f} échanges/s ; ÉCRIRE {writes / seconds:.0f}/s, "
-            f"LIRE {reads / seconds:.0f}/s ({full_reads / seconds:.0f}/s non vides), "
-            f"ÉTAT {status / seconds:.0f}/s")
-        log(f"        trames par ÉCRIRE {usb.frames_written / max(writes, 1):.1f}, "
-            f"par LIRE non vide {usb.frames_read / max(full_reads, 1):.1f} ; "
-            f"durée ÉCRIRE {timing('write')}, LIRE {timing('read')}, ÉTAT {timing('status')}")
+        if getattr(usb, "transport", "ep0") == "bulk":
+            log(f"  USB bulk : écritures {writes / seconds:.0f}/s "
+                f"({usb.bytes_written / max(writes, 1) / 1024:.1f} Ko et "
+                f"{usb.frames_written / max(writes, 1):.1f} trames chacune, durée {timing('write')}), "
+                f"lectures {reads / seconds:.0f}/s ({usb.bytes_read / max(reads, 1):.0f} octets chacune)")
+            log(f"        {usb.bytes_written / seconds / 1024:.1f} Ko/s écrits, "
+                f"{usb.bytes_read / seconds / 1024:.1f} Ko/s lus (en-têtes compris)")
+        else:
+            log(f"  USB : {usb.exchanges / seconds:.0f} échanges/s ; ÉCRIRE {writes / seconds:.0f}/s, "
+                f"LIRE {reads / seconds:.0f}/s ({full_reads / seconds:.0f}/s non vides), "
+                f"ÉTAT {status / seconds:.0f}/s")
+            log(f"        trames par ÉCRIRE {usb.frames_written / max(writes, 1):.1f}, "
+                f"par LIRE non vide {usb.frames_read / max(full_reads, 1):.1f} ; "
+                f"durée ÉCRIRE {timing('write')}, LIRE {timing('read')}, ÉTAT {timing('status')}")
     calc = result.get("calc_usb")
     if calc is not None and calc[0]:
         requests, busy, busy_ms = calc
-        log(f"        calculatrice : {requests / seconds:.0f} requêtes/s reçues, "
+        each = busy_ms / max(busy, 1)
+        each_text = f"{each:.1f} ms" if each >= 1 else f"{each * 1000:.0f} µs"
+        log(f"        calculatrice : {requests / seconds:.0f} requêtes ou paquets/s reçus, "
             f"service USB {100 * busy_ms / (seconds * 1000):.0f} % du temps "
-            f"({busy / seconds:.0f} passages/s, {busy_ms / max(busy, 1):.1f} ms chacun)")
+            f"({busy / seconds:.0f} passages/s, {each_text} chacun)")
         display = result.get("calc_display")
         if display is not None:
             waits, wait_ms = display

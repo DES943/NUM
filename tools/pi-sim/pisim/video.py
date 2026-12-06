@@ -39,7 +39,7 @@ MAX_TILE_DATA = MAX_TILE_PAYLOAD - TILE_HEADER
 SCALE2 = 0x40
 LAST_OF_IMAGE = 0x80
 RGB565, INDEXED, INDEXED_LZ4 = 0, 1, 2
-UPLOAD_QUEUE = 8                # trames en attente côté pi-sim (USB)
+UPLOAD_QUEUE = 16               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
 
 
@@ -610,7 +610,9 @@ def wait_connected(link, session, log, timeout=30.0) -> bool:
         session.tick()
         time.sleep(0.002)
     remote = session.remote_hello
-    log(f"connecté à « {remote.name} », MTU {session.mtu} octets")
+    describe = getattr(link, "describe", None)
+    via = f", USB par {describe()}" if describe is not None else ""
+    log(f"connecté à « {remote.name} », MTU {session.mtu} octets{via}")
     return True
 
 
@@ -634,6 +636,9 @@ def run_stream(link, session, log, fmt_name, delta=False, fps=30, duration=None,
         if not session.connected:
             break
     log("")
+    describe = getattr(link, "describe", None)
+    if describe is not None:
+        log(f"liaison : USB par {describe()}")
     log(f"{'format':<17}{'images/s':>9}{'min':>6}{'Ko/s':>8}{'pertes':>9}{'USB':>6}   (calculatrice)")
     for r in rows:
         s = r["summary"]

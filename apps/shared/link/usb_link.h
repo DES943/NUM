@@ -35,7 +35,7 @@ public:
   void close() override {
     uint64_t start = Ion::Timing::millis();
     while (Ion::USB::Link::hostIsConnected()
-           && Ion::USB::Link::writeSpace() < Ion::USB::Link::k_bufferSize
+           && Ion::USB::Link::pendingBytes() > 0
            && Ion::Timing::millis() - start < k_closeDrainMs) {
       Ion::USB::Link::service();
     }

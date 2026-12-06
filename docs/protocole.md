@@ -343,9 +343,12 @@ n'arrête pas le canal.
 ### 6.1 Périphérique
 
 On garde le périphérique actuel (VID `0x0483`, PID `0xC4A7`, interface
-`0xFF`, WinUSB automatique sous Windows), avec :
-- `bcdDevice` = `0x0200` (protocole v1 de ce document, pour distinguer de
-  l'ancien Chat texte) ;
+`0xFF`, WinUSB automatique sous Windows par le descripteur Microsoft OS),
+avec :
+- `bcdDevice` = `0x0300` : v2, endpoints bulk (§6.5) en plus de l'endpoint
+  0. (`0x0200` = v1, endpoint 0 seul ; `0x0100` = ancien Chat texte.)
+  Windows relit les descripteurs Microsoft OS quand `bcdDevice` change :
+  WinUSB s'installe tout seul pour la v2 aussi ;
 - chaîne d'interface `NUM Link`.
 
 ### 6.2 Requêtes (endpoint 0)
@@ -367,7 +370,7 @@ Réponse à ÉTAT :
 
 | Octets | Champ |
 |---|---|
-| 1 | version du protocole |
+| 1 | version du protocole (`2` depuis la v2) |
 | 1 | drapeaux : bit 0 = des trames attendent d'être lues |
 | 2 | place libre en réception (octets) |
 | 2 | octets en attente d'émission |
@@ -478,16 +481,16 @@ fenêtre 4, `python -m pisim bench` : 100 PING, 10 s de débit par sens en
 trames de 512 octets), à chaque étape (les corrections suivantes sont
 décrites plus bas) :
 
-| Mesure | 1re version | Service corrigé (9ac3a2d89) | Canaux 1 et 3 (4571f2efd) | Regroupement (efda1e033) | Boucle à 1 ms (bfabbcab3) | Écran sans clignotement (d64e42d50) |
-|---|---|---|---|---|---|---|
-| Latence PING/PONG | 518 ms (min 505, max 531) | 3,0 ms (min 0,8, médiane 2,0, max 31,4) | 2,8 ms (min 0,6, médiane 1,6, max 22,1) | 8,1 ms (max 47,7) | **0,9 ms** (max 2,7) | 0,9 ms |
-| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 | 52,9 Ko/s, 0 perte | 35,7 Ko/s | **179,7 Ko/s** | 132,1 Ko/s (89 échanges/s) |
-| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s | 61,4 Ko/s | 59,4 Ko/s | **191,8 Ko/s** | 144,8 Ko/s |
-| Fichier 32 Ko : envoi / lecture | — | — | 35,6 / 27,7 Ko/s | 26,0 / 23,2 Ko/s | **82,2 / 87,1 Ko/s** | 87,9 / 70,4 Ko/s |
-| Canal 3 seul (écho, 100 trames/s) | — | — | 26,4 % de pertes, 30,8 ms (max 86,9) | 0,5 %, 52,1 ms (max 124) | **0 %, 8,0 ms** (max 13,3) | 0 %, 8,1 ms |
-| Canal 3 pendant des transferts de fichier | — | — | 50,4 %, 45,7 ms (max 102,4) | 2,4 %, 56,1 ms | **0 %, 14,5 ms** (max 46,7) | 0,4 %, 14,9 ms (max 75,7) |
-| Service USB côté calculatrice | — | — | — | ~40 passages/s, 13 % du temps | 37 à 69 % du temps pendant le banc | 90 passages/s de 4,0 ms (122 avant) |
-| Pong | — | — | lent, gels fréquents | — | **fluide** : 47 images/s, RTT 24 ms, Pi 30 messages/s, 0 perte | — |
+| Mesure | 1re version | Service corrigé (9ac3a2d89) | Canaux 1 et 3 (4571f2efd) | Regroupement (efda1e033) | Boucle à 1 ms (bfabbcab3) | Écran sans clignotement (d64e42d50) | Bulk + interruption (v2, §6.5) |
+|---|---|---|---|---|---|---|---|
+| Latence PING/PONG | 518 ms (min 505, max 531) | 3,0 ms (min 0,8, médiane 2,0, max 31,4) | 2,8 ms (min 0,6, médiane 1,6, max 22,1) | 8,1 ms (max 47,7) | **0,9 ms** (max 2,7) | 0,9 ms | à mesurer |
+| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 | 52,9 Ko/s, 0 perte | 35,7 Ko/s | **179,7 Ko/s** | 132,1 Ko/s (89 échanges/s) | à mesurer |
+| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s | 61,4 Ko/s | 59,4 Ko/s | **191,8 Ko/s** | 144,8 Ko/s | à mesurer |
+| Fichier 32 Ko : envoi / lecture | — | — | 35,6 / 27,7 Ko/s | 26,0 / 23,2 Ko/s | **82,2 / 87,1 Ko/s** | 87,9 / 70,4 Ko/s | à mesurer |
+| Canal 3 seul (écho, 100 trames/s) | — | — | 26,4 % de pertes, 30,8 ms (max 86,9) | 0,5 %, 52,1 ms (max 124) | **0 %, 8,0 ms** (max 13,3) | 0 %, 8,1 ms | à mesurer |
+| Canal 3 pendant des transferts de fichier | — | — | 50,4 %, 45,7 ms (max 102,4) | 2,4 %, 56,1 ms | **0 %, 14,5 ms** (max 46,7) | 0,4 %, 14,9 ms (max 75,7) | à mesurer |
+| Service USB côté calculatrice | — | — | — | ~40 passages/s, 13 % du temps | 37 à 69 % du temps pendant le banc | 90 passages/s de 4,0 ms (122 avant) | à mesurer |
+| Pong | — | — | lent, gels fréquents | — | **fluide** : 47 images/s, RTT 24 ms, Pi 30 messages/s, 0 perte | — | à mesurer |
 
 **Canal 3 et regroupement (décembre 2026).** Au banc, sur la vraie
 calculatrice, le canal 3 seul (100 trames/s de 13 octets en écho) ne
@@ -618,9 +621,80 @@ elle faisait une pause de 1 ms avant de le servir à nouveau. Corrections :
   les affiche, ce qui dira sur la vraie calculatrice si un dessin coûte
   encore quelque chose pendant le banc.
 
-**Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
-64 octets en Full Speed) pour plus de débit. Le format des trames ne change
-pas, seule la liaison change.
+### 6.5 Endpoints bulk (v2)
+
+Mesuré sur la vraie calculatrice avec l'endpoint 0 seul : ~190 Ko/s
+Pi → calculatrice, ~140 Ko/s dans l'autre sens, 20 à 70 % du temps passé à
+servir l'USB ; en vidéo, 0,9 image/s en 320x240-16bits, 3,2 en
+160x120-16bits. Chaque requête de contrôle coûte trois étapes (SETUP,
+données, statut) et la pile n'avance que si la calculatrice la sert. La v2
+ajoute deux endpoints bulk ; **le format des trames et les canaux ne
+changent pas**, seule la liaison change.
+
+**Descripteurs.** Interface 0 (classe `0xFF`) avec deux endpoints bulk de
+64 octets (Full Speed) : `0x81` (calculatrice → hôte) et `0x01` (hôte →
+calculatrice). Les requêtes de l'endpoint 0 (§6.2) restent servies : un
+hôte v1 marche toujours.
+
+**Choix du transport (hôte).** `pi-sim` prend le bulk si la calculatrice
+l'offre (`bcdDevice` ≥ `0x0300` et les deux endpoints), sinon l'endpoint 0 ;
+`--link ep0` ou `--link bulk` force l'un ou l'autre (`--link usb`, par
+défaut, choisit). Côté calculatrice, le **mode bulk** commence au premier
+paquet reçu sur `0x01` (`pi-sim` envoie un paquet vide à l'ouverture) et
+s'arrête à la première requête v1 : tant qu'il n'a pas commencé, rien ne
+part sur `0x81`, et un hôte v1 lit tout par LIRE.
+
+**Flux.** Les trames passent **bout à bout**, comme en TCP (§7) : une trame
+peut être coupée entre deux paquets ou deux transferts, et le décodeur se
+resynchronise sur le magique `NM` si des octets manquent.
+
+- Hôte → calculatrice (`0x01`) : l'hôte écrit des lots de trames (4 Ko au
+  plus par écriture). La calculatrice arme l'endpoint pour autant de
+  paquets de 64 octets que son tampon de réception (4096 octets) peut en
+  recevoir ; au-delà, l'USB répond NAK et l'hôte attend. **Contrôle de flux
+  par le matériel** : plus d'ÉTAT, plus de lot refusé.
+- Calculatrice → hôte (`0x81`) : un transfert emporte ce qui attend (4095
+  octets au plus) et sa longueur n'est **jamais un multiple de 64** : le
+  dernier paquet est court, la lecture de l'hôte se termine sur lui, sans
+  paquet vide à envoyer. L'hôte garde une lecture toujours en cours (16 Ko,
+  délai 100 ms, relancée aussitôt).
+- **Présence.** L'hôte envoie un paquet vide après 250 ms sans écrire ; la
+  calculatrice compte l'hôte présent tant qu'elle reçoit un paquet ou qu'il
+  lit un transfert (2 s au plus, comme en v1). Si un pilote refuse les
+  paquets vides, `pi-sim` envoie un octet nul, que le décodeur saute.
+- **PING.** Comme en v1, Ion répond `PONG` sans passer par l'application ;
+  dans le flux, il suit les trames d'une réception à l'autre et attend la
+  fin d'un `PING` coupé entre deux paquets.
+
+**Service par interruption.** Le contrôleur USB Full Speed du STM32F730 n'a
+pas de DMA (seul le contrôleur High Speed en a, et il n'est pas relié au
+connecteur). La calculatrice sert donc la pile **par l'interruption
+OTG_FS** (IRQ 67) dès qu'un paquet arrive ou que le FIFO d'émission se vide
+à moitié, au lieu de la scruter dans la boucle d'événements : rien ne coûte
+quand l'hôte se tait, et l'USB avance aussi pendant un dessin ou un calcul.
+L'application touche aux tampons avec les interruptions masquées (quelques
+microsecondes). La boucle d'événements garde sa cadence (`LinkData` au plus
+toutes les 4 ms en cas d'activité, toutes les 16 ms sinon). Mémoire USB du
+contrôleur (320 mots) : réception 512 octets, émission de l'endpoint 0
+64 octets, émission de `0x81` 512 octets (8 paquets). Tampons de la liaison :
+4096 octets par sens (2048 en v1).
+
+**Retour au mode DFU.** À la sortie de l'application, l'interruption est
+coupée et le contrôleur remis à zéro comme au démarrage (endpoints, FIFO,
+masques), puis reconnecté : le PC retrouve la calculatrice en DFU,
+flashable comme avant.
+
+**Côté hôte** (`pi-sim`, `link_usb.py`) : un fil garde une lecture de
+`0x81` en cours, un autre écrit le lot confié par la boucle principale, qui
+ne bloque jamais. Un lot qui n'a pas pu partir en 3 s (calculatrice
+bloquée) est perdu : le canal 1 renvoie le sien, le décodeur se
+resynchronise.
+
+Le banc compare les deux transports : `python -m pisim bench --link ep0`
+puis `--link bulk` (de même `stream --bench`). En bulk, ses lignes USB
+donnent les écritures et lectures par seconde, leur taille et leur durée ;
+côté calculatrice, les « passages » sont les interruptions servies et le
+temps est mesuré au cycle près (compteur DWT).
 
 ---
 
@@ -916,11 +990,11 @@ d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 
 Mesures (mire, sans `--delta`, 3 s par format) :
 
-| Format | TCP (simulateur, Mac) | USB (N0110) |
-|---|---|---|
-| 320x240-16bits | 14–17 images/s, 2,2–2,7 Mo/s, 0 % perdu | à mesurer (estimé ~1,2 image/s) |
-| 160x120-16bits | 30 images/s, 0 % perdu | à mesurer (estimé ~4,8 images/s) |
-| 160x120-palette | 30 images/s, ~63 Ko/s, 0 % perdu | à mesurer (selon la compression) |
+| Format | TCP (simulateur, Mac) | USB, endpoint 0 (N0110, e51dac2ba) | USB, bulk (v2, §6.5) |
+|---|---|---|---|
+| 320x240-16bits | 14–17 images/s, 2,2–2,7 Mo/s, 0 % perdu | 0,9 image/s | à mesurer |
+| 160x120-16bits | 30 images/s, 0 % perdu | 3,2 images/s | à mesurer |
+| 160x120-palette | 30 images/s, ~63 Ko/s, 0 % perdu | 27 images/s (mire très compressible) | à mesurer |
 
 Avec `--delta` en TCP : 29,9 images/s pour les trois formats (1909, 479 et
 49,6 Ko/s).

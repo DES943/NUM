@@ -1,19 +1,24 @@
 """Liaison USB (§6) contre une fausse calculatrice.
 
 FakeCalculator reproduit ion/src/device/shared/usb/link_device.cpp : deux
-tampons de 2048 octets, LIRE ne rend que des trames entières, ÉCRIRE trop
-gros est refusé en entier. Derrière, une session « calculatrice » de pi-sim
-joue le rôle de apps/shared/link/session.cpp.
+tampons, LIRE ne rend que des trames entières, ÉCRIRE trop gros est refusé
+en entier ; en v2, les endpoints bulk : une lecture rend au plus 4095 octets,
+une écriture attend la place (NAK). Derrière, une session « calculatrice »
+de pi-sim joue le rôle de apps/shared/link/session.cpp.
 """
 
+import threading
+import time
+
 from pisim.frame import FIRST_LAST, Channel, Decoder, Frame, Type, encode
-from pisim.link_usb import (BCD_LINK_V1, IDLE_PERIOD, MAX_TRANSFER,
+from pisim.link_usb import (BCD_LINK_V1, BCD_LINK_V2, IDLE_PERIOD, MAX_TRANSFER,
                             REQUEST_READ, REQUEST_STATUS, REQUEST_WRITE,
-                            RETRY_PERIOD, Status, UsbGone, UsbHostLink,
+                            RETRY_PERIOD, Status, UsbGone, UsbHostLink, UsbTimeout,
                             count_frames)
 from pisim.session import LOST_AFTER, PORT_CHAT, ROLE_CALCULATOR, Hello, Session
 
 BUFFER = 2048
+BULK_TRANSFER = 4095
 
 
 class Clock:
@@ -33,9 +38,19 @@ class FakeCalculator:
         self.unplugged = False
         self.closed = False
         self.requests = []
-        self.session = Session(self.to_host.extend, lambda: None,
+        self.bulk_writes = []          # longueurs des écritures bulk reçues
+        self.lock = threading.RLock()  # les fils bulk de pi-sim et la boucle du test
+        self.session = Session(self._queue, lambda: None,
                                hello=Hello(role=ROLE_CALCULATOR, name="NUM"),
                                clock=clock)
+
+    @property
+    def has_bulk(self):
+        return self.bcd_device >= BCD_LINK_V2
+
+    def _queue(self, data):
+        with self.lock:
+            self.to_host.extend(data)
 
     def _host_request(self):
         # Comme la vraie : la liaison est ouverte dès que l'hôte l'interroge
@@ -44,11 +59,12 @@ class FakeCalculator:
 
     # Côté application : la session lit ce qui est arrivé
     def service(self):
-        if not self.session.link_open:
-            return
-        data, self.from_host[:] = bytes(self.from_host), b""
-        self.session.feed(data)
-        self.session.tick()
+        with self.lock:
+            if not self.session.link_open:
+                return
+            data, self.from_host[:] = bytes(self.from_host), b""
+            self.session.feed(data)
+            self.session.tick()
 
     def _whole_frames(self, limit):
         length = 0
@@ -88,12 +104,47 @@ class FakeCalculator:
             return
         self.from_host += data
 
+    # Endpoints bulk (v2), appelés par les fils de pi-sim
+    def bulk_read(self, size, timeout_ms):
+        end = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < end:
+            if self.unplugged:
+                raise UsbGone("débranchée")
+            with self.lock:
+                if self.to_host:
+                    n = min(size, BULK_TRANSFER, len(self.to_host))
+                    data, self.to_host[:] = bytes(self.to_host[:n]), self.to_host[n:]
+                    return data
+            time.sleep(0.0005)
+        raise UsbTimeout()
+
+    def bulk_write(self, data, timeout_ms):
+        """Paquet par paquet (64 octets), tant que le tampon a la place ;
+        sinon NAK : on attend que l'application lise."""
+        end = time.monotonic() + timeout_ms / 1000
+        offset = 0
+        while True:
+            if self.unplugged:
+                raise UsbGone("débranchée")
+            with self.lock:
+                if offset == 0:
+                    self.bulk_writes.append(len(data))
+                    self._host_request()
+                while offset < len(data) and len(self.from_host) + min(64, len(data) - offset) <= BUFFER:
+                    self.from_host += data[offset:offset + 64]
+                    offset += 64
+                if offset >= len(data):
+                    return len(data)
+            if time.monotonic() > end:
+                raise UsbTimeout()
+            time.sleep(0.0005)
+
     def close(self):
         self.closed = True
 
 
 class Rig:
-    def __init__(self, bcd=BCD_LINK_V1):
+    def __init__(self, bcd=BCD_LINK_V1, mode="auto"):
         self.clock = Clock()
         self.calc = FakeCalculator(self.clock, bcd)
         self.present = True
@@ -102,7 +153,7 @@ class Rig:
         self.pi = Session(lambda data: self.link.send(data),
                           lambda: self.link.close_client(), clock=self.clock)
         self.link = UsbHostLink(self.pi, log=self.logs.append, clock=self.clock,
-                                finder=lambda: self.calc if self.present else None)
+                                finder=lambda: self.calc if self.present else None, mode=mode)
 
     def run(self, seconds, step=0.005):
         end = self.clock.now + seconds
@@ -111,6 +162,11 @@ class Rig:
             self.link.poll()
             self.pi.tick()
             self.calc.service()
+            if self.link.transport == "bulk":
+                time.sleep(0.0003)     # les fils bulk travaillent en temps réel
+
+    def close(self):
+        self.link.close()
 
 
 def test_status_parsing():
@@ -267,7 +323,7 @@ def test_bench_usb_report():
                 "usb_seconds": 0.5}, lines.append)
     assert "échanges/s" in lines[0] and "ÉCRIRE" in lines[0]
     assert "trames par ÉCRIRE" in lines[1]
-    assert "300 %" not in lines[2] and "600 requêtes/s" in lines[2] and "30 %" in lines[2]
+    assert "300 %" not in lines[2] and "600 requêtes" in lines[2] and "30 %" in lines[2]
     assert len(lines) == 3          # rapport de 29 octets : pas d'images
     # Rapport de 37 octets : images dessinées et attente de l'écran
     lines.clear()
@@ -278,3 +334,85 @@ def test_bench_usb_report():
     lines.clear()
     usb_report({"usb": None, "calc_usb": None, "usb_seconds": 1.0}, lines.append)
     assert lines == []
+
+
+# --- Endpoints bulk (v2, §6.5) ---
+
+def test_bulk_is_chosen_when_offered():
+    rig = Rig(bcd=BCD_LINK_V2)
+    try:
+        rig.run(0.3)
+        assert rig.link.transport == "bulk"
+        assert rig.pi.connected and rig.calc.session.connected
+        assert rig.calc.requests == []           # rien sur l'endpoint 0
+        assert rig.calc.bulk_writes[0] == 0      # paquet vide d'ouverture
+        assert any("bulk" in line for line in rig.logs)
+        assert rig.pi.send_chat("Salut é")
+        assert rig.calc.session.send_chat("Bonjour")
+        rig.run(0.3)
+        assert rig.calc.session.receive_normal() == (PORT_CHAT, "Salut é".encode())
+        assert rig.pi.receive_normal() == (PORT_CHAT, b"Bonjour")
+    finally:
+        rig.close()
+
+
+def test_bulk_flow_control_loses_nothing():
+    rig = Rig(bcd=BCD_LINK_V2)
+    try:
+        rig.run(0.3)
+        received = []
+        rig.calc.session.on_fast = lambda frame: received.append(frame.payload)
+        # 40 trames de 500 octets : bien plus que les 2048 octets du tampon,
+        # la calculatrice ne lit qu'à chaque service
+        for i in range(40):
+            assert rig.pi.send_fast(16, bytes([i]) * 500)
+        deadline = time.monotonic() + 5
+        while len(received) < 40 and time.monotonic() < deadline:
+            rig.run(0.01)
+        assert [payload[0] for payload in received] == list(range(40))
+        assert rig.calc.rejected == 0
+        assert max(rig.calc.bulk_writes) > BUFFER  # lots plus gros que le tampon : attente, pas de perte
+        assert rig.link.stats.requests["write"] >= 40 * 512 // 4096
+    finally:
+        rig.close()
+
+
+def test_bulk_keepalive_when_silent():
+    rig = Rig(bcd=BCD_LINK_V2)
+    try:
+        rig.run(0.3)
+        before = rig.calc.bulk_writes.count(0)
+        rig.run(1.0)                             # plus que BULK_KEEPALIVE
+        assert rig.calc.bulk_writes.count(0) > before
+    finally:
+        rig.close()
+
+
+def test_ep0_can_be_forced_on_a_bulk_calculator():
+    rig = Rig(bcd=BCD_LINK_V2, mode="ep0")
+    rig.run(0.2)
+    assert rig.link.transport == "ep0"
+    assert rig.pi.connected and REQUEST_READ in rig.calc.requests
+    assert rig.calc.bulk_writes == []
+    rig.close()
+
+
+def test_bulk_forced_on_old_firmware_is_refused():
+    rig = Rig(bcd=BCD_LINK_V1, mode="bulk")
+    rig.run(0.5)
+    assert not rig.link.is_open
+    assert any("--link ep0" in line for line in rig.logs)
+
+
+def test_bulk_unplug_drops_the_link():
+    rig = Rig(bcd=BCD_LINK_V2)
+    try:
+        rig.run(0.3)
+        assert rig.pi.connected
+        rig.calc.unplugged = True
+        deadline = time.monotonic() + 2
+        while rig.link.is_open and time.monotonic() < deadline:
+            rig.run(0.01)
+        assert not rig.link.is_open and not rig.pi.connected
+    finally:
+        rig.close()

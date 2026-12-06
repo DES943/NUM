@@ -50,6 +50,13 @@ tests_src += $(addprefix ion/test/,\
   utf8_helper.cpp\
 )
 
+# NUM Link : tampons de la liaison USB (pur, sans matériel), testés aussi
+# sur le simulateur
+tests_src += ion/test/link_buffer.cpp
+ifneq ($(PLATFORM),device)
+tests_src += ion/src/device/shared/usb/link_buffer.cpp
+endif
+
 ifdef ION_STORAGE_LOG
 SFLAGS += -DION_STORAGE_LOG=1
 endif

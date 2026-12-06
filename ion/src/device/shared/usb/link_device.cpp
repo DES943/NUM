@@ -1,36 +1,27 @@
 #include "link_device.h"
 #include <ion/timing.h>
+#include <regs/regs.h>
 #include <string.h>
 
 namespace Ion {
 namespace Device {
 namespace USB {
 
-/* ---------- Tampon ---------- */
+using namespace Regs;
 
-bool ByteBuffer::append(const uint8_t * data, size_t length) {
-  if (length > freeSpace()) {
-    return false;
+/* ---------- Descripteurs des endpoints bulk ---------- */
+
+void BulkEndpointsDescriptor::push(Channel * c) const {
+  // 0x81 : bulk IN, puis 0x01 : bulk OUT ; 64 octets, champ d'intervalle à 0
+  const uint8_t addresses[2] = {0x80 | LinkDevice::k_bulkEndpoint, LinkDevice::k_bulkEndpoint};
+  for (uint8_t address : addresses) {
+    Descriptor::push(c);
+    c->push(address);
+    c->push(static_cast<uint8_t>(0x02));   // bmAttributes : bulk
+    c->push(static_cast<uint8_t>(LinkDevice::k_bulkPacketSize & 0xFF));
+    c->push(static_cast<uint8_t>(LinkDevice::k_bulkPacketSize >> 8));
+    c->push(static_cast<uint8_t>(0));      // bInterval
   }
-  memcpy(m_data + m_length, data, length);
-  m_length += length;
-  return true;
-}
-
-size_t ByteBuffer::take(uint8_t * buffer, size_t bufferSize) {
-  size_t length = m_length < bufferSize ? m_length : bufferSize;
-  memcpy(buffer, m_data, length);
-  drop(length);
-  return length;
-}
-
-void ByteBuffer::drop(size_t length) {
-  if (length >= m_length) {
-    m_length = 0;
-    return;
-  }
-  memmove(m_data, m_data + length, m_length - length);
-  m_length -= length;
 }
 
 /* ---------- Périphérique USB ---------- */
@@ -45,22 +36,23 @@ LinkDevice::LinkDevice(const char * serialNumber) :
       64,     // bMaxPacketSize0
       0x0483, // idVendor
       0xC4A7, // idProduct : different du mode DFU, pour que le PC ne confonde pas
-      0x0200, // bcdDevice : NUM Link v1 (0x0100 = ancien Chat texte)
+      0x0300, // bcdDevice : NUM Link v2, bulk (0x0200 = v1, endpoint 0 seul ; 0x0100 = ancien Chat texte)
       1,      // iManufacturer
       2,      // iProduct
       3,      // iSerialNumber
       1),     // bNumConfigurations
+  m_endpointsDescriptor(),
   m_interfaceDescriptor(
       0,      // bInterfaceNumber
       0,      // bAlternateSetting
-      0,      // bNumEndpoints : uniquement l'endpoint 0
+      2,      // bNumEndpoints : 0x81 et 0x01 (bulk), en plus de l'endpoint 0
       0xFF,   // bInterfaceClass : specifique au fabricant
       0,      // bInterfaceSubClass
       0,      // bInterfaceProtocol
       4,      // iInterface
-      nullptr),
+      &m_endpointsDescriptor),
   m_configurationDescriptor(
-      9 + 9,  // wTotalLength : configuration + interface
+      9 + 9 + 7 + 7,  // wTotalLength : configuration, interface, deux endpoints
       1,      // bNumInterfaces
       k_bConfigurationValue,
       0,      // iConfiguration
@@ -87,9 +79,18 @@ LinkDevice::LinkDevice(const char * serialNumber) :
   m_fromHost(),
   m_toHost(),
   m_configured(false),
+  m_bulkActive(false),
+  m_bulkMode(false),
+  m_outArmed(false),
+  m_inBusy(false),
   m_rejectedWrites(0),
+  m_inTotal(0),
+  m_inLeft(0),
+  m_pingScan(0),
   m_lastHostRequest(0),
-  m_requestCount(0)
+  m_requestCount(0),
+  m_bytesReceived(0),
+  m_bytesSent(0)
 {
 }
 
@@ -143,6 +144,7 @@ bool LinkDevice::processSetupInRequest(SetupPacket * request, uint8_t * transfer
   }
   if (request->bRequest() == k_requestRead || request->bRequest() == k_requestStatus || request->bRequest() == k_requestWrite) {
     m_requestCount++;
+    m_bulkMode = false;               // l'hôte parle en v1 (endpoint 0)
   }
   switch (request->bRequest()) {
     case k_requestRead:
@@ -152,6 +154,7 @@ bool LinkDevice::processSetupInRequest(SetupPacket * request, uint8_t * transfer
       size_t length = wholeFramesLength(transferBufferMaxLength);
       memcpy(transferBuffer, m_toHost.data(), length);
       m_toHost.drop(length);
+      m_bytesSent += length;
       *transferBufferLength = static_cast<uint16_t>(length);
       return true;
     }
@@ -184,33 +187,6 @@ bool LinkDevice::processSetupInRequest(SetupPacket * request, uint8_t * transfer
   }
 }
 
-/* Trames de contrôle PING et PONG (§4 et §10) : en-tête fixe, sans charge. */
-static constexpr uint8_t k_pingFrame[12] = {0x4E, 0x4D, 0x01, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2A, 0x7D};
-static constexpr uint8_t k_pongFrame[12] = {0x4E, 0x4D, 0x01, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8A, 0x38};
-
-size_t LinkDevice::answerPings(uint8_t * data, size_t length) {
-  size_t read = 0;
-  size_t kept = 0;
-  while (read + 10 <= length) {
-    size_t frameLength = 12 + (data[read + 8] | (data[read + 9] << 8));
-    if (read + frameLength > length) {
-      break;                             // pas une trame entière : on garde tel quel
-    }
-    if (frameLength == sizeof(k_pingFrame) && memcmp(data + read, k_pingFrame, sizeof(k_pingFrame)) == 0) {
-      /* PONG tout de suite. S'il n'y a pas la place, tant pis : l'hôte
-       * renverra un PING. */
-      m_toHost.append(k_pongFrame, sizeof(k_pongFrame));
-    } else {
-      memmove(data + kept, data + read, frameLength);
-      kept += frameLength;
-    }
-    read += frameLength;
-  }
-  // Fin éventuelle qui n'est pas une trame entière : gardée
-  memmove(data + kept, data + read, length - read);
-  return kept + (length - read);
-}
-
 /* Requêtes avec données venant du PC (OUT) : appelé une fois tout reçu. */
 void LinkDevice::wholeDataReceivedCallback(SetupPacket * request, uint8_t * transferBuffer, uint16_t * transferBufferLength) {
   if (request->requestType() == SetupPacket::RequestType::Vendor
@@ -218,14 +194,235 @@ void LinkDevice::wholeDataReceivedCallback(SetupPacket * request, uint8_t * tran
       && request->followingTransaction() == SetupPacket::TransactionType::OutTransaction) {
     m_lastHostRequest = Ion::Timing::millis();
     m_requestCount++;
-    size_t length = answerPings(transferBuffer, *transferBufferLength);
+    m_bulkMode = false;
+    size_t length = answerBatchPings(transferBuffer, *transferBufferLength, &m_toHost);
     /* Le PC ne doit pas envoyer plus que la place annoncée par ÉTAT. Sinon,
      * le lot est ignoré en entier (jamais à moitié) et compté : les canaux
      * confirmés renverront leurs trames. */
-    if (length > 0 && !m_fromHost.append(transferBuffer, length)) {
-      m_rejectedWrites++;
+    if (length > 0) {
+      if (m_fromHost.append(transferBuffer, length)) {
+        m_bytesReceived += length;
+      } else {
+        m_rejectedWrites++;
+      }
     }
   }
+}
+
+/* ---------- Endpoints bulk (v2, docs/protocole.md §6.5) ---------- */
+
+/* Mémoire des FIFO (320 mots de 32 bits) : réception 0–127 (usb.cpp),
+ * émission de l'endpoint 0 128–143 (endpoint0.cpp), émission de 0x81
+ * 144–271 (512 octets, 8 paquets). */
+static constexpr uint16_t k_inFifoStart = 144;
+static constexpr uint16_t k_inFifoWords = 128;
+static constexpr uint8_t k_bulkType = 2;
+// Bits de commande de DIEPCTL/DOEPCTL qui ne se relisent pas
+static constexpr uint32_t k_controlKeepMask = 0x03FFFFFF;
+static constexpr uint32_t k_cnak = 1u << 26;
+static constexpr uint32_t k_epena = 1u << 31;
+
+void LinkDevice::hostSeen() {
+  m_lastHostRequest = Ion::Timing::millis();
+}
+
+void LinkDevice::setActiveConfiguration(uint8_t configurationIndex) {
+  m_configured = (configurationIndex != 0);
+  if (m_configured) {
+    configureBulk();
+  } else {
+    busReset();
+  }
+}
+
+void LinkDevice::busReset() {
+  m_bulkActive = false;
+  m_bulkMode = false;
+  m_outArmed = false;
+  m_inBusy = false;
+  m_inLeft = 0;
+  OTG.DIEPEMPMSK()->setINEPTXFEM(0);
+}
+
+void LinkDevice::configureBulk() {
+  busReset();
+  // FIFO d'émission de 0x81, vidée
+  class OTG::DIEPTXF txf(0);
+  txf.setINEPTXSA(k_inFifoStart);
+  txf.setINEPTXFD(k_inFifoWords);
+  OTG.DIEPTXF(k_bulkEndpoint)->set(txf);
+  while (!OTG.GRSTCTL()->getAHBIDL()) {
+  }
+  OTG.GRSTCTL()->setTXFNUM(k_bulkEndpoint);
+  OTG.GRSTCTL()->setTXFFLSH(true);
+  while (OTG.GRSTCTL()->getTXFFLSH()) {
+  }
+  // 0x81 : bulk, 64 octets, FIFO 1, DATA0, NAK tant que rien n'est prêt
+  class OTG::DIEPCTL in(0);
+  in.setMPSIZ(k_bulkPacketSize);
+  in.setEPTYP(k_bulkType);
+  in.setTXFNUM(k_bulkEndpoint);
+  in.setUSBAEP(true);
+  in.setSD0PID(true);
+  in.setSNAK(true);
+  OTG.DIEPCTL(k_bulkEndpoint)->set(in);
+  // 0x01 : bulk, 64 octets, DATA0
+  class OTG::DOEPCTL out(0);
+  out.setMPSIZ(k_bulkPacketSize);
+  out.setEPTYP(k_bulkType);
+  out.setUSBAEP(true);
+  out.setSD0PID(true);
+  out.setSNAK(true);
+  OTG.DOEPCTL(k_bulkEndpoint)->set(out);
+  OTG.DIEPINTRaw(k_bulkEndpoint)->set(0xFFFF);
+  OTG.DOEPINTRaw(k_bulkEndpoint)->set(0xFFFF);
+  // Interruption « transfert IN terminé » aussi pour 0x81
+  OTG.DAINTMSK()->setIEPM(1 | (1 << k_bulkEndpoint));
+  m_bulkActive = true;
+  armOut();
+}
+
+void LinkDevice::deactivateBulk() {
+  m_bulkActive = false;
+  m_bulkMode = false;
+  OTG.DIEPEMPMSK()->setINEPTXFEM(0);
+  OTG.DAINTMSK()->setIEPM(1);
+}
+
+/* 0x01 armé pour autant de paquets de 64 octets que m_fromHost peut en
+ * recevoir : l'hôte attend (NAK) quand l'application ne lit pas assez vite,
+ * rien n'est jamais perdu. Le cœur désarme l'endpoint à la fin (paquets
+ * reçus ou paquet court). */
+void LinkDevice::armOut() {
+  if (!m_bulkActive || m_outArmed) {
+    return;
+  }
+  size_t packets = m_fromHost.freeSpace() / k_bulkPacketSize;
+  if (packets == 0) {
+    return;
+  }
+  if (packets > k_maxOutPackets) {
+    packets = k_maxOutPackets;
+  }
+  OTG.DOEPINTRaw(k_bulkEndpoint)->set(0xFFFF);
+  class OTG::DEPTSIZ size(0);
+  size.setPKTCNT(static_cast<uint16_t>(packets));
+  size.setXFRSIZ(static_cast<uint32_t>(packets * k_bulkPacketSize));
+  OTG.DOEPTSIZ(k_bulkEndpoint)->set(size);
+  OTG.DOEPCTL(k_bulkEndpoint)->set((OTG.DOEPCTL(k_bulkEndpoint)->get() & k_controlKeepMask) | k_cnak | k_epena);
+  m_outArmed = true;
+}
+
+void LinkDevice::processOutPacket(uint8_t endpoint, bool dataReceived, uint16_t byteCount) {
+  if (endpoint != k_bulkEndpoint) {
+    Device::processOutPacket(endpoint, dataReceived, byteCount);
+    return;
+  }
+  if (!dataReceived) {
+    // Fin de l'armement : pollEndpoints réarme selon la place libre
+    m_outArmed = false;
+    return;
+  }
+  hostSeen();
+  m_requestCount++;
+  m_bulkMode = true;
+  uint8_t * destination = m_fromHost.reserve(byteCount);
+  if (destination == nullptr) {
+    // Ne devrait pas arriver (armement selon la place) : paquet jeté et compté
+    Device::processOutPacket(endpoint, true, byteCount);
+    m_rejectedWrites++;
+    return;
+  }
+  for (uint16_t i = 0; i < byteCount; i += 4) {
+    uint32_t word = OTG.DFIFO0()->get();
+    uint16_t count = byteCount - i < 4 ? byteCount - i : 4;
+    memcpy(destination + i, &word, count);
+  }
+  m_fromHost.commit(byteCount);
+  m_bytesReceived += byteCount;
+  m_pingScan = answerStreamPings(&m_fromHost, &m_toHost, m_pingScan);
+}
+
+/* Un transfert 0x81 : ce qui attend dans m_toHost, 4095 octets au plus, et
+ * jamais un multiple de 64 : le dernier paquet est court, la lecture de
+ * l'hôte se termine sur lui (sans paquet vide à envoyer). */
+void LinkDevice::startInTransfer() {
+  if (!m_bulkMode || m_inBusy) {
+    return;
+  }
+  size_t length = m_toHost.length();
+  if (length == 0) {
+    return;
+  }
+  if (length > k_maxInTransfer) {
+    length = k_maxInTransfer;
+  }
+  if (length % k_bulkPacketSize == 0) {
+    length--;
+  }
+  class OTG::DEPTSIZ size(0);
+  size.setXFRSIZ(static_cast<uint32_t>(length));
+  size.setPKTCNT(static_cast<uint16_t>((length + k_bulkPacketSize - 1) / k_bulkPacketSize));
+  OTG.DIEPTSIZ(k_bulkEndpoint)->set(size);
+  OTG.DIEPCTL(k_bulkEndpoint)->set((OTG.DIEPCTL(k_bulkEndpoint)->get() & k_controlKeepMask) | k_cnak | k_epena);
+  m_inBusy = true;
+  m_inTotal = length;
+  m_inLeft = length;
+  fillInFifo();
+}
+
+/* Paquets entiers dans le FIFO d'émission, tant qu'il y a la place ; le
+ * cœur les envoie seul. Si l'application a vidé m_toHost entre-temps (session
+ * remise à zéro), on complète par des zéros : le transfert est déjà annoncé,
+ * et l'hôte saute ces octets (resynchronisation sur le magique). */
+void LinkDevice::fillInFifo() {
+  volatile class OTG::DFIFO * fifo = OTG.DFIFO(k_bulkEndpoint);
+  while (m_inLeft > 0) {
+    size_t packet = m_inLeft < k_bulkPacketSize ? m_inLeft : k_bulkPacketSize;
+    uint16_t words = static_cast<uint16_t>((packet + 3) / 4);
+    if (OTG.DTXFSTS(k_bulkEndpoint)->getINEPTFSAV() < words) {
+      break;
+    }
+    const uint8_t * source = m_toHost.data();
+    size_t available = m_toHost.length();
+    for (size_t i = 0; i < packet; i += 4) {
+      uint32_t word = 0;
+      if (i + 4 <= packet && i + 4 <= available) {
+        memcpy(&word, source + i, 4);
+      } else {
+        for (size_t b = 0; b < 4 && i + b < packet; b++) {
+          if (i + b < available) {
+            word |= static_cast<uint32_t>(source[i + b]) << (8 * b);
+          }
+        }
+      }
+      fifo->set(word);
+    }
+    size_t used = packet < available ? packet : available;
+    m_toHost.drop(used);
+    m_bytesSent += used;
+    m_inLeft -= packet;
+  }
+  // Interruption « FIFO à moitié vide » seulement s'il reste à écrire
+  OTG.DIEPEMPMSK()->setINEPTXFEM(m_inLeft > 0 ? (1 << k_bulkEndpoint) : 0);
+}
+
+void LinkDevice::pollEndpoints() {
+  if (!m_bulkActive) {
+    return;
+  }
+  if (OTG.DIEPINTRaw(k_bulkEndpoint)->get() & OTG::DEPINT::XFRC) {
+    OTG.DIEPINTRaw(k_bulkEndpoint)->set(OTG::DEPINT::XFRC);
+    m_inBusy = false;
+    m_inLeft = 0;
+    hostSeen();
+  }
+  if (m_inBusy) {
+    fillInFifo();
+  } else {
+    startInTransfer();
+  }
+  armOut();
 }
 
 }

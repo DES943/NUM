@@ -165,6 +165,73 @@ public:
   class DFIFO0 : public Register32 {
   };
 
+  /* NUM Link v2 : endpoints bulk 1 (IN et OUT), docs/protocole.md §6.5.
+   * Registres par endpoint (RM0431, §32.15.4) ; les bits « écrire 1 pour
+   * effacer » (DIEPINT, DOEPINT) s'écrivent avec set(), jamais en
+   * lecture-modification-écriture. */
+  class DIEPCTL : public Register32 {
+  public:
+    using Register32::Register32;
+    REGS_FIELD(MPSIZ, uint16_t, 10, 0);
+    REGS_BOOL_FIELD(USBAEP, 15);
+    REGS_FIELD(EPTYP, uint8_t, 19, 18);
+    REGS_BOOL_FIELD(STALL, 21);
+    REGS_FIELD(TXFNUM, uint8_t, 25, 22);
+    REGS_BOOL_FIELD(CNAK, 26);
+    REGS_BOOL_FIELD(SNAK, 27);
+    REGS_BOOL_FIELD(SD0PID, 28);
+    REGS_BOOL_FIELD(EPDIS, 30);
+    REGS_BOOL_FIELD(EPENA, 31);
+  };
+
+  class DOEPCTL : public Register32 {
+  public:
+    using Register32::Register32;
+    REGS_FIELD(MPSIZ, uint16_t, 10, 0);
+    REGS_BOOL_FIELD(USBAEP, 15);
+    REGS_FIELD(EPTYP, uint8_t, 19, 18);
+    REGS_BOOL_FIELD(STALL, 21);
+    REGS_BOOL_FIELD(CNAK, 26);
+    REGS_BOOL_FIELD(SNAK, 27);
+    REGS_BOOL_FIELD(SD0PID, 28);
+    REGS_BOOL_FIELD(EPDIS, 30);
+    REGS_BOOL_FIELD(EPENA, 31);
+  };
+
+  class DEPTSIZ : public Register32 {
+  public:
+    using Register32::Register32;
+    REGS_FIELD(XFRSIZ, uint32_t, 18, 0);
+    REGS_FIELD(PKTCNT, uint16_t, 28, 19);
+  };
+
+  class DTXFSTS : public Register32 {
+  public:
+    REGS_FIELD(INEPTFSAV, uint16_t, 15, 0);   // place libre, en mots de 32 bits
+  };
+
+  class DIEPTXF : public Register32 {
+  public:
+    using Register32::Register32;
+    REGS_FIELD(INEPTXSA, uint16_t, 15, 0);
+    REGS_FIELD(INEPTXFD, uint16_t, 31, 16);
+  };
+
+  class DIEPEMPMSK : public Register32 {
+  public:
+    REGS_FIELD(INEPTXFEM, uint16_t, 15, 0);
+  };
+
+  class DEPINT : public Register32 {
+  public:
+    using Register32::Register32;
+    static constexpr uint32_t XFRC = 1 << 0;
+    static constexpr uint32_t TXFE = 1 << 7;
+  };
+
+  class DFIFO : public Register32 {
+  };
+
   constexpr OTG() {};
   REGS_REGISTER_AT(GAHBCFG, 0x008);
   REGS_REGISTER_AT(GUSBCFG, 0x00C);
@@ -188,6 +255,17 @@ public:
   constexpr volatile DIEPINT * DIEPINT(int i) const {
     return (class DIEPINT *)(Base() + 0x908 + i*0x20);
   }
+  REGS_REGISTER_AT(DIEPEMPMSK, 0x834);
+  constexpr volatile class DIEPCTL * DIEPCTL(int i) const { return (class DIEPCTL *)(Base() + 0x900 + i*0x20); }
+  constexpr volatile class DEPINT * DIEPINTRaw(int i) const { return (class DEPINT *)(Base() + 0x908 + i*0x20); }
+  constexpr volatile class DEPTSIZ * DIEPTSIZ(int i) const { return (class DEPTSIZ *)(Base() + 0x910 + i*0x20); }
+  constexpr volatile class DTXFSTS * DTXFSTS(int i) const { return (class DTXFSTS *)(Base() + 0x918 + i*0x20); }
+  constexpr volatile class DOEPCTL * DOEPCTL(int i) const { return (class DOEPCTL *)(Base() + 0xB00 + i*0x20); }
+  constexpr volatile class DEPINT * DOEPINTRaw(int i) const { return (class DEPINT *)(Base() + 0xB08 + i*0x20); }
+  constexpr volatile class DEPTSIZ * DOEPTSIZ(int i) const { return (class DEPTSIZ *)(Base() + 0xB10 + i*0x20); }
+  // FIFO d'émission de l'endpoint i >= 1
+  constexpr volatile class DIEPTXF * DIEPTXF(int i) const { return (class DIEPTXF *)(Base() + 0x104 + (i - 1)*4); }
+  constexpr volatile class DFIFO * DFIFO(int i) const { return (class DFIFO *)(Base() + 0x1000 + i*0x1000); }
 private:
   constexpr uint32_t Base() const {
     return 0x50000000;

@@ -52,8 +52,11 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT):
         _log(f"pi-sim écoute sur {link.address[0]}:{link.address[1]} "
              "(lancer le simulateur et ouvrir Discussion)")
     else:
-        link = UsbHostLink(session, log=_log)
-        _log("pi-sim cherche la calculatrice en USB (ouvrir Discussion)")
+        # usb : bulk si la calculatrice l'offre, sinon endpoint 0 ; ep0 ou bulk : forcé
+        mode = {"usb": "auto", "ep0": "ep0", "bulk": "bulk"}[kind]
+        link = UsbHostLink(session, log=_log, mode=mode)
+        forced = "" if mode == "auto" else f", {kind} forcé"
+        _log(f"pi-sim cherche la calculatrice en USB{forced} (ouvrir l'app)")
     return link, session
 
 
@@ -195,10 +198,10 @@ def run_bench(args) -> int:
 
 
 def run(args) -> int:
-    if args.link == "tcp":
+    if args.command == "tcp":
         link, session = _open("tcp", args.host, args.port)
     else:
-        link, session = _open("usb")
+        link, session = _open(args.link)
 
     lines = queue.Queue()
     if not args.no_input:
@@ -285,10 +288,12 @@ def main(argv=None) -> int:
     tcp = sub.add_parser("tcp", parents=[common], help="avec le simulateur, en TCP")
     tcp.add_argument("--host", default=DEFAULT_HOST)
     tcp.add_argument("--port", type=int, default=DEFAULT_PORT)
-    sub.add_parser("usb", parents=[common], help="avec la vraie calculatrice, en USB")
+    LINK_HELP = ("usb (vraie calculatrice : endpoints bulk s'ils existent, sinon endpoint 0 ; "
+                 "par défaut), ep0 ou bulk (USB, transport forcé), tcp (simulateur)")
+    usb = sub.add_parser("usb", parents=[common], help="avec la vraie calculatrice, en USB")
+    usb.add_argument("--link", choices=["usb", "ep0", "bulk"], default="usb", help=LINK_HELP)
     measure = sub.add_parser("bench", help="mesurer latence et débit de la liaison")
-    measure.add_argument("--link", choices=["usb", "tcp"], default="usb",
-                         help="usb (vraie calculatrice, par défaut) ou tcp (simulateur)")
+    measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp"], default="usb", help=LINK_HELP)
     measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
     measure.add_argument("--duration", type=float, default=10.0,
                          help="durée de chaque mesure de débit, en s (10)")
@@ -298,8 +303,8 @@ def main(argv=None) -> int:
     measure.add_argument("--port", type=int, default=DEFAULT_PORT)
 
     link_options = argparse.ArgumentParser(add_help=False)
-    link_options.add_argument("--link", choices=["usb", "tcp"], default="usb",
-                              help="usb (vraie calculatrice, par défaut) ou tcp (simulateur)")
+    link_options.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp"], default="usb",
+                              help=LINK_HELP)
     link_options.add_argument("--host", default=DEFAULT_HOST)
     link_options.add_argument("--port", type=int, default=DEFAULT_PORT)
     link_options.add_argument("--timeout", type=float, default=15.0,
@@ -347,7 +352,8 @@ def main(argv=None) -> int:
         if args.command == "get":
             args.operands = [args.name, args.destination] + (["--crlf"] if args.crlf else [])
         return run_files(args)
-    args.link = args.command
+    if args.command == "tcp":
+        args.link = "tcp"
     return run(args)
 
 

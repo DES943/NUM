@@ -96,7 +96,7 @@ ISR InitialisationVector[INITIALISATION_VECTOR_SIZE]
   0, // BXCAN2 RX0 interrupt
   0, // BXCAN2 RX1 interrupt
   0, // CAN2 SCE interrupt
-  0, // USB On The Go FS global interrupt
+  isr_usb_otg_fs, // USB On The Go FS global interrupt (NUM Link, ion/src/device/shared/usb/link.cpp)
   0, // DMA2 Stream5 global interrupts
   0, // DMA2 Stream6 global interrupt
   0, // DMA2 Stream7 global interrupt

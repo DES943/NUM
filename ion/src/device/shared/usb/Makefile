@@ -35,6 +35,7 @@ ion_device_usb_src += $(addprefix ion/src/device/shared/usb/stack/descriptor/, \
 # (sans la partie DFU), pour la liaison avec le module (docs/protocole.md, §6).
 ion_device_src += $(addsuffix :-usbxip,$(addprefix ion/src/device/shared/usb/, \
   link.cpp \
+  link_buffer.cpp \
   link_device.cpp \
 ))
 ion_device_src += $(addsuffix :-usbxip,$(filter-out %/calculator.cpp %/dfu_interface.cpp,$(ion_device_usb_src)))

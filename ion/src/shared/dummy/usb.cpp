@@ -43,6 +43,7 @@ void countDisplayWait(unsigned int) {}
 bool hostIsConnected() { return sActive; }
 bool write(const unsigned char *, unsigned int) { return false; }
 unsigned int writeSpace() { return 0; }
+unsigned int pendingBytes() { return 0; }
 unsigned int read(unsigned char *, unsigned int) { return 0; }
 void flush() {}
 }

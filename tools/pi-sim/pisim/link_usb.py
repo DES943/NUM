@@ -1,35 +1,53 @@
 """Liaison USB (docs/protocole.md, §6) : pi-sim est l'hôte, la calculatrice
-le périphérique NUM Link (VID 0x0483, PID 0xC4A7, bcdDevice 0x0200).
+le périphérique NUM Link (VID 0x0483, PID 0xC4A7).
 
-Tout passe par des requêtes de contrôle « vendeur » sur l'endpoint 0 :
-  0x70 ÉCRIRE (OUT) : une ou plusieurs trames entières, au plus 2048 octets ;
-  0x71 LIRE   (IN)  : zéro, une ou plusieurs trames entières ;
-  0x72 ÉTAT   (IN)  : 8 octets (version, drapeaux, place libre, en attente,
-                      lots refusés).
+Deux transports, choisis à l'ouverture (`mode`) :
 
-La calculatrice sert sa pile USB toutes les millisecondes pendant qu'une
-application ouvre la liaison : une requête peut attendre un peu, ce n'est pas
-une erreur. Tout est non bloquant du point de vue de la boucle principale :
-poll() fait au plus un échange, à la cadence du §6.3.
+- **bulk** (v2, bcdDevice 0x0300, §6.5) : les trames bout à bout dans deux
+  endpoints bulk de 64 octets, 0x01 (vers la calculatrice) et 0x81. Un fil
+  lit 0x81 en continu, un autre écrit des lots de trames sur 0x01 ; le
+  contrôle de flux est celui de l'USB (la calculatrice répond NAK quand son
+  tampon est plein). Rien n'est perdu ni coupé : le flux se découpe en
+  trames comme en TCP.
+- **ep0** (v1, bcdDevice 0x0200, ou forcé) : requêtes de contrôle
+  « vendeur » sur l'endpoint 0 :
+    0x70 ÉCRIRE (OUT) : une ou plusieurs trames entières, au plus 2048 octets ;
+    0x71 LIRE   (IN)  : zéro, une ou plusieurs trames entières ;
+    0x72 ÉTAT   (IN)  : 8 octets (version, drapeaux, place libre, en attente,
+                        lots refusés).
+  Regroupement (§6.3) : chaque ÉCRIRE emporte toutes les trames en attente
+  qui tiennent, chaque LIRE rend tout ce que la calculatrice a préparé ; ÉTAT
+  n'est demandé que si la place libre estimée ne suffit pas.
 
-Regroupement (§6.3) : chaque ÉCRIRE emporte toutes les trames en attente qui
-tiennent (jusqu'à 2048 octets), canal 3 compris, et chaque LIRE rend tout ce
-que la calculatrice a préparé. ÉTAT n'est demandé que si la place libre
-estimée ne suffit pas : un échange courant coûte deux requêtes, pas trois.
+`auto` (par défaut) prend le bulk si la calculatrice l'offre, sinon
+l'endpoint 0. Tout est non bloquant du point de vue de la boucle
+principale : poll() fait au plus un échange.
 """
 
 from collections import deque
 import sys
+import threading
 import time
 
 VENDOR_ID = 0x0483
 PRODUCT_ID = 0xC4A7
-BCD_LINK_V1 = 0x0200       # 0x0100 = ancien Chat texte
+BCD_LINK_V1 = 0x0200       # endpoint 0 seul (0x0100 = ancien Chat texte)
+BCD_LINK_V2 = 0x0300       # + endpoints bulk
+SUPPORTED_BCD = (BCD_LINK_V1, BCD_LINK_V2)
+MODES = ("auto", "ep0", "bulk")
 
 REQUEST_WRITE = 0x70
 REQUEST_READ = 0x71
 REQUEST_STATUS = 0x72
 MAX_TRANSFER = 2048
+
+BULK_OUT = 0x01
+BULK_IN = 0x81
+BULK_BATCH = 4096          # octets de trames par écriture bulk
+BULK_READ_SIZE = 16384     # une lecture rend un transfert de la calculatrice (4095 au plus)
+BULK_READ_TIMEOUT_MS = 100
+BULK_WRITE_TIMEOUT_MS = 3000
+BULK_KEEPALIVE = 0.25      # s sans écriture : paquet vide (la calculatrice sait qu'on est là)
 
 REQUEST_TIMEOUT_MS = 500
 ACTIVE_PERIOD = 0.001      # lien actif : on interroge toutes les millisecondes
@@ -52,11 +70,14 @@ def count_frames(data: bytes) -> int:
 
 
 class UsbStats:
-    """Compteurs cumulés des requêtes, pour le banc de mesure."""
+    """Compteurs cumulés des requêtes, pour le banc de mesure. En bulk,
+    « write » et « read » sont les écritures sur 0x01 et les lectures non
+    vides de 0x81."""
 
     NAMES = ("write", "read", "status")
 
-    def __init__(self):
+    def __init__(self, transport="ep0"):
+        self.transport = transport
         self.exchanges = 0                       # appels qui ont fait au moins une requête
         self.requests = {name: 0 for name in self.NAMES}
         self.seconds = {name: 0.0 for name in self.NAMES}
@@ -64,40 +85,51 @@ class UsbStats:
         self.frames_written = 0
         self.frames_read = 0
         self.empty_reads = 0
+        self.bytes_written = 0
+        self.bytes_read = 0
+        self._lock = threading.Lock()
 
     def note(self, name: str, seconds: float) -> None:
-        self.requests[name] += 1
-        self.seconds[name] += seconds
-        self.longest[name] = max(self.longest[name], seconds)
+        with self._lock:
+            self.requests[name] += 1
+            self.seconds[name] += seconds
+            self.longest[name] = max(self.longest[name], seconds)
 
     def copy(self) -> "UsbStats":
-        other = UsbStats()
-        other.exchanges = self.exchanges
-        other.requests = dict(self.requests)
-        other.seconds = dict(self.seconds)
-        other.longest = dict(self.longest)
-        other.frames_written = self.frames_written
-        other.frames_read = self.frames_read
-        other.empty_reads = self.empty_reads
+        other = UsbStats(self.transport)
+        with self._lock:
+            other.exchanges = self.exchanges
+            other.requests = dict(self.requests)
+            other.seconds = dict(self.seconds)
+            other.longest = dict(self.longest)
+            other.frames_written = self.frames_written
+            other.frames_read = self.frames_read
+            other.empty_reads = self.empty_reads
+            other.bytes_written = self.bytes_written
+            other.bytes_read = self.bytes_read
         return other
 
     def mark(self) -> "UsbStats":
         """Début d'une mesure : remet les maxima à zéro et rend un relevé à
         passer ensuite à since()."""
-        self.longest = {name: 0.0 for name in self.NAMES}
+        with self._lock:
+            self.longest = {name: 0.0 for name in self.NAMES}
         return self.copy()
 
     def since(self, before: "UsbStats") -> "UsbStats":
         """Différence avec un relevé de mark() (maxima depuis ce relevé)."""
-        delta = UsbStats()
-        delta.exchanges = self.exchanges - before.exchanges
+        now = self.copy()
+        delta = UsbStats(self.transport)
+        delta.exchanges = now.exchanges - before.exchanges
         for name in self.NAMES:
-            delta.requests[name] = self.requests[name] - before.requests[name]
-            delta.seconds[name] = self.seconds[name] - before.seconds[name]
-            delta.longest[name] = self.longest[name]
-        delta.frames_written = self.frames_written - before.frames_written
-        delta.frames_read = self.frames_read - before.frames_read
-        delta.empty_reads = self.empty_reads - before.empty_reads
+            delta.requests[name] = now.requests[name] - before.requests[name]
+            delta.seconds[name] = now.seconds[name] - before.seconds[name]
+            delta.longest[name] = now.longest[name]
+        delta.frames_written = now.frames_written - before.frames_written
+        delta.frames_read = now.frames_read - before.frames_read
+        delta.empty_reads = now.empty_reads - before.empty_reads
+        delta.bytes_written = now.bytes_written - before.bytes_written
+        delta.bytes_read = now.bytes_read - before.bytes_read
         return delta
 
 
@@ -211,14 +243,26 @@ class PyUsbDevice:
             device.set_configuration()
         except Exception:
             pass                # déjà configurée (cas normal sous Windows)
+        self._claimed = False
         try:
             usb.util.claim_interface(device, 0)
+            self._claimed = True
         except Exception:
             pass                # pas indispensable pour l'endpoint 0
 
     @property
     def bcd_device(self) -> int:
         return self._device.bcdDevice
+
+    @property
+    def has_bulk(self) -> bool:
+        """L'interface 0 a-t-elle les endpoints 0x81 et 0x01 (v2) ?"""
+        try:
+            interface = self._device.get_active_configuration()[(0, 0)]
+            addresses = {endpoint.bEndpointAddress for endpoint in interface}
+        except Exception:
+            return False
+        return BULK_IN in addresses and BULK_OUT in addresses and self._claimed
 
     def _call(self, *args):
         import usb.core
@@ -235,11 +279,138 @@ class PyUsbDevice:
     def ctrl_out(self, request: int, data: bytes) -> None:
         self._call(0x40, request, 0, 0, data)
 
+    def bulk_read(self, size: int, timeout_ms: int) -> bytes:
+        import usb.core
+        try:
+            return bytes(self._device.read(BULK_IN, size, timeout=timeout_ms))
+        except usb.core.USBTimeoutError as error:
+            raise UsbTimeout() from error
+        except usb.core.USBError as error:
+            raise UsbGone(str(error)) from error
+
+    def bulk_write(self, data: bytes, timeout_ms: int) -> int:
+        import usb.core
+        try:
+            return self._device.write(BULK_OUT, data, timeout=timeout_ms)
+        except usb.core.USBTimeoutError as error:
+            raise UsbTimeout() from error
+        except usb.core.USBError as error:
+            raise UsbGone(str(error)) from error
+
     def close(self) -> None:
         try:
             self._usb_util.dispose_resources(self._device)
         except Exception:
             pass
+
+
+class BulkChannel:
+    """Les deux endpoints bulk, chacun servi par son fil : le fil de lecture
+    garde une lecture de 0x81 toujours en cours (la calculatrice envoie dès
+    qu'elle a quelque chose), le fil d'écriture envoie le lot confié par
+    submit(). La boucle principale ne bloque jamais."""
+
+    def __init__(self, device, stats: UsbStats, clock=time.perf_counter):
+        self._device = device
+        self._stats = stats
+        self._clock = clock
+        self._received = deque()
+        self._lock = threading.Lock()
+        self._outgoing = None
+        self._wake = threading.Event()
+        self._stop = False
+        self._writing = False
+        self._zlp_ok = True
+        self.error = None          # message, si la calculatrice a disparu
+        self.write_timeouts = 0
+        self._threads = [threading.Thread(target=self._read_loop, daemon=True),
+                         threading.Thread(target=self._write_loop, daemon=True)]
+        for thread in self._threads:
+            thread.start()
+
+    @property
+    def busy(self) -> bool:
+        """Un lot est en cours d'écriture."""
+        return self._writing
+
+    def submit(self, data: bytes) -> None:
+        assert not self._writing
+        self._outgoing = data
+        self._writing = True
+        self._wake.set()
+
+    def take_received(self) -> list:
+        with self._lock:
+            chunks = list(self._received)
+            self._received.clear()
+        return chunks
+
+    def stop(self) -> None:
+        self._stop = True
+        self._wake.set()
+        for thread in self._threads:
+            thread.join(timeout=0.5)
+
+    def _read_loop(self) -> None:
+        while not self._stop:
+            start = self._clock()
+            try:
+                data = self._device.bulk_read(BULK_READ_SIZE, BULK_READ_TIMEOUT_MS)
+            except UsbTimeout:
+                continue           # rien à lire : on relance la lecture
+            except UsbGone as error:
+                if not self._stop:
+                    self.error = str(error)
+                return
+            except Exception as error:   # fil : rien ne doit s'échapper
+                if not self._stop:
+                    self.error = str(error)
+                return
+            if data:
+                self._stats.note("read", self._clock() - start)
+                self._stats.bytes_read += len(data)
+                with self._lock:
+                    self._received.append(data)
+
+    def _write_loop(self) -> None:
+        while not self._stop:
+            self._wake.wait(0.1)
+            self._wake.clear()
+            if self._stop or not self._writing:
+                continue
+            data = self._outgoing
+            start = self._clock()
+            try:
+                if data:
+                    self._device.bulk_write(data, BULK_WRITE_TIMEOUT_MS)
+                    self._stats.note("write", self._clock() - start)
+                    self._stats.bytes_written += len(data)
+                else:
+                    self._keepalive()
+            except UsbTimeout:
+                # Calculatrice bloquée 3 s : le lot est perdu (le canal 1
+                # renverra le sien, le décodeur se resynchronise)
+                self.write_timeouts += 1
+            except Exception as error:
+                if not self._stop:
+                    self.error = str(error)
+                self._writing = False
+                return
+            self._outgoing = None
+            self._writing = False
+
+    def _keepalive(self) -> None:
+        """Paquet vide ; si le pilote le refuse, un octet nul, que le
+        décodeur de la calculatrice saute."""
+        if self._zlp_ok:
+            try:
+                self._device.bulk_write(b"", BULK_WRITE_TIMEOUT_MS)
+                return
+            except UsbTimeout:
+                raise
+            except UsbGone:
+                self._zlp_ok = False
+        self._device.bulk_write(b"\x00", BULK_WRITE_TIMEOUT_MS)
 
 
 def _backend():
@@ -271,8 +442,15 @@ def find_calculator(log):
 
 
 class UsbHostLink:
-    def __init__(self, session, log=None, clock=time.monotonic, finder=None):
+    def __init__(self, session, log=None, clock=time.monotonic, finder=None, mode="auto"):
+        if mode not in MODES:
+            raise ValueError(mode)
         self.session = session
+        self.mode = mode
+        self.transport = None      # "bulk" ou "ep0" une fois ouverte
+        self._bulk = None
+        self._in_flight = 0        # trames du lot bulk en cours d'écriture
+        self._last_write = 0.0
         self._log = log or (lambda message: None)
         self._clock = clock
         self._finder = finder or (lambda: find_calculator(self._log))
@@ -305,11 +483,18 @@ class UsbHostLink:
     def close_client(self) -> None:
         """Session perdue ou fermée : on lâche la calculatrice et on la
         rouvrira dans 1 s, ce qui renverra un HELLO neuf."""
+        self._release()
+        self._frames.clear()
+        self._retry_at = self._clock() + RETRY_PERIOD
+
+    def _release(self) -> None:
+        if self._bulk is not None:
+            self._bulk.stop()
+            self._bulk = None
         if self._device is not None:
             self._device.close()
             self._device = None
-        self._frames.clear()
-        self._retry_at = self._clock() + RETRY_PERIOD
+        self._in_flight = 0
 
     def close(self) -> None:
         self.close_client()
@@ -320,8 +505,10 @@ class UsbHostLink:
 
     @property
     def queued_frames(self) -> int:
-        """Trames en attente d'écriture vers la calculatrice."""
-        return len(self._frames)
+        """Trames en attente d'écriture vers la calculatrice (en bulk, y
+        compris le lot en cours d'écriture)."""
+        in_flight = self._in_flight if self._bulk is not None and self._bulk.busy else 0
+        return len(self._frames) + in_flight
 
     def drop_queued(self) -> None:
         self._frames.clear()
@@ -334,6 +521,9 @@ class UsbHostLink:
             if now >= self._retry_at:
                 self._retry_at = now + RETRY_PERIOD
                 self._open()
+            return
+        if self._bulk is not None:
+            self._bulk_poll(now)
             return
         if now < self._next_poll and not self._frames and not self.always_active:
             return
@@ -355,29 +545,85 @@ class UsbHostLink:
                 self._warned_missing = True
             return
         self._warned_missing = False
-        if device.bcd_device != BCD_LINK_V1:
+        bcd = device.bcd_device
+        if bcd not in SUPPORTED_BCD:
             if not self._warned_old:
-                self._log(f"calculatrice trouvée, mais protocole 0x{device.bcd_device:04x} : "
+                self._log(f"calculatrice trouvée, mais protocole 0x{bcd:04x} : "
                           "mettre à jour l'OS NUM (slot A)")
                 self._warned_old = True
             device.close()
             return
+        bulk = bcd >= BCD_LINK_V2 and device.has_bulk
+        if self.mode == "bulk" and not bulk:
+            if not self._warned_old:
+                self._log("la calculatrice n'offre pas les endpoints bulk "
+                          f"(protocole 0x{bcd:04x}) : mettre à jour l'OS NUM (slot A) "
+                          "ou lancer avec --link ep0")
+                self._warned_old = True
+            device.close()
+            return
         self._device = device
+        self.transport = "bulk" if bulk and self.mode != "ep0" else "ep0"
+        self.stats.transport = self.transport
         self._frames.clear()
         self._rejected = 0
         self._free = 0
+        self._in_flight = 0
         self._last_traffic = self._clock()   # poignée de main au rythme rapide
-        self._log("liaison USB ouverte avec la calculatrice")
+        self._last_write = self._clock()
+        if self.transport == "bulk":
+            self._bulk = BulkChannel(device, self.stats)
+            # Premier paquet : la calculatrice passe en mode bulk
+            self._bulk.submit(b"")
+        self._log(f"liaison USB ouverte avec la calculatrice ({self.describe()})")
         self.session.link_opened()
+
+    def describe(self) -> str:
+        if self.transport == "bulk":
+            return "endpoints bulk"
+        if self.transport == "ep0":
+            return "endpoint 0"
+        return "pas encore ouverte"
 
     def _drop(self, reason: str) -> None:
         self._log(reason)
-        if self._device is not None:
-            self._device.close()
-            self._device = None
+        self._release()
         self._frames.clear()
         self._retry_at = self._clock() + RETRY_PERIOD
         self.session.link_closed()
+
+    def _bulk_poll(self, now: float) -> None:
+        bulk = self._bulk
+        if bulk.error is not None:
+            self._drop(f"calculatrice déconnectée ({bulk.error})")
+            return
+        chunks = bulk.take_received()
+        if chunks:
+            self.stats.exchanges += 1
+            self._last_traffic = now
+            for chunk in chunks:
+                self.session.feed(chunk)
+                if self._bulk is None:
+                    return         # session perdue pendant feed
+        if bulk.write_timeouts:
+            self.timeouts += bulk.write_timeouts
+            bulk.write_timeouts = 0
+        if bulk.busy:
+            return
+        if self._frames:
+            taken = self._frames.take(BULK_BATCH)
+            if taken:
+                batch = b"".join(frame for _, frame in taken)
+                self._in_flight = len(taken)
+                self.stats.frames_written += len(taken)
+                bulk.submit(batch)
+                self._last_write = now
+                if carries_data(batch):
+                    self._last_traffic = now
+                return
+        if now - self._last_write >= BULK_KEEPALIVE:
+            bulk.submit(b"")
+            self._last_write = now
 
     def _request(self, name: str, call, *args):
         start = time.perf_counter()

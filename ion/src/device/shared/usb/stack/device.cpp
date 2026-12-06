@@ -32,43 +32,15 @@ void Device::poll() {
    * If the Rx FIFO is not empty, there is a SETUP or OUT transaction.
    * The interrupt is done AFTER THE HANSDHAKE of the transaction. */
   if (intsts.getRXFLVL()) {
-    class OTG::GRXSTSP grxstsp(OTG.GRXSTSP()->get());
-
-    // Store the packet status
-    OTG::GRXSTSP::PKTSTS pktsts = grxstsp.getPKTSTS();
-
-    // We only use endpoint 0
-    assert(grxstsp.getEPNUM() == 0);
-
-    if (pktsts == OTG::GRXSTSP::PKTSTS::OutTransferCompleted || pktsts == OTG::GRXSTSP::PKTSTS::SetupTransactionCompleted) {
-      // There is no data associated with this interrupt.
+    uint32_t status = OTG.GRXSTSP()->get();
+    class OTG::GRXSTSP grxstsp(status);
+    if (grxstsp.getEPNUM() != 0) {
+      // NUM Link v2 : endpoint bulk (le DFU n'en a pas)
+      OTG::GRXSTSP::PKTSTS pktsts = grxstsp.getPKTSTS();
+      processOutPacket(grxstsp.getEPNUM(), pktsts == OTG::GRXSTSP::PKTSTS::OutReceived, grxstsp.getBCNT());
+    } else if (!processEndpoint0RxEntry(status)) {
       return;
     }
-
-    assert(pktsts != OTG::GRXSTSP::PKTSTS::GlobalOutNAK);
-    /* We did not enable the GONAKEFFM (Global OUT NAK effective mask) bit in
-     * GINTSTS, so we should never get this interrupt. */
-
-    assert(pktsts == OTG::GRXSTSP::PKTSTS::OutReceived || pktsts == OTG::GRXSTSP::PKTSTS::SetupReceived);
-
-    TransactionType type = (pktsts == OTG::GRXSTSP::PKTSTS::OutReceived) ? TransactionType::Out : TransactionType::Setup;
-
-    if (type == TransactionType::Setup && OTG.DIEPTSIZ0()->getPKTCNT()) {
-      // SETUP received but there is a packet in the Tx FIFO. Flush it.
-      m_ep0.flushTxFifo();
-    }
-
-    // Save the received packet byte count
-    m_ep0.setReceivedPacketSize(grxstsp.getBCNT());
-
-    if (type == TransactionType::Setup) {
-      m_ep0.readAndDispatchSetupPacket();
-    } else {
-      assert(type == TransactionType::Out);
-      m_ep0.processOUTpacket();
-    }
-
-    m_ep0.discardUnreadData();
   }
 
   // Handle USB RESET. ENUMDNE = **SPEED** Enumeration Done
@@ -84,6 +56,56 @@ void Device::poll() {
     /* In setup(), we should set the MPSIZ field in OTG_DIEPCTL0 to the maximum
      * packet size depending on the enumeration speed (found in OTG_DSTS). We
      * should always get FullSpeed, so we set the packet size accordingly. */
+    busReset();
+  }
+
+  pollEndpoints();
+}
+
+bool Device::processEndpoint0RxEntry(uint32_t status) {
+  class OTG::GRXSTSP grxstsp(status);
+
+  // Store the packet status
+  OTG::GRXSTSP::PKTSTS pktsts = grxstsp.getPKTSTS();
+
+  if (pktsts == OTG::GRXSTSP::PKTSTS::OutTransferCompleted || pktsts == OTG::GRXSTSP::PKTSTS::SetupTransactionCompleted) {
+    // There is no data associated with this interrupt.
+    return false;
+  }
+
+  assert(pktsts != OTG::GRXSTSP::PKTSTS::GlobalOutNAK);
+  /* We did not enable the GONAKEFFM (Global OUT NAK effective mask) bit in
+   * GINTSTS, so we should never get this interrupt. */
+
+  assert(pktsts == OTG::GRXSTSP::PKTSTS::OutReceived || pktsts == OTG::GRXSTSP::PKTSTS::SetupReceived);
+
+  TransactionType type = (pktsts == OTG::GRXSTSP::PKTSTS::OutReceived) ? TransactionType::Out : TransactionType::Setup;
+
+  if (type == TransactionType::Setup && OTG.DIEPTSIZ0()->getPKTCNT()) {
+    // SETUP received but there is a packet in the Tx FIFO. Flush it.
+    m_ep0.flushTxFifo();
+  }
+
+  // Save the received packet byte count
+  m_ep0.setReceivedPacketSize(grxstsp.getBCNT());
+
+  if (type == TransactionType::Setup) {
+    m_ep0.readAndDispatchSetupPacket();
+  } else {
+    assert(type == TransactionType::Out);
+    m_ep0.processOUTpacket();
+  }
+
+  m_ep0.discardUnreadData();
+  return true;
+}
+
+void Device::processOutPacket(uint8_t endpoint, bool dataReceived, uint16_t byteCount) {
+  // Pas d'endpoint >= 1 : on vide le FIFO de ce paquet
+  if (dataReceived) {
+    for (int i = 0; i < byteCount; i += 4) {
+      OTG.DFIFO0()->get();
+    }
   }
 }
 
