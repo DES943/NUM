@@ -72,6 +72,18 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT):
     return link, session
 
 
+def split_command(text: str) -> list:
+    """Mots d'une commande de la console (/send, /get…). Les \\ des chemins
+    Windows restent tels quels (shlex.split les prenait pour des
+    échappements : C:\\a\\b.py devenait C:ab.py) ; un chemin avec espace ou
+    apostrophe se met entre guillemets doubles."""
+    lexer = shlex.shlex(text, posix=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""
+    return list(lexer)
+
+
 def _progress(what: str):
     """Affiche l'avancement d'un transfert (une ligne qui se réécrit)."""
     state = {"last": 0.0, "start": time.monotonic()}
@@ -324,7 +336,7 @@ def run(args) -> int:
                 break
             if line.startswith("/"):
                 try:
-                    words = shlex.split(line[1:])
+                    words = split_command(line[1:])
                 except ValueError as error:
                     _log(f"commande illisible : {error}")
                     continue
@@ -351,7 +363,7 @@ def run(args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pisim", description=__doc__.splitlines()[0])
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--echo", action="store_true", help="répondre « Echo: … » à chaque message")
@@ -472,7 +484,11 @@ def main(argv=None) -> int:
     streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     streaming.add_argument("--bench", action="store_true", help="chaque format pendant 10 s, puis un tableau")
     streaming.add_argument("--bench-seconds", type=float, default=10.0, help="durée par format pour --bench (10)")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     meter.warn = _log                   # une mesure impossible : un avertissement, une fois
     try:
         return _dispatch(args)

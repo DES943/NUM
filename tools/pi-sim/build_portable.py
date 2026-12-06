@@ -12,14 +12,21 @@ Bibliothèque standard seulement. Le script :
 - télécharge les roues Windows (pip download --platform win_amd64
   --only-binary=:all:) de pyusb, libusb-package, lz4, Pillow et av, et les
   extrait dans python\\Lib\\site-packages ;
-- copie pisim\\ et samples\\, crée videos\\ et les lanceurs .bat ;
+- copie pisim\\ et samples\\, crée videos\\, les lanceurs .bat, AIDE.txt
+  (tools/pi-sim/AIDE.md en texte simple) et LISEZMOI.txt ;
 - affiche la taille finale.
+
+--maj : si le dossier contient déjà Python et les bibliothèques voulus
+(fiche python\\num-portable.json : même version de Python, même liste que
+requirements.txt), seuls pisim\\, samples\\, les .bat et la documentation
+sont recopiés, en quelques secondes ; sinon, le script dit pourquoi et
+refait tout.
 
 Dossier produit :
     NUM-Link-Portable\\
       python\\            Python embarqué et bibliothèques
       pisim\\  samples\\  videos\\ (vos films ; jamais effacé)
-      pisim.bat  Console.bat  Discussion.bat  Videos.bat  LISEZMOI.txt
+      pisim.bat  Console.bat  Discussion.bat  Videos.bat  AIDE.txt  LISEZMOI.txt
 
 Refaire le dossier au même endroit remplace tout sauf videos\\. Un dossier
 non vide qui n'a pas été fait par ce script n'est jamais touché.
@@ -52,6 +59,10 @@ API = "https://www.python.org/api/v2/downloads/"
 EXTRA_PACKAGES = ["av"]             # facultatif dans requirements.txt, voulu ici
 SKIPPED_PACKAGES = {"pytest"}
 MARKER = "LISEZMOI.txt"
+HELP_SOURCE = os.path.join(HERE, "AIDE.md")
+HELP_NAME = "AIDE.txt"
+MANIFEST = os.path.join("python", "num-portable.json")   # ce qu'il y a dans python\\
+MANIFEST_VERSION = 1
 KEPT = {"videos"}                   # jamais effacé en refaisant le dossier
 
 
@@ -213,7 +224,7 @@ def prepare_destination(dest):
                              "choisir un autre dossier")
         log(f"{dest} existe déjà : remplacé, sauf videos\\")
         for name in os.listdir(dest):
-            if name in KEPT:
+            if name in KEPT or name == MARKER:      # réécrit à la fin : une reconstruction interrompue se relance
                 continue
             path = os.path.join(dest, name)
             if os.path.isdir(path) and not os.path.islink(path):
@@ -255,6 +266,8 @@ README = """NUM Link portable : pi-sim pour Windows 10/11 x64, sans installation
 ni droits administrateur. Fait par tools/pi-sim/build_portable.py
 (Python {version}).
 
+Mode d'emploi complet, commandes et erreurs : AIDE.txt.
+
 Double-clic :
   Discussion.bat   chat avec l'app Discussion de la calculatrice (USB)
   Videos.bat       bibliothèque pour l'app Vidéo (samples\\ et videos\\)
@@ -274,11 +287,125 @@ calculatrice. Ne pas débrancher la clé pendant que pi-sim tourne.
 
 
 def write_launchers(dest, version):
+    """Les .bat, LISEZMOI.txt et AIDE.txt."""
     for name, text in LAUNCHERS.items():
         with open(os.path.join(dest, name), "w", encoding="ascii", newline="\r\n") as f:
             f.write(text)
     with open(os.path.join(dest, MARKER), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(README.format(version=version))
+    with open(HELP_SOURCE, encoding="utf-8") as f:
+        help_text = markdown_to_text(f.read())
+    with open(os.path.join(dest, HELP_NAME), "w", encoding="utf-8-sig", newline="\r\n") as f:
+        f.write(help_text)
+
+
+def _inline(text):
+    """Sans la mise en forme Markdown : `code`, **gras**."""
+    return text.replace("**", "").replace("`", "")
+
+
+def _cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def markdown_to_text(md):
+    """AIDE.md en texte simple pour le Bloc-notes : titres soulignés, plus
+    de ` ni de **, blocs de code en retrait, et chaque ligne d'un tableau
+    devient un petit bloc « Colonne : valeur » (un tableau large serait
+    illisible sans police à chasse fixe ni retour à la ligne)."""
+    out = []
+    lines = md.splitlines()
+    i = 0
+    in_code = False
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("```"):
+            in_code = not in_code
+            i += 1
+            continue
+        if in_code:
+            out.append("    " + line)
+            i += 1
+            continue
+        if line.startswith("|") and i + 1 < len(lines) and set(lines[i + 1].replace("|", "").strip()) <= set("-: "):
+            header = [_inline(c) for c in _cells(line)]
+            i += 2
+            while i < len(lines) and lines[i].startswith("|"):
+                cells = [_inline(c) for c in _cells(lines[i])]
+                for name, value in zip(header, cells):
+                    out.append(f"  {name} : {value}" if name else f"  {value}")
+                out.append("")
+                i += 1
+            continue
+        if line.startswith("#"):
+            title = _inline(line.lstrip("#").strip())
+            level = len(line) - len(line.lstrip("#"))
+            out.append(title.upper() if level <= 2 else title)
+            out.append(("=" if level <= 2 else "-") * len(title))
+            i += 1
+            continue
+        out.append(_inline(line))
+        i += 1
+    text = "\n".join(out).strip("\n") + "\n"
+    while "\n\n\n\n" in text:
+        text = text.replace("\n\n\n\n", "\n\n\n")
+    return text
+
+
+def wanted_manifest(version, packages):
+    return {"manifest": MANIFEST_VERSION, "python": version,
+            "packages": sorted(p.lower().replace(" ", "") for p in packages)}
+
+
+def write_manifest(dest, version, packages, wheels):
+    data = dict(wanted_manifest(version, packages), wheels=sorted(os.path.basename(w) for w in wheels))
+    with open(os.path.join(dest, MANIFEST), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+
+
+def update_refused(dest, version, packages):
+    """None si --maj suffit ; sinon pourquoi il faut tout refaire."""
+    if not os.path.isfile(os.path.join(dest, MARKER)):
+        return "pas de dossier portable ici"
+    path = os.path.join(dest, MANIFEST)
+    try:
+        with open(path, encoding="utf-8") as f:
+            have = json.load(f)
+    except FileNotFoundError:
+        return "pas de fiche python\\num-portable.json (dossier fait avant --maj)"
+    except (OSError, ValueError) as error:
+        return f"fiche python\\num-portable.json illisible ({error})"
+    want = wanted_manifest(version, packages)
+    if have.get("manifest") != MANIFEST_VERSION:
+        return "fiche d'un autre format"
+    if have.get("python") != version:
+        return f"Python {have.get('python')} sur la clé, {version} demandé"
+    if have.get("packages") != want["packages"]:
+        added = sorted(set(want["packages"]) - set(have.get("packages") or []))
+        removed = sorted(set(have.get("packages") or []) - set(want["packages"]))
+        change = ", ".join([f"+{p}" for p in added] + [f"-{p}" for p in removed])
+        return f"bibliothèques changées dans requirements.txt ({change})"
+    python = os.path.join(dest, "python")
+    pth = f"python{''.join(version.split('.')[:2])}._pth"
+    for needed in ("python.exe", pth, os.path.join("Lib", "site-packages")):
+        if not os.path.exists(os.path.join(python, needed)):
+            return f"python\\{needed} manque"
+    return None
+
+
+def update(dest, version):
+    """Recopie pisim\\, samples\\, les .bat et la documentation ; python\\
+    et videos\\ ne bougent pas."""
+    for name in ("pisim", "samples"):
+        path = os.path.join(dest, name)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+    for name in list(LAUNCHERS) + [HELP_NAME]:       # LISEZMOI.txt (MARKER) est réécrit, jamais ôté
+        path = os.path.join(dest, name)
+        if os.path.isfile(path):
+            os.remove(path)
+    copy_sources(dest)
+    write_launchers(dest, version)
 
 
 def folder_size(path):
@@ -292,17 +419,27 @@ def folder_size(path):
     return total
 
 
-def build(dest, version):
+def build(dest, version, maj=False):
     dest = os.path.abspath(dest)
+    packages = packages_from_requirements(os.path.join(HERE, "requirements.txt"))
+    if maj:
+        reason = update_refused(dest, version, packages)
+        if reason is None:
+            update(dest, version)
+            log(f"mis à jour : {dest} (pisim, samples, .bat, AIDE.txt, LISEZMOI.txt ; Python {version} gardé)")
+            log(f"taille : {folder_size(dest) / 1e6:.0f} Mo")
+            return folder_size(dest)
+        log(f"--maj impossible : {reason}. Reconstruction complète.")
     prepare_destination(dest)
     with tempfile.TemporaryDirectory(prefix="num-portable-") as work:
         python = os.path.join(dest, "python")
         install_python(version, python, work)
         site_packages = os.path.join(python, "Lib", "site-packages")
-        packages = packages_from_requirements(os.path.join(HERE, "requirements.txt"))
-        for wheel in download_wheels(packages, version, work):
+        wheels = download_wheels(packages, version, work)
+        for wheel in wheels:
             log(f"  {os.path.basename(wheel)}")
             extract_wheel(wheel, site_packages)
+        write_manifest(dest, version, packages, wheels)
     copy_sources(dest)
     write_launchers(dest, version)
     size = folder_size(dest)
@@ -317,9 +454,12 @@ def main(argv=None):
                         help="dossier à fabriquer (par défaut : dist\\NUM-Link-Portable)")
     parser.add_argument("--python", default=PYTHON_VERSION, metavar="X.Y.Z",
                         help=f"version de Python embarquée (par défaut : {PYTHON_VERSION}, testée)")
+    parser.add_argument("--maj", action="store_true",
+                        help="mise à jour rapide : pisim, samples, .bat et documentation seulement, "
+                             "si Python et les bibliothèques n'ont pas changé (sinon tout est refait)")
     args = parser.parse_args(argv)
     try:
-        build(args.destination, args.python)
+        build(args.destination, args.python, maj=args.maj)
     except BuildError as error:
         log(f"erreur : {error}")
         return 1

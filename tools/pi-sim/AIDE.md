@@ -1,0 +1,430 @@
+# Aide-mémoire NUM Link (pi-sim)
+
+pi-sim joue le rôle du module Raspberry Pi : il parle à la calculatrice NUM
+(slot A) par le câble USB, ou au simulateur par TCP. Cette aide existe en
+deux versions : tools/pi-sim/AIDE.md dans le dépôt, AIDE.txt sur la clé USB.
+
+
+## 1. Démarrage rapide
+
+1. Brancher la calculatrice (câble USB de données) sur le PC ou le Mac.
+2. Ouvrir l'app voulue sur la calculatrice : c'est elle qui ouvre la liaison.
+   Tant qu'aucune de ces apps n'est ouverte, pi-sim attend.
+3. Lancer pi-sim (voir le tableau ci-dessous).
+
+| Je veux…                         | App sur la calculatrice | Clé USB (double-clic) | Commande               |
+|----------------------------------|-------------------------|-----------------------|------------------------|
+| discuter                         | Discussion              | Discussion.bat        | `pisim usb`            |
+| envoyer ou lister des scripts    | Discussion              | Console.bat           | `pisim send a.py`      |
+| regarder des vidéos              | Vidéo                   | Videos.bat            | `pisim library`        |
+| jouer à Pong                     | Pong                    | Console.bat           | `pisim pong`           |
+| mesurer la liaison               | Discussion              | Console.bat           | `pisim bench`          |
+
+Dans le menu de la calculatrice : Discussion = touche 8 deux fois, Pong =
+touche 0 deux fois, Vidéo = touche 0, puis flèche droite et OK (11e app,
+sans chiffre).
+
+Écrire « pisim » dépend de l'endroit d'où on lance :
+
+- **Clé USB (Windows, sans installation)** : double-cliquer sur Console.bat,
+  puis taper `pisim usb`, `pisim library`… Les .bat Discussion et Videos
+  lancent directement la bonne commande.
+- **Windows avec Python installé** : dans `tools\pi-sim` du dépôt, remplacer
+  « pisim » par `py -m pisim` (exemple : `py -m pisim usb`). Installation
+  une fois : `py -m pip install --user -r requirements.txt`, plus
+  `py -m pip install --user av` pour les MP4.
+- **Mac** : dans `tools/pi-sim`, remplacer « pisim » par
+  `.venv/bin/python -m pisim` (exemple : `.venv/bin/python -m pisim usb`).
+  Installation une fois : `python3 -m venv .venv` puis
+  `.venv/bin/pip install -r requirements.txt` (et `av`).
+- **Raspberry Pi (plus tard)** : même chose que sur Mac, avec
+  `sudo apt install libusb-1.0-0` en plus.
+
+Avec le simulateur (Mac) au lieu de la vraie calculatrice : ajouter
+`--link tcp` (ou utiliser `pisim tcp` pour la discussion), puis ouvrir l'app
+dans le simulateur.
+
+Arrêter pi-sim : Ctrl+C (ou /quit dans la discussion, q dans Pong). Sur la
+calculatrice, Home quitte l'app et ferme la liaison proprement.
+
+
+## 2. Toutes les commandes
+
+Options communes aux commandes qui parlent à la calculatrice (sauf usb et
+tcp) :
+
+- `--link usb|ep0|bulk|tcp` : usb (défaut) prend les endpoints bulk si la
+  calculatrice les offre, sinon l'endpoint 0 ; ep0 ou bulk forcent l'un
+  ou l'autre (pour comparer) ; tcp = simulateur.
+- `--host 127.0.0.1` et `--port 5555` : adresse du simulateur (avec tcp).
+- `--timeout 15` (ls, send, get, rm seulement) : secondes d'attente de la
+  calculatrice.
+
+`pisim --help` et `pisim COMMANDE --help` listent tout.
+
+
+### Discussion
+
+**pisim usb** : chat avec la vraie calculatrice. App : Discussion.
+Chaque ligne tapée puis Entrée part vers la calculatrice ; les messages
+reçus s'affichent (`calculatrice : …`). Dans la console : `/ls [ext]`,
+`/send FICHIER [NOM]`, `/get NOM [DESTINATION] [--crlf]`, `/rm NOM`, `/quit`.
+Un chemin avec espace ou apostrophe se met entre guillemets doubles :
+`/send "C:\Mes scripts\l'essai.py" essai.py`.
+
+- `--echo` : répond « Echo: … » à chaque message.
+- `--say TEXTE` : envoie ce message dès la connexion (répétable).
+- `--no-input` : ne lit pas le clavier.
+- `--duration N` : s'arrête après N secondes (défaut : jamais).
+- `--link usb|ep0|bulk` (usb).
+
+```
+pisim usb
+pisim usb --say "Bonjour" --echo
+```
+
+**pisim tcp** : la même chose avec le simulateur (Mac). App : Discussion du
+simulateur. Mêmes options, plus `--host 127.0.0.1` et `--port 5555`. Si le
+port change, lancer le simulateur avec la variable `NUM_LINK_PORT`.
+
+```
+pisim tcp
+pisim tcp --port 6000
+```
+
+
+### Fichiers
+
+App : **Discussion** ouverte (le chat continue pendant un transfert). La
+calculatrice n'accepte que des scripts Python au nom valide : minuscules,
+chiffres et _, puis .py (`mon_script.py`). 64 Ko en tout pour tous les
+fichiers.
+
+**pisim ls [EXTENSION]** : liste les fichiers (taille, nom).
+```
+pisim ls
+pisim ls py
+```
+
+**pisim send FICHIER** : envoie un script (remplace celui qui a le même
+nom). `--name NOM` : nom sur la calculatrice (défaut : celui du fichier).
+Les fins de ligne Windows (CRLF) et le BOM sont convertis à la réception.
+```
+pisim send mon_script.py
+pisim send "C:\Mes scripts\Essai 2.py" --name essai2.py
+```
+
+**pisim get NOM [DESTINATION]** : récupère un fichier (défaut : NOM dans le
+dossier courant ; DESTINATION peut être un dossier). `--crlf` : fins de
+ligne Windows (défaut : LF, comme sur la calculatrice).
+```
+pisim get mon_script.py
+pisim get mon_script.py copie.py --crlf
+```
+
+**pisim rm NOM** : supprime un fichier.
+```
+pisim rm mon_script.py
+```
+
+
+### Vidéo
+
+App : **Vidéo**. Formats (`--format`) :
+
+- `160x120-palette` : 256 couleurs, agrandi ×2 (défaut quand le nom du
+  fichier ne dit rien).
+- `320x240-palette` : 256 couleurs, plein écran.
+- `160x120-16bits` : agrandi ×2.
+- `320x240-16bits` : plein écran, très lourd en USB.
+- `160x120-yuv420` et `320x240-yuv420` : couleurs vraies, environ 25 % de
+  moins que le 16 bits.
+
+Un nom de fichier qui contient le format (`film-320x240-256c.gif`,
+`film-160x120-16bits.png`) le donne ; `--format` l'impose.
+
+Options communes de video, library et stream :
+
+- `--format FORMAT` : voir ci-dessus.
+- `--delta` / `--no-delta` : n'envoyer que les tuiles qui ont changé
+  (défaut : oui pour video et library, non pour stream).
+- `--fps N` : images par seconde au plus (30).
+- `--dither bayer|none|fs` (video, library, prepare) : tramage des
+  formats 256 couleurs pour une source en couleurs vraies (bayer). Un GIF
+  garde ses couleurs.
+
+**pisim video FICHIER** : envoie une seule vidéo, sans liste (MP4, GIF, PNG
+animé, .numv ou dossier d'images). L'app attend le flux.
+
+- `--loop` : en boucle (défaut : une fois).
+- `--check` : vérifie seulement que le fichier est lisible ici, sans
+  calculatrice (décodeur, durée, format).
+- `--capture IMAGE.png` (avec --check) : source, avant et après, côte à
+  côte ; `--at S` : instant de la capture (0).
+
+```
+pisim video samples\test.gif --loop
+pisim video --check videos\film.mp4
+pisim video --check samples\test-320x240-16bits.png --format 320x240-palette --capture avant-apres.png --at 3
+pisim video samples\test-320x240-16bits.png --format 320x240-yuv420
+```
+
+**pisim stream** : mire animée générée, pour tester sans fichier.
+`--duration N` : s'arrête après N secondes. `--bench` : chaque format
+pendant `--bench-seconds 10`, puis un tableau.
+```
+pisim stream
+pisim stream --bench
+```
+
+Sur la calculatrice, pendant la lecture : OK = pause ou reprise, ←/→ =
+recule ou avance de 5 s, ↑/↓ = cache ou montre la ligne de mesures,
+Boîte à outils = garde la barre de lecture affichée, Retour = arrête et
+montre le Bilan (un appui revient à la liste), Home = quitte l'app.
+
+
+### Bibliothèque
+
+**pisim library [DOSSIER…]** : sert une liste de vidéos. App : **Vidéo**.
+La calculatrice montre Vidéos et Réglages, choisit une vidéo et envoie ses
+réglages (taille, couleurs, images/s, delta, tramage) ; pi-sim convertit à
+la demande, en mémoire seulement. Dossiers par défaut : samples et videos
+(à côté de pisim). Mettre ses films tels quels dans videos. Ctrl+C arrête.
+
+- `--cache-mo N` : mémoire des vidéos converties (défaut : 200 Mo, ou le
+  quart de la mémoire disponible si c'est moins).
+- `--workers N` : processus de conversion (défaut : cœurs − 1, 4 au plus ;
+  0 = un seul fil).
+- `--limiter-cpu N` : conversion N fois plus lente, pour voir ce que ferait
+  un Pi Zero 2 W (6 à 10 ; défaut 1 = pas de limite).
+- `--lisser auto|oui|non` : flou léger avant conversion des sources tramées
+  (GIF bayer) (auto : si la trame est détectée).
+- `--tolerance N` : une tuile presque identique à ce que montre la
+  calculatrice n'est pas renvoyée (3 ; 0 = au moindre changement).
+- `--lz4 hc|rapide` : compression des tuiles (hc).
+- `--bench` : essaie chaque vidéo (et sa version YUV si elle est en 16
+  bits) pendant `--bench-seconds 10`, puis un tableau ;
+  `--bench-formats all` ou une liste séparée par des virgules.
+- Plus les options communes de la partie Vidéo.
+
+```
+pisim library
+pisim library D:\Films
+pisim library --cache-mo 100 --limiter-cpu 8
+pisim library --bench --bench-formats all
+pisim library --workers 0
+```
+
+
+### Pong
+
+**pisim pong** : pi-sim joue la raquette de droite. App : **Pong**.
+Flèches haut et bas (ou z/s, w/s) au clavier de l'ordinateur, q quitte.
+Sur la calculatrice : flèches haut/bas, OK ou EXE recommence la partie.
+
+- `--auto` : la raquette de pi-sim suit la balle toute seule.
+- `--duration N` : s'arrête après N secondes.
+
+```
+pisim pong
+pisim pong --auto
+```
+
+
+### Bench et mesures
+
+**pisim bench** : mesure la liaison. App : **Discussion**. Latence
+(PING/PONG), débit dans chaque sens, transfert d'un fichier numbench.py
+(supprimé à la fin), puis canal 3 en écho, seul et pendant des transferts.
+
+- `--pings N` : nombre de PING (100).
+- `--duration N` : durée de chaque mesure de débit, en s (10).
+- `--file-size N` : taille du fichier de test, en octets (32768 ; 0 = pas
+  de mesure fichier).
+- `--link usb|ep0|bulk|tcp` (usb) : `--link ep0` puis `--link bulk` pour
+  comparer.
+
+```
+pisim bench
+pisim bench --link ep0
+pisim bench --duration 5 --file-size 0
+```
+
+Les bancs vidéo sont `pisim stream --bench` (mire, les six formats) et
+`pisim library --bench` (vos vidéos) : voir plus haut.
+
+
+### Préparation et conversion
+
+**pisim prepare VIDÉO** : convertit une fois en `.numv` (tuiles prêtes),
+lu ensuite sans aucun décodeur : utile sur un PC où PyAV est bloqué.
+Faire la conversion ailleurs, puis copier le .numv dans videos.
+
+- `-o FICHIER.numv` : fichier produit (défaut : VIDÉO avec l'extension
+  .numv).
+- `--format FORMAT` (celui du nom, sinon 160x120-palette).
+- `--fps N` : images par seconde (15).
+- `--name NOM` : nom montré dans la liste (défaut : celui du fichier).
+- `--dither`, `--tolerance`, `--lz4` : comme pour library.
+
+```
+pisim prepare film.mp4 -o videos\film.numv --format 320x240-palette --fps 15
+```
+
+**pisim profile VIDÉO** : où part le temps de conversion, étape par étape,
+et combien d'images/s cette machine convertit. Pas de calculatrice.
+
+- `--formats LISTE` : formats séparés par des virgules, ou all (défaut :
+  160x120-16bits, 320x240-16bits, 320x240-yuv420, 160x120-palette).
+- `--fps N` : images/s visées (15).
+- `--seconds N` : durée convertie par mesure (10).
+- `--workers N` : processus de conversion (cœurs − 1, 4 au plus).
+
+```
+pisim profile videos\film.mp4
+pisim profile videos\film.mp4 --formats all --fps 20
+```
+
+
+### Outils
+
+- **Console.bat** (clé) : invite de commandes dans le dossier de la clé,
+  où « pisim » marche.
+- **pisim.bat** (clé) : `pisim.bat COMMANDE …` depuis n'importe quelle
+  invite, par son chemin (exemple : `E:\NUM-Link-Portable\pisim.bat ls`).
+- **Refaire ou mettre à jour la clé** (sur un PC Windows avec Python et le
+  dépôt, depuis la racine du dépôt) :
+  `py tools\pi-sim\build_portable.py E:\NUM-Link-Portable` fabrique tout
+  (environ 125 Mo) ; `--maj` ne recopie que pisim, samples, les .bat et
+  la documentation quand Python et les bibliothèques n'ont pas changé.
+  Le dossier videos de la clé est toujours gardé.
+- **Tests** (Mac, dans tools/pi-sim) : `.venv/bin/python -m pytest`.
+
+
+## 3. Ce qui s'affiche
+
+### Pendant une lecture vidéo (console de pi-sim)
+
+Une ligne qui se réécrit : images/s envoyées, Ko/s, tuiles envoyées depuis
+le début, puis la charge : CPU (% d'un cœur pour pi-sim), mém (Mo du
+processus), cache (Mo de vidéos converties), conv (ms de conversion par
+image), avance (secondes converties d'avance), « qualité -N » quand pi-sim
+baisse la qualité pour suivre la liaison.
+
+À la fin : le résultat de pi-sim (images, tuiles, images sautées, charge),
+puis le Bilan de la calculatrice (« calculatrice (raison) : … »).
+
+### Tableau des bancs (stream --bench, library --bench)
+
+| Colonne  | Signification                                                                  |
+|----------|--------------------------------------------------------------------------------|
+| source   | vidéo essayée (« mire » pour stream)                                            |
+| format   | format envoyé                                                                  |
+| images/s | images reçues par seconde par la calculatrice, en moyenne                      |
+| min      | images/s au plus bas                                                            |
+| Ko/s     | débit reçu par la calculatrice                                                 |
+| sautées  | images de la source jamais envoyées (temps réel : la liaison ne suivait pas)    |
+| pertes   | % de tuiles perdues                                                            |
+| décodage | ms par image sur la calculatrice : LZ4, conversion des couleurs                |
+| écran    | ms par image sur la calculatrice : lignes envoyées à l'écran                   |
+| USB      | % du temps de la calculatrice passé à servir l'USB                             |
+| CPU Pi   | % d'un cœur pour pi-sim, en moyenne sur l'essai                                |
+| mém      | Mo du processus pi-sim au plus (« ? » : mesure impossible ici)                 |
+| conv     | décodage + conversion côté pi-sim, ms par image                                |
+
+« (pi-sim, pas de bilan) » à la fin d'une ligne : la calculatrice n'a pas
+envoyé son Bilan ; les chiffres sont ceux de pi-sim.
+
+### Tableau de profile
+
+| Colonne       | Signification                                                    |
+|---------------|------------------------------------------------------------------|
+| avant / après | ms par image sur un cœur, ancien et nouveau chemin de conversion |
+| gain          | avant divisé par après                                           |
+| i/s 1 cœur    | images converties par seconde sur un cœur                        |
+| i/s N proc.   | la même chose avec tous les processus de conversion              |
+| besoin        | images/s visées (--fps)                                          |
+| jouable ?     | oui, juste, ou « non : préparation » (la lecture attendra)       |
+
+### bench (liaison)
+
+Latence moyenne et max en ms ; débit dans chaque sens en Ko/s et trames
+reçues sur envoyées ; fichier : Ko/s en envoi et en lecture ; canal 3 :
+trames/s revenues, aller-retour, trames écrasées. Lignes « USB » :
+requêtes par seconde, trames par requête, durée des requêtes, et
+« calculatrice : … service USB N % du temps », « images/s dessinées ».
+« ! N requête(s) USB expirée(s) » : la calculatrice n'a pas répondu à
+temps (500 ms chacune). « pi-sim : CPU N %, mémoire N Mo » après chaque
+partie.
+
+### Pong (console)
+
+score, position de la balle, raquette de pi-sim, états reçus par seconde,
+RTT (aller-retour moyen en ms), pertes (trames perdues).
+
+### Sur la calculatrice : ligne de mesures (app Vidéo)
+
+En bas de l'image, en petit (↑/↓ la cache ou la montre) :
+`12.5 i/s  48 Ko/s  pertes 0  sauts 3  USB 35%  CPU Pi 20%`
+
+- i/s : images reçues par seconde ; Ko/s : débit reçu.
+- pertes : tuiles perdues depuis le début.
+- sauts : images de la source que pi-sim n'a pas envoyées.
+- USB : part du temps passée à servir l'USB.
+- CPU Pi : charge de pi-sim (% d'un cœur).
+- En pause : « En pause », « OK : reprendre » et la position.
+
+Au-dessus, la barre de lecture : temps écoulé, partie lue en rouge, partie
+déjà convertie en gris clair, temps restant et durée. « Préparation n % » :
+pi-sim convertit, la lecture reprend seule.
+
+Bilan (après Retour ou à la fin) : raison (fin de la vidéo, arrêtée,
+liaison fermée ou perdue), durée, images reçues et sautées, images/s
+moyenne et minimum, débit, tuiles perdues, format, USB % du temps, temps
+de décodage et d'écran par image, et la charge de pi-sim (CPU, mémoire,
+conversion ms/image).
+
+### Sur la calculatrice : Discussion
+
+Pastille verte = connecté, rouge = pas de liaison. « Pas de liaison :
+message non envoyé » : rien n'est parti, le texte reste. « Message non
+remis » (en rouge dans le fil) : parti mais jamais confirmé.
+
+
+## 4. Erreurs possibles
+
+| Message | Cause | Que faire |
+|---|---|---|
+| `en attente de la calculatrice (ouvrir l'app Discussion)` | aucune app NUM Link ouverte, câble débranché ou câble « charge seulement » ; le texte dit Discussion pour toutes les commandes | ouvrir l'app de la commande (Discussion, Vidéo ou Pong) ; essayer un autre câble ou un autre port ; pi-sim se connecte seul dès que l'app s'ouvre |
+| `pas de calculatrice (ouvrir l'app Discussion)` (ls, send, get, rm), `échec : pas de réponse : calculatrice (ouvrir l'app Discussion)` (bench), `pas de calculatrice (ouvrir l'app Vidéo)` (video, stream) | l'app n'a pas été ouverte à temps (15 s, ou 30 s pour video et stream) | ouvrir l'app, puis relancer la commande ; `--timeout 60` pour ls, send, get et rm |
+| `calculatrice trouvée, mais protocole 0x… : mettre à jour l'OS NUM (slot A)` | ancien OS NUM sur la calculatrice | reflasher `epsilon.A.bin` dans le slot A (voir 5. Sécurité) |
+| `la calculatrice n'offre pas les endpoints bulk` | `--link bulk` avec un ancien OS | reflasher le slot A, ou `--link ep0` |
+| `pyusb manque : …` ou `libusb introuvable : …` | bibliothèques USB absentes (installation avec py ou Mac) | Windows : `py -m pip install --user -r requirements.txt` ; Mac : `.venv/bin/pip install -r requirements.txt` ; Pi : `sudo apt install libusb-1.0-0` ; ou utiliser la clé portable, qui les contient |
+| « Une stratégie de contrôle d'application a bloqué ce fichier », ou `DLL load failed while importing …` | Contrôle intelligent des applications (Smart App Control) ou Device Guard refuse un fichier : DLL de PyAV, `pip.exe` ou `python.exe` d'un venv, parfois le `python.exe` de la clé | PyAV bloqué : pi-sim continue sans lui (ligne « décodeurs : … ») avec GIF, PNG animés et .numv ; préparer les MP4 ailleurs avec `pisim prepare`. Venv bloqué : `py -m …`. Clé bloquée : utiliser Python installé (`py -m pisim` depuis le dépôt). Ne pas désactiver le Contrôle intelligent : on ne peut plus le réactiver sans réinstaller Windows |
+| vidéos MP4 grisées dans la liste ; `des vidéos sont grisées : aucun décodeur vidéo ne marche ici` | ni PyAV (absent ou bloqué) ni ffmpeg | `py -m pip install --user av` ; sinon convertir ailleurs en .numv (`pisim prepare`) ou en GIF et copier dans videos ; `pisim video --check FICHIER` dit pourquoi |
+| fichier reçu ou image illisible après `… > fichier` dans PowerShell | dans Windows PowerShell 5, `>` réécrit la sortie en texte UTF-16 : un fichier binaire est corrompu | ne jamais rediriger avec `>` : `pisim get NOM DESTINATION` écrit le fichier lui-même ; utiliser l'invite de commandes (Console.bat, cmd) plutôt que PowerShell |
+| `.venv\Scripts\pip.exe` ou `.venv\Scripts\python.exe` bloqué | Windows bloque les exécutables du venv | pas de venv sous Windows : `py -m pip install --user …` puis `py -m pisim …`, ou la clé portable |
+| `commande illisible : No closing quotation` (console /send, /get) ; dans PowerShell, la commande attend la suite (`>>`) ; fichier introuvable dans un dossier comme `Vidéos d'été` | apostrophe ou espace dans le chemin | mettre le chemin entre guillemets doubles : `pisim send "C:\Vidéos d'été\a.py"`, `/send "C:\Vidéos d'été\a.py"` |
+| `OSError: [Errno 48] Address already in use` (Mac) ou `[WinError 10048]` | port 5555 déjà pris (un autre pi-sim tcp tourne) | fermer l'autre pi-sim, ou `--port 6000` et lancer le simulateur avec `NUM_LINK_PORT=6000` |
+| `calculatrice déconnectée (… Pipe error)`, `session perdue (plus rien reçu depuis 3 s)`, `l'autre côté a fermé la session` | câble débranché, app quittée (Home), calculatrice éteinte ou en veille | rouvrir l'app : pi-sim se reconnecte seul ; sinon débrancher et rebrancher le câble, ou relancer pi-sim |
+| `calculatrice : pas de bilan reçu (liaison fermée ?)` | la liaison a été coupée avant que la calculatrice envoie son Bilan (câble, Home pendant la lecture, Ctrl+C trop tôt) | sans gravité : les chiffres de pi-sim restent ; pour un bilan complet, arrêter avec Retour sur la calculatrice |
+| écran « LA CALCULATRICE EST CONNECTÉE » | câble branché hors des apps NUM Link : mode calculatrice connectée (webDFU) | Retour sur la calculatrice, puis ouvrir Discussion, Vidéo ou Pong |
+| webDFU ne voit plus la calculatrice | une app NUM Link est ouverte : la calculatrice n'est pas un périphérique DFU tant que la liaison est ouverte ; ou une autre page web lui parle | Home pour quitter l'app, débrancher et rebrancher ; fermer les autres pages (my.numworks.com, autre webDFU) ; Chrome ou Edge seulement |
+| une app ne répond plus | blocage pendant la liaison | 1) Home ; 2) débrancher le câble ; 3) en dernier recours, bouton reset au dos (trou, avec un trombone) : la calculatrice redémarre et **efface ses données (scripts compris)** ; sauvegarder les scripts avant si la liaison marche encore |
+| caractère inconnu en fin de ligne d'un script, ou script en une seule ligne dans le Bloc-notes | fins de ligne : Windows écrit CRLF, la calculatrice garde LF | rien à faire à l'envoi (converti) ; pour relire sous Windows : `pisim get NOM DESTINATION --crlf` |
+| e-mail de GitHub : quota de minutes Actions dépassé | anciens workflows Upsilon | supprimés du dépôt (pas de dossier `.github/workflows`) ; on compile en local avec `scripts/build-*.sh` ; si un workflow réapparaît, le supprimer |
+
+
+## 5. Sécurité
+
+- **Flasher seulement le slot A**, à l'adresse 0x90000000, avec le fichier
+  `builds/device/slotA/epsilon.A.bin`, par le webDFU de TI-Planet dans
+  Chrome ou Edge.
+- **Ne jamais toucher au slot B** (0x90400000 : Epsilon officiel, pour les
+  examens) ni au bootloader Upsilon. Ne jamais flasher un « binpack » :
+  c'est l'image pour une calculatrice sans bootloader.
+- **Sauvegarder ses scripts avant un flash** : `pisim ls py`, puis
+  `pisim get NOM DESTINATION` pour chacun (app Discussion ouverte).
+- **En examen** : démarrer sur le slot B (Epsilon officiel) et débrancher
+  le module (ou la clé, le câble). Le slot A et pi-sim ne servent jamais
+  en examen.
