@@ -1218,7 +1218,7 @@ DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 | `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
 | `0xA4` PRÉPARATION | pourcentage u8 @1, secondes prêtes ×10 u16 @2 (facultatif) : le Pi convertit encore, la lecture attend ; la calculatrice remplace l'image par « Préparation n % » jusqu'à la tuile suivante (~4 fois par seconde) |
-| `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3, cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (`0xFFFF` : sans objet) ; valeurs bornées à `0xFFFF` |
+| `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3 (`0xFFFF` : pas mesurée ; le Bilan affiche « ? Mo »), cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (`0xFFFF` : sans objet) ; valeurs bornées à `0xFFFF` |
 
 **Réglages** (LIRE, après le `0`), choisis sur la calculatrice (écran
 Réglages, gardés dans le Snapshot de l'app jusqu'à la réinitialisation) :
@@ -1297,6 +1297,16 @@ fil USB :
   morceau à la fois ; au-delà de 30 s, elle attend que la lecture avance.
   Sans lecture (vidéo quittée), elle va jusqu'au bout au rythme de tous
   les processus.
+- **Mesure de la charge** (`meter.py`) : sous Windows, toutes les fonctions
+  Win32 (`GetCurrentProcess`, `OpenProcess`, `GetProcessTimes`,
+  `GetProcessMemoryInfo`, `GlobalMemoryStatusEx`, `CloseHandle`) ont leurs
+  `argtypes`/`restype` déclarés (`wintypes.HANDLE`…), dans des `WinDLL`
+  propres à `meter`. Sans cela, un HANDLE 64 bits passait comme un int
+  32 bits : `ctypes.ArgumentError` (« int too long to convert », Python
+  3.14) qui faisait planter `library --bench` au premier CONSO, ou un
+  handle tronqué (colonne « mém » toujours à 0). Une mesure ne fait jamais
+  planter pi-sim : en cas d'erreur, « ? » (console, tableaux, CONSO
+  `0xFFFF`) et un seul avertissement par mesure dans la console.
 - **Ctrl+C** : le terminal l'envoie à tous les processus ; ceux de
   conversion l'ignorent (`fastconv.worker_init`), le processus principal
   les arrête (`Cache.close` : chacun finit son image, terminé au-delà

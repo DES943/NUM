@@ -2,8 +2,14 @@
 time.process_time (tous les fils du processus : plus de 100 % sur
 plusieurs cœurs) ; mémoire par ctypes sous Windows, /proc sous Linux (le
 Pi), mach (ctypes) sous macOS, sinon resource (pic). Chaque fonction
-renvoie None si elle ne sait pas."""
+renvoie None si elle ne sait pas.
 
+Une mesure ne fait jamais planter pi-sim : toute erreur (y compris
+ctypes.ArgumentError) donne None, affiché « ? », avec un seul
+avertissement par mesure dans la console (warn, remplacé par le journal
+de pi-sim au lancement)."""
+
+import functools
 import os
 import sys
 import time
@@ -11,18 +17,106 @@ import time
 MB = 1024 * 1024
 
 
-def _windows_memory_status():
-    import ctypes
+def _default_warn(message):
+    print(f"pi-sim : {message}", file=sys.stderr, flush=True)
 
-    class MemoryStatus(ctypes.Structure):
-        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-    status = MemoryStatus()
-    status.dwLength = ctypes.sizeof(MemoryStatus)
-    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+
+warn = _default_warn
+_warned = set()
+
+
+def _report(name, error):
+    if name not in _warned:
+        _warned.add(name)
+        warn(f"mesure {name} impossible ({type(error).__name__} : {error}) ; « ? » à la place")
+
+
+def _guarded(name):
+    """La fonction mesure : None (et un avertissement, une fois) au lieu
+    d'une exception."""
+    def wrap(function):
+        @functools.wraps(function)
+        def guarded(*args, **kwargs):
+            try:
+                return function(*args, **kwargs)
+            except Exception as error:      # ctypes.ArgumentError, OSError, ValueError…
+                _report(name, error)
+                return None
+        return guarded
+    return wrap
+
+
+def show_mb(value, width=0, unit=" Mo") -> str:
+    """Mo, ou « ? » si la mesure n'a rien donné."""
+    text = "?" if value is None else f"{value:.0f}"
+    return f"{text:>{width}}{unit}" if width else f"{text}{unit}"
+
+
+_WIN32 = None
+
+
+def _win32():
+    """kernel32 et psapi avec les types de chaque fonction déclarés : sans
+    argtypes/restype, ctypes passe un HANDLE 64 bits comme un int 32 bits
+    (« int too long to convert », ou un handle tronqué : mémoire à 0). Nos
+    propres WinDLL : les réglages des autres modules (priority) n'y
+    touchent pas."""
+    global _WIN32
+    if _WIN32 is None:
+        import ctypes
+        from ctypes import wintypes
+        from types import SimpleNamespace
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        class Counters(ctypes.Structure):           # PROCESS_MEMORY_COUNTERS
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        HANDLE, DWORD, BOOL = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
+        FILETIME_P = ctypes.POINTER(wintypes.FILETIME)
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = HANDLE
+        kernel32.OpenProcess.argtypes = [DWORD, BOOL, DWORD]
+        kernel32.OpenProcess.restype = HANDLE
+        kernel32.CloseHandle.argtypes = [HANDLE]
+        kernel32.CloseHandle.restype = BOOL
+        kernel32.GetProcessTimes.argtypes = [HANDLE, FILETIME_P, FILETIME_P, FILETIME_P, FILETIME_P]
+        kernel32.GetProcessTimes.restype = BOOL
+        kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MemoryStatus)]
+        kernel32.GlobalMemoryStatusEx.restype = BOOL
+        psapi.GetProcessMemoryInfo.argtypes = [HANDLE, ctypes.POINTER(Counters), DWORD]
+        psapi.GetProcessMemoryInfo.restype = BOOL
+        _WIN32 = SimpleNamespace(ctypes=ctypes, wintypes=wintypes, kernel32=kernel32, psapi=psapi,
+                                 MemoryStatus=MemoryStatus, Counters=Counters)
+    return _WIN32
+
+
+def _windows_working_set(handle):
+    w = _win32()
+    counters = w.Counters()
+    counters.cb = w.ctypes.sizeof(w.Counters)
+    if not w.psapi.GetProcessMemoryInfo(handle, w.ctypes.byref(counters), counters.cb):
+        return None
+    return counters.WorkingSetSize
+
+
+def _windows_memory_status():
+    w = _win32()
+    status = w.MemoryStatus()
+    status.dwLength = w.ctypes.sizeof(w.MemoryStatus)
+    if not w.kernel32.GlobalMemoryStatusEx(w.ctypes.byref(status)):
         return None
     return status
 
@@ -38,6 +132,7 @@ def _proc_meminfo():
     return values
 
 
+@_guarded("de la mémoire de la machine")
 def total_memory():
     """Mémoire physique de la machine (octets)."""
     try:
@@ -49,6 +144,7 @@ def total_memory():
         return None
 
 
+@_guarded("de la mémoire disponible")
 def available_memory():
     """Mémoire encore disponible (octets) ; sous macOS, faute de mieux, la
     moitié de la mémoire physique."""
@@ -65,27 +161,13 @@ def available_memory():
         return None
 
 
+@_guarded("de la mémoire de pi-sim")
 def process_memory():
     """Mémoire utilisée par ce processus (octets) : ensemble de travail sous
     Windows, VmRSS sous Linux, pic (ru_maxrss) sous macOS."""
     try:
         if sys.platform == "win32":
-            import ctypes
-            from ctypes import wintypes
-
-            class Counters(ctypes.Structure):
-                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
-                            ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                            ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
-            counters = Counters()
-            counters.cb = ctypes.sizeof(Counters)
-            process = ctypes.windll.kernel32.GetCurrentProcess()
-            if not ctypes.windll.psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
-                return None
-            return counters.WorkingSetSize
+            return _windows_working_set(_win32().kernel32.GetCurrentProcess())
         if os.path.exists("/proc/self/status"):
             with open("/proc/self/status") as f:
                 for line in f:
@@ -138,6 +220,7 @@ def _mach_timebase():
 _TIMEBASE = None
 
 
+@_guarded("des processus de conversion")
 def child_usage(pid):
     """(secondes de CPU, mémoire résidente en octets) d'un autre processus
     (les processus de conversion), ou None."""
@@ -153,26 +236,18 @@ def child_usage(pid):
             return cpu, rss
         import ctypes
         if sys.platform == "win32":
-            from ctypes import wintypes
-            kernel32 = ctypes.windll.kernel32
-            handle = kernel32.OpenProcess(0x1000 | 0x0010, False, pid)  # QUERY_LIMITED_INFORMATION, VM_READ
+            w = _win32()
+            handle = w.kernel32.OpenProcess(0x1000 | 0x0010, False, pid)  # QUERY_LIMITED_INFORMATION, VM_READ
             if not handle:
                 return None
             try:
-                times = [wintypes.FILETIME() for _ in range(4)]
-                if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                times = [w.wintypes.FILETIME() for _ in range(4)]
+                if not w.kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
                     return None
                 cpu = sum((t.dwHighDateTime << 32 | t.dwLowDateTime) for t in times[2:]) / 1e7
-                counters = (ctypes.c_size_t * 10)()
-                size = ctypes.sizeof(counters) + 8
-                buffer = ctypes.create_string_buffer(size)
-                ctypes.memmove(buffer, ctypes.byref(ctypes.c_uint32(size)), 4)
-                rss = None
-                if ctypes.windll.psapi.GetProcessMemoryInfo(handle, buffer, size):
-                    rss = ctypes.c_size_t.from_buffer(buffer, 8 + ctypes.sizeof(ctypes.c_size_t)).value
-                return cpu, rss
+                return cpu, _windows_working_set(handle)
             finally:
-                kernel32.CloseHandle(handle)
+                w.kernel32.CloseHandle(handle)
         if sys.platform == "darwin":
             import ctypes.util
 
@@ -226,7 +301,12 @@ class ProcessMeter:
         if self._children is None:
             return
         rss = 0
-        for pid in self._children() or ():
+        try:
+            pids = list(self._children() or ())
+        except Exception as error:      # le pool s'arrête : pas de processus à compter
+            _report("des processus de conversion", error)
+            pids = []
+        for pid in pids:
             usage = child_usage(pid)
             if usage is None:
                 continue
@@ -248,7 +328,11 @@ class ProcessMeter:
             self.cpu_percent = max(0.0, (cpu - self._last_cpu) * 100 / span)
             self.cpu_max = max(self.cpu_max, self.cpu_percent)
         self._last_wall, self._last_cpu = wall, cpu
-        self.memory = self._memory()
+        try:
+            self.memory = self._memory()
+        except Exception as error:      # une mesure ne fait jamais planter pi-sim
+            _report("de la mémoire de pi-sim", error)
+            self.memory = None
         if self.memory and self._child_rss:
             self.memory += self._child_rss
         if self.memory:
@@ -261,7 +345,7 @@ class ProcessMeter:
         return (self._last_cpu - self._cpu0) * 100 / span if span > 0 else 0.0
 
     def describe(self) -> str:
-        memory = f", mémoire {self.memory_max / MB:.0f} Mo au plus" if self.memory_max else ""
+        memory = f", mémoire {show_mb(self.memory_max / MB if self.memory_max else None)} au plus"
         return f"CPU {self.cpu_mean:.0f} % en moyenne (max {self.cpu_max:.0f} %){memory}"
 
 

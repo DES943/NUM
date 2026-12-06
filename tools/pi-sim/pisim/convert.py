@@ -603,12 +603,17 @@ class Cache:
             return
         processes = list((getattr(executor, "_processes", None) or {}).values())
         executor.shutdown(wait=False, cancel_futures=True)
-        end = time.monotonic() + wait_s
+
+        def wait_until(deadline):
+            # Pas join : le fil de gestion du pool attend aussi ces processus,
+            # et join peut rendre la main avant que is_alive() le voie
+            while time.monotonic() < deadline and any(p.is_alive() for p in processes):
+                time.sleep(0.01)
+        wait_until(time.monotonic() + wait_s)
         for process in processes:
-            process.join(max(0.0, end - time.monotonic()))
             if process.is_alive():
                 process.terminate()
-                process.join(0.5)
+        wait_until(time.monotonic() + 0.5)
 
     @property
     def bytes(self):

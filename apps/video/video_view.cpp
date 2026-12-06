@@ -761,7 +761,11 @@ static void summaryText(const Status * status, SummaryText * out) {
     uint32_t cpu10 = status->usageCount == 0 ? 0 : status->cpuSum10 / status->usageCount;
     p = paragraph(k_text);
     p[0].add("pi-sim : CPU ").number((cpu10 + 5) / 10).add(" %");
-    p[1].number(status->memoryMaxMb).add(" Mo");
+    if (status->memoryMaxMb == 0) {
+      p[1].add("? Mo");                  // mémoire non mesurée (0xFFFF dans CONSO)
+    } else {
+      p[1].number(status->memoryMaxMb).add(" Mo");
+    }
     p[2].add("conversion ").tenths(status->usage.convert10).add(" ms/image");
   }
   if (status->hasInfo && status->info.name[0] != 0) {

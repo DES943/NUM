@@ -30,7 +30,7 @@ import statistics
 import time
 
 from .files import REFUSE_NO_SPACE, FileClient, FileError
-from .meter import MB, ProcessMeter
+from .meter import MB, ProcessMeter, show_mb
 from .session import PORT_BENCH
 
 BENCH_RESET = 0x01
@@ -389,7 +389,7 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
         if n:
             log(f"  ! {n} requête(s) USB expirée(s) (500 ms chacune)")
         cpu, memory = process.sample()      # charge de pi-sim pendant cette partie
-        log(f"  pi-sim : CPU {cpu:.0f} %" + (f", mémoire {memory / MB:.0f} Mo" if memory else ""))
+        log(f"  pi-sim : CPU {cpu:.0f} %, mémoire {show_mb(memory / MB if memory else None)}")
 
     try:
         bench.connect(connect_timeout)

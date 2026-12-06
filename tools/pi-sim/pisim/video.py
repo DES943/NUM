@@ -35,6 +35,8 @@ import subprocess
 import time
 import unicodedata
 
+from .meter import show_mb
+
 PORT_VIDEO = 17
 TILE = 0x01
 START = 0x10
@@ -1182,9 +1184,11 @@ def _u16(value) -> bytes:
 
 
 def usage_message(cpu_percent, memory_mb, cache_mb, convert_ms, ahead_s) -> bytes:
-    """CONSO (§8.7) : charge de pi-sim pour la ligne de mesures et le bilan."""
+    """CONSO (§8.7) : charge de pi-sim pour la ligne de mesures et le bilan
+    (mémoire inconnue : 0xFFFF)."""
     ahead = 0xFFFF if ahead_s == math.inf else ahead_s * 10
-    return bytes([USAGE]) + _u16(cpu_percent * 10) + _u16(memory_mb) + _u16(cache_mb) \
+    memory = 0xFFFF if memory_mb is None else min(0xFFFE, memory_mb)
+    return bytes([USAGE]) + _u16(cpu_percent * 10) + _u16(memory) + _u16(cache_mb) \
         + _u16(convert_ms * 10) + _u16(ahead)
 
 
@@ -1352,7 +1356,7 @@ class Streamer:
             if ahead == math.inf:                   # tout est converti : ce qui reste à lire
                 duration = source.duration
                 ahead = max(0.0, duration - media_s) if duration else 0.0
-        usage = {"cpu": cpu, "memory_mb": (memory or 0) / (1024 * 1024),
+        usage = {"cpu": cpu, "memory_mb": memory / (1024 * 1024) if memory else None,
                  "cache_mb": cache.bytes / (1024 * 1024) if cache is not None else 0.0,
                  "convert_ms": convert_ms, "ahead_s": ahead}
         self.usage = usage
@@ -1365,7 +1369,12 @@ class Streamer:
         return usage
 
     def _send_usage(self, source, media_s) -> None:
-        u = self._measure(source, media_s)
+        try:
+            u = self._measure(source, media_s)
+        except Exception as error:      # une mesure ne fait jamais planter la lecture
+            from . import meter
+            meter._report("de la charge", error)
+            return
         self.session.send_normal(PORT_CATALOG, usage_message(u["cpu"], u["memory_mb"], u["cache_mb"],
                                                              u["convert_ms"], u["ahead_s"]))
 
@@ -1375,7 +1384,8 @@ class Streamer:
         count = max(1, self._usage_sums[2])
         cache = self.usage["cache_mb"] if self.usage else 0.0
         return {"cpu_mean": self.meter.cpu_mean, "cpu_max": self.meter.cpu_max,
-                "memory_max_mb": self.meter.memory_max / (1024 * 1024), "cache_mb": cache,
+                "memory_max_mb": self.meter.memory_max / (1024 * 1024) if self.meter.memory_max else None,
+                "cache_mb": cache,
                 "convert_ms": self._usage_sums[0] / count, "ahead_min": self._ahead_min}
 
     def _wait_summary(self, timeout: float):
@@ -1556,7 +1566,7 @@ class Streamer:
                     u = self.usage or {}
                     load = ""
                     if u:
-                        load = f"  CPU {u['cpu']:3.0f} %  mém {u['memory_mb']:4.0f} Mo"
+                        load = f"  CPU {u['cpu']:3.0f} %  mém {show_mb(u['memory_mb'], 4)}"
                         if u["cache_mb"]:
                             load += f"  cache {u['cache_mb']:4.0f} Mo"
                         if u["convert_ms"]:
@@ -1619,8 +1629,7 @@ def print_result(result: dict, log) -> None:
     u = result.get("usage")
     if u:
         parts = [f"CPU {u['cpu_mean']:.0f} % en moyenne (max {u['cpu_max']:.0f} %)"]
-        if u["memory_max_mb"]:
-            parts.append(f"mémoire {u['memory_max_mb']:.0f} Mo")
+        parts.append(f"mémoire {show_mb(u['memory_max_mb'])}")
         if u["cache_mb"]:
             parts.append(f"cache {u['cache_mb']:.0f} Mo")
         if u["convert_ms"]:
@@ -1699,7 +1708,7 @@ def print_bench_table(rows, link, log) -> None:
         u = r.get("usage") or {}
         if not u:
             return f"{'—':>8}{'—':>6}{'—':>6}"
-        return f"{u['cpu_mean']:>6.0f} %{u['memory_max_mb']:>6.0f}{u['convert_ms']:>6.1f}"
+        return f"{u['cpu_mean']:>6.0f} %{show_mb(u['memory_max_mb'], 6, '')}{u['convert_ms']:>6.1f}"
     for r in rows:
         s = r["summary"]
         source = (r.get("source") or "mire")[:21]

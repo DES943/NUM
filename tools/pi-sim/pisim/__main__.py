@@ -39,7 +39,7 @@ import time
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
-from . import bench, convert, library, numv, pong, video
+from . import bench, convert, library, meter, numv, pong, video
 from .files import FileClient, FileError, script_name_ok, to_crlf
 from .session import PORT_CHAT, Session
 
@@ -473,6 +473,7 @@ def main(argv=None) -> int:
     streaming.add_argument("--bench", action="store_true", help="chaque format pendant 10 s, puis un tableau")
     streaming.add_argument("--bench-seconds", type=float, default=10.0, help="durée par format pour --bench (10)")
     args = parser.parse_args(argv)
+    meter.warn = _log                   # une mesure impossible : un avertissement, une fois
     try:
         return _dispatch(args)
     except KeyboardInterrupt:

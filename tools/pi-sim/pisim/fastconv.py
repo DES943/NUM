@@ -440,5 +440,6 @@ def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int
     log("avant/après : ms par image sur un cœur (décodage compris : chaque image montrée coûte aussi les "
         "images de la source qu'elle saute) ; i/s : images converties par seconde, sur un cœur puis avec "
         "tous les processus (démarrage compris) ; il faut dépasser « besoin » pour lire sans préparation")
-    log(f"mémoire de pi-sim : {(meter.process_memory() or 0) / meter.MB:.0f} Mo")
+    memory = meter.process_memory()
+    log(f"mémoire de pi-sim : {meter.show_mb(memory / meter.MB if memory else None)}")
     return 0

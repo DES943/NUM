@@ -483,7 +483,7 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       if (m_status.mode == Mode::Streaming) {
         m_status.cpuSum10 += usage.cpu10;
         m_status.usageCount++;
-        if (usage.memoryMb > m_status.memoryMaxMb) {
+        if (usage.memoryMb != 0xFFFF && usage.memoryMb > m_status.memoryMaxMb) {   // 0xFFFF : non mesurée
           m_status.memoryMaxMb = usage.memoryMb;
         }
         if (m_status.bannerVisible && !m_status.paused) {
