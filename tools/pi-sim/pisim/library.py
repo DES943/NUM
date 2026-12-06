@@ -352,7 +352,7 @@ def bench_variants(item: Item, formats=None):
     return names
 
 
-def _bench_tiles(cache, item, fmt_name, seconds, delta, fps, dither, log):
+def _bench_tiles(link, session, cache, item, fmt_name, seconds, delta, fps, dither, log):
     """Source d'un essai : la vidéo convertie d'avance (au moins `seconds`
     + 1 s, sans attendre plus que 4 fois cette durée), pour mesurer la
     liaison et la calculatrice, pas la conversion."""
@@ -362,8 +362,12 @@ def _bench_tiles(cache, item, fmt_name, seconds, delta, fps, dither, log):
     end = time.monotonic() + max(20.0, 4 * seconds)
     while not entry.complete and entry.error is None and time.monotonic() < end \
             and entry.converted_ms < (seconds + 1) * 1000:
+        link.poll()                     # la session reste vivante pendant la conversion
+        session.tick()
         with entry.lock:
-            entry.lock.wait(0.1)
+            entry.lock.wait(0.02)
+        if not session.connected:
+            break
     if entry.error is not None:
         raise VideoError(entry.error)
     return convert.MemoryTiles(cache, entry), entry
@@ -391,7 +395,7 @@ def run_bench(link, session, log, library: Library, seconds=10.0, delta=True, fp
                     break
                 log(f"banc : {item.name} en {fmt_name}, {seconds:.0f} s")
                 try:
-                    tiles, entry = _bench_tiles(cache, item, fmt_name, seconds, delta, fps, library.dither, log)
+                    tiles, _ = _bench_tiles(link, session, cache, item, fmt_name, seconds, delta, fps, library.dither, log)
                 except (VideoError, OSError) as error:
                     log(f"  illisible : {error}")
                     continue
@@ -403,8 +407,6 @@ def run_bench(link, session, log, library: Library, seconds=10.0, delta=True, fp
                     if close is not None:
                         close()
                 result["source"] = item.name
-                if entry is not None:
-                    result["convert_ms"] = entry.convert_ms
                 video.print_result(result, log)
                 rows.append(result)
                 if result["interrupted"]:

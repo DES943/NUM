@@ -215,7 +215,12 @@ def test_streamer_sends_preparation_then_plays(tmp_path):
     catalog = [d for p, d in wire.received if p == video.PORT_CATALOG]
     preparations = [d for d in catalog if d[0] == video.PREPARATION]
     assert preparations and all(0 <= d[1] <= 100 and len(d) == 4 for d in preparations)
+    # CONSO ~2 fois par seconde : 11 octets, cache et conversion renseignés
+    usages = [d for d in catalog if d[0] == video.USAGE]
+    assert len(usages) >= 4 and all(len(d) == 11 for d in usages)
+    assert any(int.from_bytes(d[7:9], "little") > 0 for d in usages)
     result = results[0]
+    assert result["usage"]["convert_ms"] > 0 and result["usage"]["ahead_min"] is not None
     assert result["preparations"] >= 1 and result["skipped"] == 0
     assert result["images"] == 40
     # Complète : gardée pour la prochaine fois
@@ -233,3 +238,22 @@ def test_native_converter_keeps_palette_images():
     assert native.convert(image).mode == "P"
     big = native.convert(Image.new("RGB", (1280, 720)))
     assert big.size == (320, 180)
+
+
+def test_usage_message_and_meter():
+    data = video.usage_message(123.45, 87.6, 12.2, 4.56, 3.25)
+    assert data[0] == video.USAGE and len(data) == 11
+    fields = [int.from_bytes(data[i:i + 2], "little") for i in (1, 3, 5, 7, 9)]
+    assert fields == [1234, 87, 12, 45, 32]
+    assert video.usage_message(0, 0, 0, 0, float("inf"))[9:11] == b"\xff\xff"
+    assert video.usage_message(1e9, -5, 0, 0, 0)[1:5] == b"\xff\xff\x00\x00"     # bornés
+    from pisim import meter
+    clock, cpu = [0.0], [0.0]
+    m = meter.ProcessMeter(clock=lambda: clock[0], cpu=lambda: cpu[0], memory=lambda: 50 * meter.MB)
+    clock[0], cpu[0] = 1.0, 0.5
+    assert m.sample() == (50.0, 50 * meter.MB)
+    clock[0], cpu[0] = 2.0, 2.0                 # deux cœurs pleins
+    assert m.sample()[0] == 150.0
+    assert m.cpu_mean == 100.0 and m.cpu_max == 150.0 and m.memory_max == 50 * meter.MB
+    assert meter.default_cache_mb() <= 200 and meter.default_cache_mb() >= 16
+    assert meter.process_memory() is None or meter.process_memory() > 1024 * 1024

@@ -1187,7 +1187,7 @@ NFKD).
 | `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
 | `0xA4` PRÉPARATION | pourcentage u8 @1, secondes prêtes ×10 u16 @2 (facultatif) : le Pi convertit encore, la lecture attend ; la calculatrice remplace l'image par « Préparation n % » jusqu'à la tuile suivante (~4 fois par seconde) |
-| `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3, cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (envoyée depuis la partie 3) |
+| `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3, cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (`0xFFFF` : sans objet) ; valeurs bornées à `0xFFFF` |
 
 **Réglages** (LIRE, après le `0`), choisis sur la calculatrice (écran
 Réglages, gardés dans le Snapshot de l'app jusqu'à la réinitialisation) :
@@ -1270,6 +1270,19 @@ USB reste dans le fil principal) :
   (Pi Zero 2 W : de l'ordre de 6 à 10).
 - Calculatrice d'avant les réglages (LIRE sans réglages) : conversion en
   direct comme avant, dans le format écrit dans le nom du fichier.
+
+**Charge de pi-sim** (`pisim/meter.py`, CONSO toutes les 0,5 s pendant la
+lecture, y compris en préparation) : CPU par `time.process_time` (tous les
+fils du processus, donc plus de 100 % sur plusieurs cœurs) ; mémoire du
+processus sans psutil (Windows : `GetProcessMemoryInfo` par ctypes ;
+Linux : `VmRSS` de `/proc/self/status` ; macOS : `task_info` par ctypes,
+sinon le pic `ru_maxrss`) ; taille du cache ; décodage + conversion par
+image (conversion à la demande : celle du fil de conversion ; conversion
+en direct : `payloads_at`) ; avance de la conversion sur la lecture
+(ce qui reste à lire quand tout est converti). pi-sim l'affiche sur sa
+ligne de progression et dans son bilan ; `stream --bench` et
+`library --bench` l'ajoutent au tableau (CPU Pi, mém, conv) ; `bench`
+donne CPU et mémoire après chaque mesure.
 
 **Décodeurs** (`pi-sim`) : PyAV d'abord ; toute erreur à l'import (paquet
 absent, ou DLL refusée par une stratégie Windows : « DLL load failed while

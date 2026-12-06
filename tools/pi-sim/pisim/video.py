@@ -61,6 +61,7 @@ PREPARATION = 0xA4              # Pi -> calculatrice, port 18 : conversion en co
 USAGE = 0xA5                    # Pi -> calculatrice, port 18 : charge de pi-sim (CONSO)
 PREPARE_BUFFER = 3.0            # s converties d'avance avant de lire (convert.BUFFER_SECONDS)
 PREPARATION_PERIOD = 0.25       # s entre deux PRÉPARATION
+USAGE_PERIOD = 0.5              # s entre deux CONSO
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
@@ -1081,6 +1082,17 @@ def preparation_message(percent: int, ahead_s: float) -> bytes:
     return bytes([PREPARATION, max(0, min(100, int(percent)))]) + ahead.to_bytes(2, "little")
 
 
+def _u16(value) -> bytes:
+    return max(0, min(0xFFFF, int(value))).to_bytes(2, "little")
+
+
+def usage_message(cpu_percent, memory_mb, cache_mb, convert_ms, ahead_s) -> bytes:
+    """CONSO (§8.7) : charge de pi-sim pour la ligne de mesures et le bilan."""
+    ahead = 0xFFFF if ahead_s == math.inf else ahead_s * 10
+    return bytes([USAGE]) + _u16(cpu_percent * 10) + _u16(memory_mb) + _u16(cache_mb) \
+        + _u16(convert_ms * 10) + _u16(ahead)
+
+
 def position_message(position_s: float, duration_s, paused: bool, skipped: int = 0) -> bytes:
     position = max(0, int(position_s * 1000))
     duration = max(0, int((duration_s or 0) * 1000))
@@ -1135,6 +1147,11 @@ class Streamer:
         self.on_command = None          # autres messages du catalogue (LISTE…) : fonction(données)
         self.prepare_seconds = 0.0      # temps passé à attendre la conversion (PRÉPARATION)
         self.preparations = 0
+        self.meter = None               # meter.ProcessMeter de la lecture en cours
+        self.usage = None               # dernières valeurs de CONSO
+        self._usage_sums = [0.0, 0.0, 0]    # conversion ms, avance s, échantillons
+        self._ahead_min = None
+        self._source_ms = None          # payloads_at d'une source convertie en direct (ms, moyenne)
 
     def pump(self):
         self.link.poll()
@@ -1217,6 +1234,48 @@ class Streamer:
         self.images += 1
         return True
 
+    def _measure(self, source, media_s) -> dict:
+        """Charge de pi-sim : CPU, mémoire, cache, conversion par image,
+        avance de la conversion sur la lecture."""
+        cpu, memory = self.meter.sample()
+        cache = getattr(source, "cache", None)
+        entry = getattr(source, "entry", None)
+        if entry is not None:
+            convert_ms = entry.convert_ms
+        else:
+            convert_ms = self._source_ms or 0.0     # .numv, mire, conversion en direct
+        ahead = 0.0
+        if hasattr(source, "ahead"):
+            ahead = source.ahead(media_s)
+            if ahead == math.inf:                   # tout est converti : ce qui reste à lire
+                duration = source.duration
+                ahead = max(0.0, duration - media_s) if duration else 0.0
+        usage = {"cpu": cpu, "memory_mb": (memory or 0) / (1024 * 1024),
+                 "cache_mb": cache.bytes / (1024 * 1024) if cache is not None else 0.0,
+                 "convert_ms": convert_ms, "ahead_s": ahead}
+        self.usage = usage
+        sums = self._usage_sums
+        sums[0] += convert_ms
+        sums[1] += ahead
+        sums[2] += 1
+        if hasattr(source, "ahead"):
+            self._ahead_min = ahead if self._ahead_min is None else min(self._ahead_min, ahead)
+        return usage
+
+    def _send_usage(self, source, media_s) -> None:
+        u = self._measure(source, media_s)
+        self.session.send_normal(PORT_CATALOG, usage_message(u["cpu"], u["memory_mb"], u["cache_mb"],
+                                                             u["convert_ms"], u["ahead_s"]))
+
+    def usage_summary(self) -> dict:
+        if self.meter is None:
+            return {}
+        count = max(1, self._usage_sums[2])
+        cache = self.usage["cache_mb"] if self.usage else 0.0
+        return {"cpu_mean": self.meter.cpu_mean, "cpu_max": self.meter.cpu_max,
+                "memory_max_mb": self.meter.memory_max / (1024 * 1024), "cache_mb": cache,
+                "convert_ms": self._usage_sums[0] / count, "ahead_min": self._ahead_min}
+
     def _wait_summary(self, timeout: float):
         end = time.monotonic() + timeout
         while self.summary is None and time.monotonic() < end:
@@ -1243,7 +1302,12 @@ class Streamer:
             self.pump()
             time.sleep(0.001)
         self.link.always_active = True
+        from .meter import ProcessMeter
+        self.meter = ProcessMeter()
+        self._usage_sums, self._ahead_min, self._source_ms, self.usage = [0.0, 0.0, 0], None, None, None
+        live = isinstance(source, FrameTiles) and not isinstance(source.source, TestPattern)
         start = time.monotonic()
+        last_usage = start
         media_base, media_start = 0.0, start          # temps de la vidéo = base + (maintenant - départ)
         paused_at = None
         # Conversion à la demande (convert.MemoryTiles) : si les images ne
@@ -1289,6 +1353,9 @@ class Streamer:
                         paused_at = now
                     target = None
                     self._position_due = True
+                if now - last_usage >= USAGE_PERIOD:
+                    self._send_usage(source, media_time(now))
+                    last_usage = now
                 if self._position_due or now - last_position >= POSITION_PERIOD:
                     message = position_message(media_time(now), source.duration, paused_at is not None,
                                                self._skipped(source))
@@ -1332,6 +1399,10 @@ class Streamer:
                     continue
                 began = time.monotonic()
                 payloads = source.payloads_at(target)
+                if live and payloads:
+                    # Conversion en direct : décodage + conversion + tuiles
+                    ms = (time.monotonic() - began) * 1000
+                    self._source_ms = ms if self._source_ms is None else 0.9 * self._source_ms + 0.1 * ms
                 if payloads is None:
                     if not loop:
                         break
@@ -1357,9 +1428,19 @@ class Streamer:
                 target += self.stride * base
                 if report and now - last_report >= 1.0:
                     span = now - last_report
+                    u = self.usage or {}
+                    load = ""
+                    if u:
+                        load = f"  CPU {u['cpu']:3.0f} %  mém {u['memory_mb']:4.0f} Mo"
+                        if u["cache_mb"]:
+                            load += f"  cache {u['cache_mb']:4.0f} Mo"
+                        if u["convert_ms"]:
+                            load += f"  conv {u['convert_ms']:4.1f} ms/im"
+                        if hasattr(source, "ahead"):
+                            load += f"  avance {u['ahead_s']:4.1f} s"
                     print(f"\r  {(self.images - images_at_report) / span:5.1f} images/s  "
                           f"{(self.bytes - bytes_at_report) / 1024 / span:6.1f} Ko/s  "
-                          f"{self.tiles} tuiles   ", end="", flush=True)
+                          f"{self.tiles} tuiles{load}   ", end="", flush=True)
                     last_report, images_at_report, bytes_at_report = now, self.images, self.bytes
         except KeyboardInterrupt:
             interrupted = True
@@ -1392,6 +1473,7 @@ class Streamer:
             "summary": self.summary, "stopped": self.stopped, "interrupted": interrupted,
             "palettes": self.palettes, "skipped": self._skipped(source), "stride": self.stride,
             "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
+            "usage": self.usage_summary(),
         }
         self.source = None
         return result
@@ -1402,6 +1484,20 @@ def print_result(result: dict, log) -> None:
     log(f"pi-sim : {result['images']} images, {result['tiles']} tuiles en {result['seconds']:.1f} s "
         f"({result['fps']:.1f} images/s, {result['kbps']:.1f} Ko/s)"
         + (f", {skipped} images sautées (une sur {result.get('stride', 1)} à la fin)" if skipped else ""))
+    u = result.get("usage")
+    if u:
+        parts = [f"CPU {u['cpu_mean']:.0f} % en moyenne (max {u['cpu_max']:.0f} %)"]
+        if u["memory_max_mb"]:
+            parts.append(f"mémoire {u['memory_max_mb']:.0f} Mo")
+        if u["cache_mb"]:
+            parts.append(f"cache {u['cache_mb']:.0f} Mo")
+        if u["convert_ms"]:
+            parts.append(f"conversion {u['convert_ms']:.1f} ms/image")
+        if u["ahead_min"] is not None:
+            parts.append(f"avance {u['ahead_min']:.1f} s au moins")
+        if result.get("preparations"):
+            parts.append(f"préparation {result['prepare_seconds']:.1f} s ({result['preparations']} fois)")
+        log("         charge : " + ", ".join(parts))
     s = result["summary"]
     if s is None:
         log("calculatrice : pas de bilan reçu (liaison fermée ?)")
@@ -1465,19 +1561,27 @@ def print_bench_table(rows, link, log) -> None:
     if describe is not None:
         log(f"liaison : USB par {describe()}")
     log(f"{'source':<22}{'format':<17}{'images/s':>9}{'min':>6}{'Ko/s':>8}{'sautées':>9}{'pertes':>8}"
-        f"{'décodage':>10}{'écran':>7}{'USB':>5}")
+        f"{'décodage':>10}{'écran':>7}{'USB':>5}{'CPU Pi':>8}{'mém':>6}{'conv':>6}")
+
+    def load(r):
+        u = r.get("usage") or {}
+        if not u:
+            return f"{'—':>8}{'—':>6}{'—':>6}"
+        return f"{u['cpu_mean']:>6.0f} %{u['memory_max_mb']:>6.0f}{u['convert_ms']:>6.1f}"
     for r in rows:
         s = r["summary"]
         source = (r.get("source") or "mire")[:21]
         if s is None:
             log(f"{source:<22}{r['format']:<17}{r['fps']:>9.1f}{'—':>6}{r['kbps']:>8.1f}"
-                f"{r.get('skipped') or 0:>9}{'—':>8}{'—':>10}{'—':>7}{'—':>5}   (pi-sim, pas de bilan)")
+                f"{r.get('skipped') or 0:>9}{'—':>8}{'—':>10}{'—':>7}{'—':>5}{load(r)}   (pi-sim, pas de bilan)")
             continue
         skipped = s["skipped"] if s.get("skipped") is not None else (r.get("skipped") or 0)
         decode = f"{s['decode_ms']:.1f}" if s.get("decode_ms") is not None else "—"
         draw = f"{s['draw_ms']:.1f}" if s.get("draw_ms") is not None else "—"
         log(f"{source:<22}{s['format']:<17}{s['fps']:>9.1f}{s['min_fps']:>6.1f}{s['kbps']:>8.1f}{skipped:>9}"
-            f"{s['lost_percent']:>7.1f}%{decode:>10}{draw:>7}{s['usb_percent']:>4.0f}%")
+            f"{s['lost_percent']:>7.1f}%{decode:>10}{draw:>7}{s['usb_percent']:>4.0f}%{load(r)}")
+    log("CPU Pi : % d'un cœur pour pi-sim (moyenne de l'essai) ; mém : Mo du processus au plus ; "
+        "conv : décodage + conversion, ms par image")
 
 
 def check_file(path: str, fmt_name=None, log=print, dither=DEFAULT_DITHER) -> int:

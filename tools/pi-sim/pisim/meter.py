@@ -1,9 +1,12 @@
-"""Mémoire de la machine et du processus, sans dépendance native (pas de
-psutil) : ctypes sous Windows, /proc sous Linux (le Pi), sysctl/resource
-sous macOS. Chaque fonction renvoie None si elle ne sait pas."""
+"""Charge de pi-sim, sans dépendance native (pas de psutil) : CPU par
+time.process_time (tous les fils du processus : plus de 100 % sur
+plusieurs cœurs) ; mémoire par ctypes sous Windows, /proc sous Linux (le
+Pi), mach (ctypes) sous macOS, sinon resource (pic). Chaque fonction
+renvoie None si elle ne sait pas."""
 
 import os
 import sys
+import time
 
 MB = 1024 * 1024
 
@@ -89,11 +92,72 @@ def process_memory():
                     if line.startswith("VmRSS:"):
                         return int(line.split()[1]) * 1024
             return None
+        if sys.platform == "darwin":
+            resident = _mach_resident_size()
+            if resident:
+                return resident
         import resource
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         return peak if sys.platform == "darwin" else peak * 1024
     except (OSError, ValueError, AttributeError, ImportError):
         return None
+
+
+def _mach_resident_size():
+    """macOS : mémoire résidente actuelle (task_info, MACH_TASK_BASIC_INFO)."""
+    import ctypes
+    import ctypes.util
+
+    class TaskBasicInfo(ctypes.Structure):
+        _fields_ = [("virtual_size", ctypes.c_uint64), ("resident_size", ctypes.c_uint64),
+                    ("resident_size_max", ctypes.c_uint64), ("user_time", ctypes.c_int32 * 2),
+                    ("system_time", ctypes.c_int32 * 2), ("policy", ctypes.c_int32),
+                    ("suspend_count", ctypes.c_int32)]
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    libc.mach_task_self.restype = ctypes.c_uint32
+    info = TaskBasicInfo()
+    count = ctypes.c_uint32(ctypes.sizeof(TaskBasicInfo) // 4)
+    MACH_TASK_BASIC_INFO = 20
+    if libc.task_info(libc.mach_task_self(), MACH_TASK_BASIC_INFO, ctypes.byref(info), ctypes.byref(count)) != 0:
+        return None
+    return info.resident_size
+
+
+class ProcessMeter:
+    """CPU et mémoire de pi-sim, mesurés à chaque sample() depuis le
+    précédent ; garde moyenne et maximums pour le bilan."""
+
+    def __init__(self, clock=time.monotonic, cpu=time.process_time, memory=None):
+        self._clock, self._cpu = clock, cpu
+        self._memory = memory or process_memory
+        self._wall0 = self._last_wall = clock()
+        self._cpu0 = self._last_cpu = cpu()
+        self.cpu_percent = 0.0          # dernier échantillon
+        self.cpu_max = 0.0
+        self.memory = None              # octets, dernier échantillon
+        self.memory_max = 0
+
+    def sample(self):
+        """(CPU % depuis l'échantillon précédent, mémoire en octets ou None)."""
+        wall, cpu = self._clock(), self._cpu()
+        span = wall - self._last_wall
+        if span > 0:
+            self.cpu_percent = max(0.0, (cpu - self._last_cpu) * 100 / span)
+            self.cpu_max = max(self.cpu_max, self.cpu_percent)
+        self._last_wall, self._last_cpu = wall, cpu
+        self.memory = self._memory()
+        if self.memory:
+            self.memory_max = max(self.memory_max, self.memory)
+        return self.cpu_percent, self.memory
+
+    @property
+    def cpu_mean(self) -> float:
+        span = self._last_wall - self._wall0
+        return (self._last_cpu - self._cpu0) * 100 / span if span > 0 else 0.0
+
+    def describe(self) -> str:
+        memory = f", mémoire {self.memory_max / MB:.0f} Mo au plus" if self.memory_max else ""
+        return f"CPU {self.cpu_mean:.0f} % en moyenne (max {self.cpu_max:.0f} %){memory}"
 
 
 def default_cache_mb(limit_mb: int = 200) -> int:
