@@ -224,7 +224,7 @@ def test_decoders_when_pyav_is_blocked(monkeypatch, tmp_path):
     path = os.path.join(tmp_path, "film.mp4")
     with open(path, "wb") as f:
         f.write(b"pas une video")
-    with pytest.raises(video.VideoError, match="prepare"):
+    with pytest.raises(video.NoDecoderError, match="PyAV bloqué"):
         video.probe(path)
 
 

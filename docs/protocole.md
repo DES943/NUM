@@ -1170,7 +1170,7 @@ NFKD).
 | Message | Contenu |
 |---|---|
 | `0x20` LISTE | — (envoyé à la connexion et au retour à la liste) |
-| `0x21` LIRE | nom (UTF-8, jusqu'à la fin du message) |
+| `0x21` LIRE | nom (UTF-8) ; si le Pi accepte les réglages (FIN DE LISTE, bit 0) : nom, `0`, puis les réglages (7 octets, ci-dessous) ; sinon le nom seul, jusqu'à la fin du message |
 | `0x22` PAUSE | — |
 | `0x23` REPRENDRE | — |
 | `0x24` AVANCE | secondes i16 (négatif : recule) |
@@ -1180,16 +1180,52 @@ NFKD).
 
 | Message | Contenu |
 |---|---|
-| `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19 |
-| `0xA1` FIN DE LISTE | total u16 |
+| `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19, puis état u8 (facultatif : `0` lisible, `1` aucun décodeur vidéo sur le Pi, `2` illisible ; la calculatrice grise la vidéo et donne la raison). Format, taille et images ne sont plus utilisés par la calculatrice |
+| `0xA1` FIN DE LISTE | total u16, drapeaux u8 (facultatif ; bit 0 : réglages acceptés dans LIRE) |
 | `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
+| `0xA4` PRÉPARATION | pourcentage u8 @1, secondes prêtes ×10 u16 @2 (facultatif) : le Pi convertit encore, la lecture attend ; la calculatrice remplace l'image par « Préparation n % » jusqu'à la tuile suivante (envoyée par pi-sim depuis la partie 2) |
+| `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3, cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (envoyée depuis la partie 3) |
+
+**Réglages** (LIRE, après le `0`), choisis sur la calculatrice (écran
+Réglages, gardés dans le Snapshot de l'app jusqu'à la réinitialisation) :
+
+| Octet | Réglage |
+|---|---|
+| 0 | version (1) |
+| 1 | taille : `0` 160x120 (agrandie ×2), `1` 320x240 |
+| 2 | couleurs : `0` 16 bits, `1` 256 couleurs, `2` YUV 4:2:0 |
+| 3 | images/s max : 10, 15, 20 ou 30 |
+| 4 | delta : `1` oui |
+| 5 | tramage (256 couleurs) : `0` aucun, `1` léger (Bayer, `--dither bayer`), `2` fort (Floyd-Steinberg, `fs`) |
+| 6 | mesures affichées au début de la lecture (calculatrice seulement) |
+
+Valeurs par défaut : 160x120, 16 bits, 15 images/s, delta oui, tramage
+léger, mesures oui. Compatibilité : un pi-sim plus ancien ne met pas le
+drapeau dans FIN DE LISTE, la calculatrice envoie alors le nom seul ; un
+LIRE sans réglages (calculatrice plus ancienne) est lu avec les valeurs
+par défaut (format écrit dans le nom du fichier s'il y en a un). Des
+réglages illisibles valent les valeurs par défaut.
 
 - Lecture : LIRE → DÉBUT (§8.6, port 17) → tuiles → FIN → BILAN. Pendant
   la lecture, PAUSE arrête l'envoi (l'image reste), AVANCE repart de la
   position ± n s (bornée à la vidéo ; image complète tout de suite), STOP
   arrête sans FIN. `pi-sim video FICHIER` suit aussi ces commandes, sans
   répondre à LISTE (la calculatrice reste alors sur l'écran d'attente).
+- **Écrans** : à la connexion, l'accueil (« Vidéos » : nombre de vidéos ;
+  « Réglages » : résumé). Réglages : ↑/↓ choisit, ←/→ (ou OK) change, une
+  phrase d'explication en bas suit la ligne choisie ; « Valeurs par
+  défaut » remet tout. Vidéos : nom et durée, vidéos grisées avec leur
+  raison ; OK lit avec les réglages, Retour revient à l'accueil.
+- **Ligne de mesures** (↑/↓ pendant la lecture, police 6 × 10) : images/s,
+  Ko/s, tuiles perdues, images sautées, % USB de la calculatrice, et à
+  droite le % CPU de pi-sim (CONSO) ; en pause, la position.
+- **Décodeurs** : la bibliothèque décode vraiment la première image de
+  chaque vidéo avec PyAV (c'est au premier décodage que Windows refuse les
+  DLL de PyAV, pas à l'import) ; en cas de refus, PyAV est mis de côté
+  pour tout le reste (la ligne « décodeurs » le dit), ffmpeg prend le
+  relais s'il est installé, sinon la vidéo est grisée (« aucun décodeur
+  vidéo sur pi-sim ») au lieu d'échouer à la lecture.
 - Sans bibliothèque (ni ENTRÉE ni FIN DE LISTE), la calculatrice affiche
   l'écran d'attente ; des tuiles sans DÉBUT y démarrent un flux.
 

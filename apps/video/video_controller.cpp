@@ -6,10 +6,12 @@
 
 namespace Video {
 
-VideoController::VideoController(Responder * parentResponder, Link::Session * session, const Link::ByteLink * link) :
+VideoController::VideoController(Responder * parentResponder, Link::Session * session, const Link::ByteLink * link,
+                                 Settings * settings) :
   ViewController(parentResponder),
   Timer(1),                    // 300 ms : filet de sécurité, LinkData suffit
   m_status{},
+  m_settings(settings),
   m_stats(),
   m_palette(),
   m_view(&m_status),
@@ -25,6 +27,7 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_status.mode = Mode::Waiting;
   m_status.bannerVisible = true;
   m_status.stats = &m_stats;
+  m_status.settings = settings;
   m_session->setFastHandler(k_port, this);
 }
 
@@ -59,6 +62,39 @@ bool VideoController::handleEvent(Ion::Events::Event event) {
   switch (m_status.mode) {
     case Mode::Streaming:
       return handleStreamingEvent(event);
+    case Mode::Home:
+      if (event == Ion::Events::Up || event == Ion::Events::Down) {
+        selectHome(m_status.homeSelected + (event == Ion::Events::Up ? -1 : 1));
+        return true;
+      }
+      if (event == Ion::Events::OK || event == Ion::Events::EXE || event == Ion::Events::Right) {
+        if (m_status.homeSelected == 0) {
+          showList();
+        } else {
+          m_status.mode = Mode::Settings;
+          m_view.reload();
+        }
+        return true;
+      }
+      return false;                              // Retour : quitte l'application
+    case Mode::Settings:
+      if (event == Ion::Events::Up || event == Ion::Events::Down) {
+        selectSetting(m_status.settingSelected + (event == Ion::Events::Up ? -1 : 1));
+        return true;
+      }
+      if (event == Ion::Events::Left || event == Ion::Events::Right) {
+        changeSetting(event == Ion::Events::Left ? -1 : 1);
+        return true;
+      }
+      if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+        changeSetting(1);
+        return true;
+      }
+      if (event == Ion::Events::Back) {
+        showHome();
+        return true;
+      }
+      return false;
     case Mode::Summary:
       if (event.isKeyboardEvent()) {
         // Le bilan reste jusqu'à un appui ; Retour aussi revient à la liste
@@ -89,7 +125,11 @@ bool VideoController::handleEvent(Ion::Events::Event event) {
         m_view.reloadFooter();
         return true;
       }
-      return false;                              // Retour : quitte l'application
+      if (event == Ion::Events::Back) {
+        showHome();
+        return true;
+      }
+      return false;
     case Mode::Waiting:
       return false;
   }
@@ -189,11 +229,112 @@ void VideoController::play() {
   if (m_status.entryCount == 0 || m_status.loading || m_status.selected >= m_status.entryCount) {
     return;
   }
-  uint8_t message[1 + k_maxNameLength];
-  size_t length = EncodePlay(m_status.entries[m_status.selected].name, message, sizeof(message));
+  const Entry & entry = m_status.entries[m_status.selected];
+  if (entry.status != EntryStatus::Playable) {
+    setMessage(EntryStatusText(entry.status));
+    return;
+  }
+  uint8_t message[2 + k_maxNameLength + Settings::k_encodedSize];
+  size_t length = EncodePlay(entry.name, message, sizeof(message), m_status.acceptsSettings ? m_settings : nullptr);
   if (sendCatalog(message, length)) {
     m_status.loading = true;
     m_view.reloadFooter();
+  }
+}
+
+void VideoController::showHome() {
+  m_status.mode = Mode::Home;
+  m_status.message[0] = 0;
+  m_view.reload();
+}
+
+void VideoController::selectHome(int index) {
+  if (index < 0 || index >= k_homeRows || index == m_status.homeSelected) {
+    return;
+  }
+  int previous = m_status.homeSelected;
+  m_status.homeSelected = index;
+  m_view.reloadRow(previous);
+  m_view.reloadRow(index);
+}
+
+void VideoController::selectSetting(int index) {
+  if (index < 0 || index >= k_settingRows || index == m_status.settingSelected) {
+    return;
+  }
+  int previous = m_status.settingSelected;
+  m_status.settingSelected = index;
+  m_view.reloadRow(previous);
+  m_view.reloadRow(index);
+}
+
+// Valeur suivante (direction 1) ou précédente (-1) de la ligne choisie, en boucle
+static int cycle(int value, int count, int direction) {
+  return (value + direction + count) % count;
+}
+
+void VideoController::changeSetting(int direction) {
+  Settings * s = m_settings;
+  SettingRow row = static_cast<SettingRow>(m_status.settingSelected);
+  switch (row) {
+    case SettingRow::Size:
+      s->size = static_cast<Settings::Size>(cycle(static_cast<int>(s->size), 2, direction));
+      break;
+    case SettingRow::Colors:
+      s->colors = static_cast<Settings::Colors>(cycle(static_cast<int>(s->colors), 3, direction));
+      m_view.reloadRow(static_cast<int>(SettingRow::Dither));   // actif ou non
+      break;
+    case SettingRow::Fps: {
+      int index = 0;
+      for (int i = 0; i < 4; i++) {
+        if (Settings::k_fpsChoices[i] == s->fps) {
+          index = i;
+        }
+      }
+      s->fps = Settings::k_fpsChoices[cycle(index, 4, direction)];
+      break;
+    }
+    case SettingRow::Delta:
+      s->delta = !s->delta;
+      break;
+    case SettingRow::Dither:
+      if (s->colors != Settings::Colors::Palette) {
+        return;
+      }
+      s->dither = static_cast<Settings::Dither>(cycle(static_cast<int>(s->dither), 3, direction));
+      break;
+    case SettingRow::Banner:
+      s->banner = !s->banner;
+      break;
+    default:
+      if (direction > 0) {
+        s->reset();
+        m_view.reload();
+      }
+      return;
+  }
+  m_view.reloadRow(m_status.settingSelected);
+}
+
+void VideoController::setPreparing(bool preparing, uint64_t now) {
+  if (preparing == m_status.preparing) {
+    return;
+  }
+  m_status.preparing = preparing;
+  // La préparation ne compte pas dans la durée ni dans les images/s
+  if (!m_status.paused) {
+    if (preparing) {
+      m_stats.pause(now);
+    } else {
+      m_stats.resume(now);
+    }
+  }
+  if (preparing) {
+    m_view.reload();             // l'image laisse la place au texte
+  } else {
+    m_view.reloadCenter();
+    // Le texte s'efface avant que les tuiles soient dessinées par-dessus
+    AppsContainer::sharedAppsContainer()->redrawWindow();
   }
 }
 
@@ -227,9 +368,10 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
         }
       }
       if (m_status.mode == Mode::Waiting) {
-        m_status.mode = Mode::List;
         m_status.selected = m_status.top = 0;
-        m_view.reload();
+        showHome();
+      } else if (m_status.mode == Mode::Home) {
+        m_view.reloadRow(0);
       } else if (m_status.mode == Mode::List) {
         if (first) {
           m_view.reloadList();
@@ -240,7 +382,10 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       return;
     }
     case k_listEnd: {
-      int total = length >= 3 ? (message[1] | (message[2] << 8)) : m_status.entryCount;
+      uint16_t total = m_status.entryCount;
+      bool acceptsSettings = false;
+      ParseListEnd(message, length, &total, &acceptsSettings);
+      m_status.acceptsSettings = acceptsSettings;
       m_status.entryCount = total < k_maxEntries ? total : k_maxEntries;
       m_status.listComplete = true;
       m_status.libraryPresent = true;
@@ -251,10 +396,43 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
         m_status.top = m_status.selected;
       }
       if (m_status.mode == Mode::Waiting) {
-        m_status.mode = Mode::List;
-        m_view.reload();
+        showHome();
+      } else if (m_status.mode == Mode::Home) {
+        m_view.reloadRow(0);
       } else if (m_status.mode == Mode::List) {
         m_view.reloadList();
+      }
+      return;
+    }
+    case k_preparation: {
+      uint8_t percent;
+      if (!ParsePreparation(message, length, &percent) || m_status.mode != Mode::Streaming) {
+        return;
+      }
+      m_status.preparePercent = percent;
+      if (m_status.preparing) {
+        m_view.reloadCenter();
+      } else {
+        setPreparing(true, Ion::Timing::millis());
+      }
+      return;
+    }
+    case k_usage: {
+      Usage usage;
+      if (!ParseUsage(message, length, &usage)) {
+        return;
+      }
+      m_status.usage = usage;
+      m_status.hasUsage = true;
+      if (m_status.mode == Mode::Streaming) {
+        m_status.cpuSum10 += usage.cpu10;
+        m_status.usageCount++;
+        if (usage.memoryMb > m_status.memoryMaxMb) {
+          m_status.memoryMaxMb = usage.memoryMb;
+        }
+        if (m_status.bannerVisible && !m_status.paused) {
+          m_view.reloadBanner();
+        }
       }
       return;
     }
@@ -316,12 +494,19 @@ void VideoController::startStream(uint64_t now) {
   m_status.hasPosition = false;
   m_status.loading = false;
   m_status.message[0] = 0;
+  m_status.preparing = false;
+  m_status.hasUsage = false;
+  m_status.cpuSum10 = 0;
+  m_status.usageCount = 0;
+  m_status.memoryMaxMb = 0;
+  m_status.bannerVisible = m_settings->banner;
   m_status.mode = Mode::Streaming;
   m_view.reload();                     // écran noir (dessiné avant la première tuile)
   AppsContainer::sharedAppsContainer()->redrawWindow();
 }
 
 void VideoController::endStream(EndReason reason, uint64_t now) {
+  m_status.preparing = false;
   m_stats.finish(now);
   uint32_t perMicro = Ion::Timing::cyclesPerMicrosecond();
   m_stats.setWork(m_decodeCycles / perMicro, m_drawCycles / perMicro);
@@ -406,7 +591,7 @@ void VideoController::frame() {
       m_status.loading = false;
       if (m_status.mode == Mode::Streaming) {
         endStream(EndReason::LinkClosed, now);
-      } else if (m_status.mode == Mode::List || m_status.mode == Mode::Waiting) {
+      } else if (m_status.mode != Mode::Settings && m_status.mode != Mode::Summary) {
         m_status.mode = Mode::Waiting;
         m_view.reload();
       }
@@ -435,7 +620,8 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
     return;
   }
   uint64_t now = Ion::Timing::millis();
-  if (m_status.mode == Mode::Summary || (m_status.mode == Mode::List && !m_status.loading)) {
+  if (m_status.mode == Mode::Summary || m_status.mode == Mode::Home || m_status.mode == Mode::Settings
+      || (m_status.mode == Mode::List && !m_status.loading)) {
     return;                    // un nouveau flux commence par un DÉBUT
   }
   if (m_status.mode != Mode::Streaming) {
@@ -455,6 +641,9 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
     /* Nouvelle image : on attend le signal de l'écran pour dessiner juste
      * après le balayage (l'USB est servi pendant l'attente) */
     Ion::Display::waitForVBlank();
+  }
+  if (m_status.preparing) {
+    setPreparing(false, now);  // la conversion a repris de l'avance
   }
   m_stats.tileReceived(tile, length, now);
   drawTile(tile);

@@ -21,7 +21,7 @@ App::App(Snapshot * snapshot) :
   ::App(snapshot, &m_controller),
   m_link(),
   m_session(&m_link, "NUM Vidéo"),
-  m_controller(&m_modalViewController, &m_session, &m_link)
+  m_controller(&m_modalViewController, &m_session, &m_link, snapshot->settings())
 {
 }
 

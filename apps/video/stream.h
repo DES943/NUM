@@ -35,6 +35,8 @@ constexpr uint8_t k_entry = 0xA0;       // ENTRÉE (une vidéo)
 constexpr uint8_t k_listEnd = 0xA1;     // FIN DE LISTE
 constexpr uint8_t k_position = 0xA2;    // POSITION de la lecture
 constexpr uint8_t k_error = 0xA3;       // ERREUR + texte
+constexpr uint8_t k_preparation = 0xA4; // PRÉPARATION : conversion en cours, lecture en attente
+constexpr uint8_t k_usage = 0xA5;       // CONSO : charge de pi-sim (~2 fois par seconde)
 
 constexpr size_t k_tileHeaderSize = 12;
 /* Une tuile tient en 500 octets : avec l'en-tête de trame (12 octets), 4
@@ -225,17 +227,75 @@ void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t
 /* ---------- Catalogue (§8.7) ---------- */
 
 constexpr int k_maxNameLength = 48;          // octets UTF-8 (NFKD)
+// ENTRÉE : état (octet facultatif après le nom)
+enum class EntryStatus : uint8_t {
+  Playable = 0,
+  NoDecoder = 1,    // vidéo, mais aucun décodeur utilisable sur pi-sim
+  Unreadable = 2,   // fichier illisible
+};
+/* Le format, la taille et le nombre d'images de l'ENTRÉE ne sont plus
+ * gardés : c'est la calculatrice qui choisit le format (réglages) */
 struct Entry {
   uint16_t index;
   uint16_t total;
   uint32_t durationMs;
-  uint8_t format;
-  uint16_t width;
-  uint16_t height;
-  uint32_t images;
+  EntryStatus status;
   char name[k_maxNameLength + 1];
 };
 bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry);
+const char * EntryStatusText(EntryStatus status);
+
+/* FIN DE LISTE : total u16, puis drapeaux u8 (facultatif ; bit 0 : pi-sim
+ * accepte les réglages dans LIRE). Renvoie false si le message est faux. */
+bool ParseListEnd(const uint8_t * payload, size_t length, uint16_t * total, bool * acceptsSettings);
+
+/* Réglages de lecture (écran Réglages, gardés dans le Snapshot de l'app)
+ * et envoyés au Pi dans LIRE (§8.7) */
+struct Settings {
+  enum class Size : uint8_t { Half = 0, Full = 1 };              // 160x120 ×2, 320x240
+  enum class Colors : uint8_t { Rgb16 = 0, Palette = 1, Yuv = 2 };
+  enum class Dither : uint8_t { None = 0, Light = 1, Strong = 2 };
+  static constexpr uint8_t k_fpsChoices[4] = {10, 15, 20, 30};
+  static constexpr uint8_t k_version = 1;
+  static constexpr size_t k_encodedSize = 7;    // version, taille, couleurs, i/s, delta, tramage, bandeau
+
+  Size size;
+  Colors colors;
+  uint8_t fps;
+  bool delta;
+  Dither dither;
+  bool banner;          // bandeau de mesures affiché au début de la lecture
+
+  void reset() {
+    size = Size::Half;
+    colors = Colors::Rgb16;
+    fps = 15;
+    delta = true;
+    dither = Dither::Light;
+    banner = true;
+  }
+  // Format de §8.6 qui correspond (0 à 5)
+  uint8_t format() const;
+  void encode(uint8_t * out) const;
+  bool decode(const uint8_t * data, size_t length);
+};
+
+// « 16 bits », « 256 couleurs », « YUV 4:2:0 »
+const char * ColorsName(Settings::Colors colors);
+
+/* PRÉPARATION (Pi -> calculatrice) : pourcentage u8 @1, secondes prêtes
+ * ×10 u16 @2 (facultatif) */
+bool ParsePreparation(const uint8_t * payload, size_t length, uint8_t * percent);
+
+/* CONSO (Pi -> calculatrice) : charge de pi-sim */
+struct Usage {
+  uint16_t cpu10;           // % du temps processeur ×10 (plusieurs cœurs : > 100 %)
+  uint16_t memoryMb;        // mémoire du processus
+  uint16_t cacheMb;         // vidéos converties gardées en mémoire
+  uint16_t convert10;       // décodage + conversion, ms par image ×10
+  uint16_t buffer10;        // avance de la conversion sur la lecture, s ×10
+};
+bool ParseUsage(const uint8_t * payload, size_t length, Usage * usage);
 
 struct Position {
   uint32_t positionMs;
@@ -246,8 +306,9 @@ struct Position {
 };
 bool ParsePosition(const uint8_t * payload, size_t length, Position * position);
 
-// LIRE + nom ; renvoie la longueur du message
-size_t EncodePlay(const char * name, uint8_t * out, size_t outSize);
+/* LIRE + nom ; avec settings (pi-sim qui les accepte) : nom, 0, puis les
+ * réglages. Renvoie la longueur du message. */
+size_t EncodePlay(const char * name, uint8_t * out, size_t outSize, const Settings * settings = nullptr);
 // AVANCE + secondes (négatif : recule) ; 3 octets
 size_t EncodeSeek(int16_t seconds, uint8_t * out);
 // FIN : images sautées (champ facultatif @13) ; false s'il n'y est pas

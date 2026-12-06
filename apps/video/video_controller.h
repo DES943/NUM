@@ -10,8 +10,10 @@ namespace Video {
 
 /* Bibliothèque du Pi (§8.7) et flux vidéo du canal 3 (§8.6).
  *
- * À la connexion, la calculatrice demande la LISTE ; OK sur une vidéo
- * envoie LIRE, et le Pi répond par un DÉBUT puis les tuiles. Pendant la
+ * À la connexion, la calculatrice demande la LISTE et montre l'accueil
+ * (Vidéos, Réglages). OK sur une vidéo envoie LIRE avec les réglages, et
+ * le Pi répond par un DÉBUT, des PRÉPARATION tant qu'il convertit, puis
+ * les tuiles. Pendant la
  * lecture : OK pause/reprise, ←/→ recul/avance de 5 s, ↑/↓ bandeau,
  * Retour STOP (bilan, puis liste). Home quitte : le BILAN part avant le BYE
  * (prepareToClose).
@@ -27,7 +29,8 @@ public:
   static constexpr int16_t k_seekSeconds = 5;
   static constexpr uint64_t k_closeWaitMs = 150;
 
-  VideoController(Responder * parentResponder, Link::Session * session, const Link::ByteLink * link);
+  VideoController(Responder * parentResponder, Link::Session * session, const Link::ByteLink * link,
+                  Settings * settings);
   View * view() override { return &m_view; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
@@ -52,10 +55,16 @@ private:
   void showList();
   void select(int index);
   void play();
+  void showHome();
+  void selectHome(int index);
+  void selectSetting(int index);
+  void changeSetting(int direction);
+  void setPreparing(bool preparing, uint64_t now);
   bool handleStreamingEvent(Ion::Events::Event event);
   void setMessage(const char * text);
 
   Status m_status;
+  Settings * m_settings;       // dans le Snapshot : gardés d'une ouverture à l'autre
   Stats m_stats;
   Palette m_palette;
   VideoView m_view;

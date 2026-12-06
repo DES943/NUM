@@ -354,13 +354,14 @@ bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry) {
   entry->index = get16(payload + 1);
   entry->total = get16(payload + 3);
   entry->durationMs = get32(payload + 5);
-  entry->format = payload[9];
-  entry->width = get16(payload + 10);
-  entry->height = get16(payload + 12);
-  entry->images = get32(payload + 14);
   size_t nameLength = payload[18];
+  entry->status = EntryStatus::Playable;
   if (nameLength > length - k_fixed) {
     nameLength = length - k_fixed;
+  } else if (length > k_fixed + nameLength) {
+    uint8_t status = payload[k_fixed + nameLength];
+    entry->status = status <= static_cast<uint8_t>(EntryStatus::Unreadable) ? static_cast<EntryStatus>(status)
+                                                                              : EntryStatus::Unreadable;
   }
   if (nameLength > static_cast<size_t>(k_maxNameLength)) {
     nameLength = k_maxNameLength;
@@ -390,14 +391,105 @@ bool ParseEndSkipped(const uint8_t * payload, size_t length, uint32_t * skipped)
   return true;
 }
 
-size_t EncodePlay(const char * name, uint8_t * out, size_t outSize) {
+const char * EntryStatusText(EntryStatus status) {
+  switch (status) {
+    case EntryStatus::NoDecoder: return "Aucun décodeur vidéo sur pi-sim";
+    case EntryStatus::Unreadable: return "Fichier illisible par pi-sim";
+    default: return "";
+  }
+}
+
+bool ParseListEnd(const uint8_t * payload, size_t length, uint16_t * total, bool * acceptsSettings) {
+  if (length < 3 || payload[0] != k_listEnd) {
+    return false;
+  }
+  *total = get16(payload + 1);
+  *acceptsSettings = length >= 4 && (payload[3] & 1) != 0;
+  return true;
+}
+
+constexpr uint8_t Settings::k_fpsChoices[4];
+
+uint8_t Settings::format() const {
+  bool full = size == Size::Full;
+  switch (colors) {
+    case Colors::Palette: return static_cast<uint8_t>(full ? Format::FullPalette : Format::HalfPalette);
+    case Colors::Yuv: return static_cast<uint8_t>(full ? Format::FullYuv : Format::HalfYuv);
+    default: return static_cast<uint8_t>(full ? Format::Full16 : Format::Half16);
+  }
+}
+
+const char * ColorsName(Settings::Colors colors) {
+  switch (colors) {
+    case Settings::Colors::Palette: return "256 couleurs";
+    case Settings::Colors::Yuv: return "YUV 4:2:0";
+    default: return "16 bits";
+  }
+}
+
+void Settings::encode(uint8_t * out) const {
+  out[0] = k_version;
+  out[1] = static_cast<uint8_t>(size);
+  out[2] = static_cast<uint8_t>(colors);
+  out[3] = fps;
+  out[4] = delta ? 1 : 0;
+  out[5] = static_cast<uint8_t>(dither);
+  out[6] = banner ? 1 : 0;
+}
+
+bool Settings::decode(const uint8_t * data, size_t length) {
+  if (length < k_encodedSize || data[0] != k_version || data[1] > 1 || data[2] > 2 || data[5] > 2) {
+    return false;
+  }
+  bool fpsOk = false;
+  for (uint8_t choice : k_fpsChoices) {
+    fpsOk = fpsOk || data[3] == choice;
+  }
+  if (!fpsOk) {
+    return false;
+  }
+  size = static_cast<Size>(data[1]);
+  colors = static_cast<Colors>(data[2]);
+  fps = data[3];
+  delta = data[4] != 0;
+  dither = static_cast<Dither>(data[5]);
+  banner = data[6] != 0;
+  return true;
+}
+
+bool ParsePreparation(const uint8_t * payload, size_t length, uint8_t * percent) {
+  if (length < 2 || payload[0] != k_preparation) {
+    return false;
+  }
+  *percent = payload[1] > 100 ? 100 : payload[1];
+  return true;
+}
+
+bool ParseUsage(const uint8_t * payload, size_t length, Usage * usage) {
+  if (length < 11 || payload[0] != k_usage) {
+    return false;
+  }
+  usage->cpu10 = get16(payload + 1);
+  usage->memoryMb = get16(payload + 3);
+  usage->cacheMb = get16(payload + 5);
+  usage->convert10 = get16(payload + 7);
+  usage->buffer10 = get16(payload + 9);
+  return true;
+}
+
+size_t EncodePlay(const char * name, uint8_t * out, size_t outSize, const Settings * settings) {
+  size_t extra = settings != nullptr ? 1 + Settings::k_encodedSize : 0;
   size_t length = strlen(name);
-  if (length > outSize - 1) {
-    length = outSize - 1;
+  if (length + 1 + extra > outSize) {
+    length = outSize - 1 - extra;
   }
   out[0] = k_play;
   memcpy(out + 1, name, length);
-  return length + 1;
+  if (settings != nullptr) {
+    out[1 + length] = 0;
+    settings->encode(out + 2 + length);
+  }
+  return length + 1 + extra;
 }
 
 size_t EncodeSeek(int16_t seconds, uint8_t * out) {

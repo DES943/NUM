@@ -227,10 +227,22 @@ QUIZ_CASE(video_catalog_messages) {
                            0xEA, 0x03, 0, 0, 4, 'c', 'h', 'a', 't'};
   Entry e;
   quiz_assert(ParseEntry(entry, sizeof(entry), &e));
-  quiz_assert(e.index == 2 && e.total == 5 && e.durationMs == 83502 && e.format == 2);
-  quiz_assert(e.width == 160 && e.height == 120 && e.images == 1002 && strcmp(e.name, "chat") == 0);
+  quiz_assert(e.index == 2 && e.total == 5 && e.durationMs == 83502);
+  quiz_assert(strcmp(e.name, "chat") == 0 && e.status == EntryStatus::Playable);
   quiz_assert(ParseEntry(entry, sizeof(entry) - 2, &e) && strcmp(e.name, "ch") == 0);  // nom tronqué
   quiz_assert(!ParseEntry(entry, 18, &e));
+  // État après le nom : vidéo sans décodeur (grisée)
+  uint8_t grayed[sizeof(entry) + 1];
+  memcpy(grayed, entry, sizeof(entry));
+  grayed[sizeof(entry)] = 1;
+  quiz_assert(ParseEntry(grayed, sizeof(grayed), &e) && e.status == EntryStatus::NoDecoder);
+  quiz_assert(strcmp(e.name, "chat") == 0 && EntryStatusText(e.status)[0] != 0);
+  // FIN DE LISTE : ancien pi-sim (3 octets) ou réglages acceptés
+  const uint8_t listEnd[] = {k_listEnd, 5, 0, 1};
+  uint16_t total = 0;
+  bool accepts = true;
+  quiz_assert(ParseListEnd(listEnd, 3, &total, &accepts) && total == 5 && !accepts);
+  quiz_assert(ParseListEnd(listEnd, 4, &total, &accepts) && accepts);
   // POSITION
   const uint8_t position[] = {k_position, 0x10, 0x27, 0, 0, 0x20, 0x4E, 0, 0, 1};
   Position p;
@@ -297,4 +309,56 @@ QUIZ_CASE(video_yuv420_tile) {
   static uint8_t scratch[k_maxTileBytes];
   const uint8_t * pixels = TilePixels(tile, scratch, sizeof(scratch));
   quiz_assert(pixels == scratch && memcmp(scratch, data, sizeof(data)) == 0);
+}
+
+QUIZ_CASE(video_settings) {
+  Settings s;
+  s.reset();
+  quiz_assert(s.size == Settings::Size::Half && s.colors == Settings::Colors::Rgb16 && s.fps == 15 && s.delta);
+  quiz_assert(s.format() == static_cast<uint8_t>(Format::Half16));
+  s.size = Settings::Size::Full;
+  s.colors = Settings::Colors::Yuv;
+  quiz_assert(s.format() == static_cast<uint8_t>(Format::FullYuv));
+  s.colors = Settings::Colors::Palette;
+  s.dither = Settings::Dither::Strong;
+  s.fps = 30;
+  s.delta = false;
+  s.banner = false;
+  quiz_assert(s.format() == static_cast<uint8_t>(Format::FullPalette));
+  // LIRE avec réglages : nom, 0, puis 7 octets
+  uint8_t out[64];
+  size_t n = EncodePlay("chat", out, sizeof(out), &s);
+  quiz_assert(n == 1 + 4 + 1 + Settings::k_encodedSize);
+  quiz_assert(out[0] == k_play && memcmp(out + 1, "chat", 4) == 0 && out[5] == 0);
+  const uint8_t expected[] = {1, 1, 1, 30, 0, 2, 0};
+  quiz_assert(memcmp(out + 6, expected, sizeof(expected)) == 0);
+  Settings back;
+  back.reset();
+  quiz_assert(back.decode(out + 6, Settings::k_encodedSize));
+  quiz_assert(back.size == s.size && back.colors == s.colors && back.fps == 30 && !back.delta);
+  quiz_assert(back.dither == Settings::Dither::Strong && !back.banner);
+  // Valeurs impossibles refusées
+  uint8_t bad[] = {1, 0, 3, 15, 1, 0, 1};
+  quiz_assert(!back.decode(bad, sizeof(bad)));
+  bad[2] = 0; bad[3] = 25;
+  quiz_assert(!back.decode(bad, sizeof(bad)));
+  // Nom trop long : coupé, les réglages restent entiers
+  n = EncodePlay("un nom bien trop long pour le message", out, 20, &s);
+  quiz_assert(n == 20 && out[12] == 0 && out[13] == 1);
+  // Sans réglages (ancien pi-sim) : le nom seul
+  quiz_assert(EncodePlay("chat", out, sizeof(out)) == 5);
+}
+
+QUIZ_CASE(video_preparation_and_usage) {
+  const uint8_t preparation[] = {k_preparation, 45, 12, 0};
+  uint8_t percent = 0;
+  quiz_assert(ParsePreparation(preparation, sizeof(preparation), &percent) && percent == 45);
+  const uint8_t tooMuch[] = {k_preparation, 140};
+  quiz_assert(ParsePreparation(tooMuch, sizeof(tooMuch), &percent) && percent == 100);
+  quiz_assert(!ParsePreparation(preparation, 1, &percent));
+  const uint8_t usage[] = {k_usage, 0x5E, 0x01, 85, 0, 120, 0, 123, 0, 30, 0};
+  Usage u;
+  quiz_assert(ParseUsage(usage, sizeof(usage), &u));
+  quiz_assert(u.cpu10 == 350 && u.memoryMb == 85 && u.cacheMb == 120 && u.convert10 == 123 && u.buffer10 == 30);
+  quiz_assert(!ParseUsage(usage, 10, &u));
 }

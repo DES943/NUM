@@ -22,10 +22,17 @@ public:
     const Image * icon() override;
     bool fullScreen() override { return true; }
   };
+  /* Les réglages vivent dans le Snapshot : ils restent d'une ouverture de
+   * l'app à l'autre, jusqu'à la réinitialisation de la calculatrice */
   class Snapshot : public ::App::Snapshot {
   public:
+    Snapshot() { m_settings.reset(); }
     App * unpack(Container * container) override;
     Descriptor * descriptor() override;
+    void reset() override { m_settings.reset(); }
+    Settings * settings() { return &m_settings; }
+  private:
+    Settings m_settings;
   };
   ~App() {
     m_controller.prepareToClose();   // BILAN confirmé avant le BYE

@@ -121,11 +121,15 @@ def test_library_scan_and_messages(tmp_path):
         f.write("pas une vidéo")
     logs = []
     lib = library.Library([str(tmp_path), os.path.join(tmp_path, "absent")], log=logs.append)
-    items = lib.scan()
+    all_items = lib.scan()
+    # Le fichier abîmé reste dans la liste, grisé, avec sa raison
+    broken = [i for i in all_items if not i.playable]
+    assert len(broken) == 1 and broken[0].status in (library.UNREADABLE, library.NO_DECODER) and broken[0].reason
+    assert library.entry_message(1, 4, broken[0])[-1] == broken[0].status
+    assert any("grisé" in line for line in logs)
+    items = [i for i in all_items if i.playable]
     names = [i.name for i in items]
-    assert names[:2] == ["a", "b-320x240-16bits"]
-    assert "Été" in [n.replace("́", "").replace("E", "É", 1) if False else n for n in names] or len(items) == 3
-    assert any("abîmé" in line or "abi" in line for line in logs)
+    assert names[:2] == ["a", "b-320x240-16bits"] and len(items) == 3
     a, b = items[0], items[1]
     assert a.fmt.name == "160x120-palette" and a.duration == pytest.approx(1.0) and a.images == 10
     assert b.fmt.name == "320x240-16bits"
@@ -134,8 +138,8 @@ def test_library_scan_and_messages(tmp_path):
     message = library.entry_message(2, 3, e)
     assert message[0] == video.ENTRY and message[1:5] == bytes([2, 0, 3, 0])
     assert message[9] == 3 and message[10:14] == bytes([64, 1, 240, 0])
-    assert message[19:] == e.name.encode() and message[18] == len(e.name.encode())
-    assert library.list_end_message(3) == bytes([video.LIST_END, 3, 0])
+    assert message[19:-1] == e.name.encode() and message[18] == len(e.name.encode()) and message[-1] == 0
+    assert library.list_end_message(3) == bytes([video.LIST_END, 3, 0, library.ACCEPTS_SETTINGS])
     assert library.error_message("é" * 200)[1:].decode() == "é" * 40
     assert lib.find("a") is a and lib.find("zzz") is None
 
@@ -239,7 +243,8 @@ def test_library_list_play_pause_seek_stop(tmp_path):
     original_print = video.print_result
     video.print_result = lambda result, log: streamer_results.append(result)
     try:
-        assert server.play(item.name)
+        # Réglages de la calculatrice : 160x120 en 256 couleurs, 30 images/s
+        assert server.play(item.name, library.PlaySettings(colors=1, fps=30))
     finally:
         video.print_result = original_print
     result = streamer_results[0]
@@ -329,3 +334,18 @@ def test_realtime_regular_skipping():
     steps = [round((b - a) / 0.02) for a, b in zip(source.asked[5:], source.asked[6:])]
     assert steps and all(step == 3 for step in steps)
     assert result["stride"] == 3
+
+
+def test_play_settings_parsing():
+    settings = library.PlaySettings(size=1, colors=2, fps=20, delta=False, dither=0, banner=False)
+    data = bytes([video.PLAY]) + "Été".encode() + b"\0" + settings.encode()
+    name, parsed = library.parse_play(data)
+    assert name == "Été" and parsed == settings
+    assert parsed.format_name == "320x240-yuv420" and parsed.fps == 20 and not parsed.delta
+    assert parsed.key() == ("320x240-yuv420", 20, False, None)
+    # Calculatrice d'avant les réglages : le nom seul
+    assert library.parse_play(bytes([video.PLAY]) + b"clip") == ("clip", None)
+    # Réglages illisibles : valeurs par défaut (None)
+    assert library.parse_play(bytes([video.PLAY]) + b"clip\0" + bytes([9, 0]))[1] is None
+    assert library.PlaySettings().format_name == "160x120-16bits"
+    assert library.PlaySettings(colors=1, dither=2).dither_name == "fs"

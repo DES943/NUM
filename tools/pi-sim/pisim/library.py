@@ -39,10 +39,20 @@ def _fit_utf8(text: str, limit: int) -> bytes:
     return data
 
 
+# État d'une ENTRÉE (octet après le nom) : la calculatrice grise les autres
+PLAYABLE, NO_DECODER, UNREADABLE = 0, 1, 2
+ACCEPTS_SETTINGS = 0x01                 # FIN DE LISTE, drapeaux : réglages lus dans LIRE
+
+
 class Item:
-    def __init__(self, path, name, fmt, duration, images, decoder):
+    def __init__(self, path, name, fmt, duration, images, decoder, status=PLAYABLE, reason=""):
         self.path, self.name, self.fmt = path, name, fmt
         self.duration, self.images, self.decoder = duration, images, decoder
+        self.status, self.reason = status, reason
+
+    @property
+    def playable(self) -> bool:
+        return self.status == PLAYABLE
 
 
 def entry_message(index: int, total: int, item: Item) -> bytes:
@@ -51,11 +61,68 @@ def entry_message(index: int, total: int, item: Item) -> bytes:
     return (bytes([ENTRY]) + index.to_bytes(2, "little") + total.to_bytes(2, "little")
             + duration.to_bytes(4, "little") + bytes([item.fmt.code])
             + item.fmt.width.to_bytes(2, "little") + item.fmt.height.to_bytes(2, "little")
-            + (item.images or 0).to_bytes(4, "little") + bytes([len(name)]) + name)
+            + (item.images or 0).to_bytes(4, "little") + bytes([len(name)]) + name + bytes([item.status]))
 
 
 def list_end_message(total: int) -> bytes:
-    return bytes([LIST_END]) + total.to_bytes(2, "little")
+    return bytes([LIST_END]) + total.to_bytes(2, "little") + bytes([ACCEPTS_SETTINGS])
+
+
+class PlaySettings:
+    """Réglages envoyés par la calculatrice dans LIRE (§8.7) : nom, 0, puis
+    version 1, taille (0 160x120, 1 320x240), couleurs (0 16 bits, 1 256
+    couleurs, 2 YUV), images/s (10, 15, 20, 30), delta, tramage (0 aucun,
+    1 léger, 2 fort), mesures affichées (calculatrice seulement)."""
+
+    SIZES = ("160x120", "320x240")
+    COLORS = ("16bits", "palette", "yuv420")
+    DITHERS = ("none", "bayer", "fs")       # aucun, léger, fort
+    FPS = (10, 15, 20, 30)
+
+    def __init__(self, size=0, colors=0, fps=15, delta=True, dither=1, banner=True):
+        self.size, self.colors, self.fps = size, colors, fps
+        self.delta, self.dither, self.banner = delta, dither, banner
+
+    @classmethod
+    def decode(cls, data: bytes):
+        if len(data) < 7 or data[0] != 1 or data[1] > 1 or data[2] > 2 or data[3] not in cls.FPS or data[5] > 2:
+            return None
+        return cls(data[1], data[2], data[3], bool(data[4]), data[5], bool(data[6]))
+
+    def encode(self) -> bytes:
+        return bytes([1, self.size, self.colors, self.fps, int(self.delta), self.dither, int(self.banner)])
+
+    @property
+    def format_name(self) -> str:
+        return f"{self.SIZES[self.size]}-{self.COLORS[self.colors]}"
+
+    @property
+    def dither_name(self) -> str:
+        return self.DITHERS[self.dither]
+
+    def key(self):
+        """Ce qui change la vidéo convertie (le bandeau n'en fait pas partie)."""
+        return (self.format_name, self.fps, self.delta, self.dither_name if self.colors == 1 else None)
+
+    def describe(self) -> str:
+        text = f"{self.format_name}, {self.fps} images/s, {'delta' if self.delta else 'sans delta'}"
+        return text + (f", tramage {self.dither_name}" if self.colors == 1 else "")
+
+    def __eq__(self, other):
+        return isinstance(other, PlaySettings) and self.encode() == other.encode()
+
+    def __repr__(self):
+        return f"PlaySettings({self.describe()})"
+
+
+def parse_play(data: bytes):
+    """LIRE -> (nom, PlaySettings ou None). Calculatrice d'avant les
+    réglages : le nom seul, jusqu'à la fin du message."""
+    body = data[1:]
+    if b"\0" in body:
+        raw, settings = body.split(b"\0", 1)
+        return raw.decode("utf-8", errors="replace"), PlaySettings.decode(settings)
+    return body.decode("utf-8", errors="replace"), None
 
 
 def error_message(text: str) -> bytes:
@@ -85,7 +152,7 @@ class Library:
         if cached is not None and cached[0] == key:
             return cached[1]
         try:
-            info = video.probe(path)
+            info = video.probe(path, check_decode=True)
             if path.lower().endswith(".numv"):
                 from . import numv
                 fmt = numv.read_header(path).fmt
@@ -94,8 +161,11 @@ class Library:
             result = Item(path, video.display_name(path), fmt, info.get("duration"), info.get("images") or 0,
                           info["decoder"])
         except (VideoError, OSError) as error:
-            result = str(error)
-            self.log(f"ignoré : {os.path.basename(path)} ({result})")
+            # Gardé dans la liste, grisé, avec la raison
+            no_decoder = isinstance(error, video.NoDecoderError)
+            result = Item(path, video.display_name(path), self._format_for(path), None, 0, "",
+                          NO_DECODER if no_decoder else UNREADABLE, str(error))
+            self.log(f"grisé : {os.path.basename(path)} ({error})")
         self._cache[path] = (key, result)
         return result
 
@@ -109,8 +179,6 @@ class Library:
                 if entry.startswith(".") or not os.path.isfile(path) or not entry.lower().endswith(EXTENSIONS):
                     continue
                 item = self._item(path)
-                if isinstance(item, str):
-                    continue
                 # Noms uniques (LIRE désigne une vidéo par son nom)
                 base, n = _fit_utf8(item.name, MAX_NAME - 4).decode("utf-8"), 2
                 name = _fit_utf8(item.name, MAX_NAME).decode("utf-8")
@@ -134,6 +202,8 @@ class Library:
 
 
 def describe_item(item: Item) -> str:
+    if not item.playable:
+        return f"{item.name} : grisé ({item.reason})"
     duration = f"{item.duration:.1f} s" if item.duration else "durée inconnue"
     images = f", {item.images} images" if item.images else ""
     return f"{item.name} : {duration}{images}, {item.fmt.name}, {item.decoder}"
@@ -168,8 +238,10 @@ class Server:
         self._send(list_end_message(len(items)))
         self.log(f"liste envoyée : {len(items)} vidéo{'s' if len(items) > 1 else ''}")
 
-    def play(self, name: str) -> bool:
-        """Lit une vidéo ; False si Ctrl+C l'a interrompue."""
+    def play(self, name: str, settings=None) -> bool:
+        """Lit une vidéo avec les réglages de la calculatrice (None :
+        calculatrice d'avant les réglages, format du nom ou réglages par
+        défaut) ; False si Ctrl+C l'a interrompue."""
         item = self.library.find(name)
         if item is None:
             self.library.scan()
@@ -178,15 +250,25 @@ class Server:
             self._send(error_message(f"Vidéo introuvable : {name}"))
             self.log(f"LIRE {name} : introuvable")
             return True
+        if not item.playable:
+            self._send(error_message(item.reason))
+            self.log(f"LIRE {name} : {item.reason}")
+            return True
+        if settings is None:
+            settings = PlaySettings()
+            fmt_name = video.format_from_name(os.path.basename(item.path)) or settings.format_name
+            delta, fps, dither = self.delta, self.fps, self.library.dither
+        else:
+            fmt_name, delta, fps, dither = settings.format_name, settings.delta, settings.fps, settings.dither_name
         try:
-            tiles = video.open_tiles(item.path, None if item.path.lower().endswith(".numv") else item.fmt.name,
-                                     self.delta, self.log, self.library.dither)
+            tiles = video.open_tiles(item.path, None if item.path.lower().endswith(".numv") else fmt_name,
+                                     delta, self.log, dither)
         except (VideoError, OSError) as error:
             self._send(error_message(f"Illisible : {error}"))
             self.log(f"LIRE {name} : illisible ({error})")
             return True
-        self.log(f"lecture : {describe_item(item)}")
-        streamer = Streamer(self.link, self.session, self.log, tiles.fmt, self.delta, self.fps)
+        self.log(f"lecture : {describe_item(item)} ; {settings.describe()}")
+        streamer = Streamer(self.link, self.session, self.log, tiles.fmt, delta, fps)
         try:
             result = streamer.run(tiles, item.name)
         except VideoError as error:
@@ -210,8 +292,8 @@ class Server:
                 if data[0] == LIST:
                     self.send_list()
                 elif data[0] == PLAY:
-                    name = data[1:].decode("utf-8", errors="replace")
-                    if not self.play(name):
+                    name, settings = parse_play(data)
+                    if not self.play(name, settings):
                         return False
                 # PAUSE, REPRENDRE, AVANCE, STOP hors lecture : rien à faire
             time.sleep(0.002)
@@ -254,7 +336,7 @@ def run_bench(link, session, log, library: Library, seconds=10.0, delta=True, fp
     video.wait_connected(link, session, log, timeout=None)
     rows = []
     try:
-        for item in items:
+        for item in (i for i in items if i.playable):
             for fmt_name in bench_variants(item):
                 if not session.connected:
                     break
@@ -292,6 +374,9 @@ def check_library(library: Library, log) -> int:
         return 1
     log("dossiers : " + ", ".join(folders))
     items = library.scan()
+    if any(item.status == NO_DECODER for item in items):
+        log("des vidéos sont grisées : aucun décodeur vidéo ne marche ici (installer ffmpeg, "
+            "ou les convertir ailleurs en .numv ou GIF)")
     for item in items:
         log(f"  {describe_item(item)}")
     if not items:

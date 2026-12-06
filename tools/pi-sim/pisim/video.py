@@ -572,6 +572,11 @@ class VideoError(Exception):
     pass
 
 
+class NoDecoderError(VideoError):
+    """Vidéo, mais aucun décodeur utilisable ici (PyAV bloqué ou absent, pas
+    de ffmpeg) : la bibliothèque la montre grisée."""
+
+
 # --- Décodeurs ---
 
 class Decoders:
@@ -587,7 +592,11 @@ class Decoders:
         self.av, self.av_error = None, None
         try:
             import av
-            import av.video.reformatter  # noqa: F401  (la DLL bloquée sous Windows)
+            # Les modules chargés à la lecture (DLL bloquées sous Windows)
+            import av.container  # noqa: F401
+            import av.codec  # noqa: F401
+            import av.video.frame  # noqa: F401
+            import av.video.reformatter  # noqa: F401
             self.av = av
         except BaseException as error:          # ImportError, OSError, DLL bloquée…
             if isinstance(error, KeyboardInterrupt):
@@ -596,6 +605,13 @@ class Decoders:
         self.ffmpeg = shutil.which("ffmpeg")
         self.ffprobe = shutil.which("ffprobe")
         self.pillow = _pil()
+
+    def av_failed(self, error) -> None:
+        """PyAV importé, mais refusé à l'usage (Windows : une DLL chargée
+        seulement au premier décodage) : on ne s'en sert plus."""
+        if self.av is not None:
+            self.av = None
+            self.av_error = f"{type(error).__name__}: {error}".strip()
 
     def video_decoder(self) -> str:
         if self.av is not None:
@@ -669,9 +685,24 @@ def _video_duration_ffmpeg(path: str):
     return None
 
 
-def probe(path: str) -> dict:
+def _av_first_frame(d, path):
+    """Décode vraiment la première image avec PyAV (et la convertit, comme à
+    la lecture) : c'est là que Windows refuse les DLL de PyAV, pas à
+    l'import."""
+    with d.av.open(path) as container:
+        stream = container.streams.video[0]
+        for frame in container.decode(stream):
+            frame.to_image(width=32, height=24)
+            return container, stream
+    raise VideoError("aucune image")
+
+
+def probe(path: str, check_decode: bool = False) -> dict:
     """Ce qu'on sait d'un fichier sans le lire en entier : durée (s), nombre
-    d'images (0 si inconnu) et décodeur. Lève VideoError s'il est illisible."""
+    d'images (0 si inconnu) et décodeur. Lève VideoError s'il est illisible,
+    NoDecoderError si c'est une vidéo qu'aucun décodeur ne sait lire ici.
+    check_decode : décoder la première image (bibliothèque), pour ne pas
+    annoncer PyAV s'il est refusé à l'usage."""
     d = decoders()
     lower = path.lower()
     if os.path.isdir(path):
@@ -701,8 +732,11 @@ def probe(path: str) -> dict:
         except (OSError, EOFError, ValueError) as error:
             raise VideoError(f"image illisible : {error}") from error
         return {"duration": total / 1000, "images": count, "decoder": "Pillow"}
+    av_error = None
     if d.av is not None:
         try:
+            if check_decode:
+                _av_first_frame(d, path)
             with d.av.open(path) as container:
                 stream = container.streams.video[0]
                 duration = None
@@ -711,16 +745,23 @@ def probe(path: str) -> dict:
                 elif stream.duration and stream.time_base:
                     duration = float(stream.duration * stream.time_base)
                 return {"duration": duration, "images": stream.frames or 0, "decoder": "PyAV"}
-        except Exception as error:            # PyAV refusé en cours de route : on essaie ffmpeg
+        except (ImportError, OSError) as error:
+            # DLL refusée (Device Guard), bibliothèque absente : PyAV est hors jeu
+            d.av_failed(error)
+            av_error = error
+        except Exception as error:            # fichier que PyAV ne lit pas : on essaie ffmpeg
+            av_error = error
             if d.ffmpeg is None:
-                raise VideoError(f"PyAV : {_short(str(error))}") from error
+                raise VideoError(f"PyAV ne lit pas ce fichier : {_short(str(error), 60)}") from error
     if d.ffmpeg is not None:
         duration = _video_duration_ffmpeg(path)
         if duration is None:
             raise VideoError("ffmpeg ne lit pas ce fichier")
         return {"duration": duration, "images": 0, "decoder": "ffmpeg"}
-    raise VideoError("pas de décodeur vidéo (PyAV bloqué ou absent, pas de ffmpeg) : "
-                     "convertir en GIF ou en .numv sur une autre machine (python -m pisim prepare)")
+    if av_error is not None or d.av_error:
+        reason = _short(str(av_error or d.av_error), 60)
+        raise NoDecoderError(f"PyAV bloqué ({reason}), pas de ffmpeg")
+    raise NoDecoderError("pas de décodeur vidéo (ni PyAV ni ffmpeg)")
 
 
 class FileSource:
@@ -839,21 +880,38 @@ class FileSource:
                     for frame in container.decode(stream):
                         if frame.time is None:
                             continue
+                        if not produced:
+                            # La conversion charge d'autres DLL : essayée ici, pas plus tard
+                            frame.to_image(width=32, height=24)
                         produced = True
-                        yield frame.time, (lambda frame=frame: self._converter.convert(frame.to_image()))
+                        yield frame.time, (lambda frame=frame: self._av_convert(frame))
                 return
             except Exception as error:
                 # PyAV chargé mais refusé ensuite (DLL) : ffmpeg prend le relais
+                if isinstance(error, (ImportError, OSError)):
+                    d.av_failed(error)
                 if produced or d.ffmpeg is None:
+                    if d.ffmpeg is None and not produced:
+                        raise NoDecoderError(f"PyAV bloqué ({_short(str(error), 60)}), pas de ffmpeg") from error
                     raise VideoError(f"PyAV : {_short(str(error))}") from error
                 self._log(f"PyAV a échoué ({_short(str(error), 60)}) : ffmpeg prend le relais")
         if d.ffmpeg is None:
-            raise VideoError("pas de décodeur vidéo : PyAV bloqué ou absent, ffmpeg absent. "
-                             "Lire un GIF/PNG animé, ou préparer un .numv ailleurs (python -m pisim prepare)")
+            raise NoDecoderError("pas de décodeur vidéo : PyAV bloqué ou absent, ffmpeg absent. "
+                                 "Lire un GIF/PNG animé, ou préparer un .numv ailleurs (python -m pisim prepare)")
         self.decoder = "ffmpeg"
         if self.duration is None:
             self.duration = _video_duration_ffmpeg(path)
         yield from self._ffmpeg(d.ffmpeg, path, start)
+
+    def _av_convert(self, frame):
+        try:
+            prescale = getattr(self._converter, "prescale", None)
+            size = prescale(frame.width, frame.height) if prescale is not None else None
+            image = frame.to_image(width=size[0], height=size[1]) if size else frame.to_image()
+        except (ImportError, OSError) as error:
+            decoders().av_failed(error)
+            raise VideoError(f"PyAV refusé pendant la lecture : {_short(str(error), 60)}") from error
+        return self._converter.convert(image)
 
     def _ffmpeg(self, ffmpeg, path, start=0.0):
         fmt = self.fmt
