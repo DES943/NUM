@@ -731,7 +731,7 @@ temps est mesuré au cycle près (compteur DWT).
 | 2 | fichiers | 1 |
 | 3 | console / commandes (`ping`, version, infos) | 2 |
 | 4 | banc de mesure (§8.5) | 2 (commandes) et 3 (données) |
-| 16–31 | jeux et flux (choisis par l'application) : 16 Pong (§8.4), 17 Vidéo (§8.6) | 3 (et 2 pour les messages de contrôle de la Vidéo) |
+| 16–31 | jeux et flux (choisis par l'application) : 16 Pong (§8.4), 17 Vidéo (§8.6), 18 catalogue vidéo (§8.7) | 3 (et 2 pour les messages de contrôle de la Vidéo et le catalogue) |
 | 32–63 | scripts Python (module `link`, plus tard) | 1, 2 ou 3 |
 | 64–255 | libres pour la suite | — |
 
@@ -911,16 +911,22 @@ calculatrice répond REFUSE `3`), compare, puis le supprime (SUPPRIME).
 
 App **Vidéo** : `pi-sim` envoie des images en **tuiles** sur le canal 3, la
 calculatrice les dessine directement à l'écran, sans tampon d'image complet.
-Commandes : `python -m pisim video FICHIER` (vidéo, GIF ou dossier
+Commandes : `python -m pisim library` (bibliothèque, §8.7),
+`python -m pisim video FICHIER` (vidéo, GIF, PNG animé, `.numv` ou dossier
 d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 
 **Formats** (octet « format ») :
 
 | Code | Nom | Image envoyée | Affichage | Tuile | Codage |
 |---|---|---|---|---|---|
-| 0 | `320x240-16bits` | 320 × 240 | ×1 | 16 × 15 (480 octets) | RGB565 |
-| 1 | `160x120-16bits` | 160 × 120 | ×2 | 16 × 15 (480 octets) | RGB565 |
-| 2 | `160x120-palette` | 160 × 120 | ×2 | 32 × 30, LZ4 | index 8 bits, palette fixe |
+| 0 | `320x240-16bits` | 320 × 240 | ×1 | 32 × 15, LZ4 (sinon deux 16 × 15 brutes, 480 octets) | RGB565 |
+| 1 | `160x120-16bits` | 160 × 120 | ×2 | 32 × 15, LZ4 (sinon deux 16 × 15 brutes) | RGB565 |
+| 2 | `160x120-palette` | 160 × 120 | ×2 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette fixe |
+| 3 | `320x240-palette` | 320 × 240 | ×1 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette fixe |
+
+Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
+`-320x240-16bits`… choisissent le format (`--format` l'impose ; sinon
+`160x120-palette`).
 
 **Tuile** (canal 3, Pi → calculatrice), en-tête de 12 octets puis les données :
 
@@ -931,15 +937,16 @@ d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 | 3–4 | n° de tuile u16, continu d'une image à l'autre (sert à compter les pertes) |
 | 5–6, 7–8 | x, y u16, en pixels de l'image envoyée (avant agrandissement) |
 | 9, 10 | largeur, hauteur u8 |
-| 11 | codage : bits 0–1 = `0` RGB565 (2 octets par pixel, petit-boutiste), `1` index bruts (1 octet par pixel), `2` index compressés en **bloc LZ4** (sans taille en tête) ; bit 6 = agrandi ×2 ; bit 7 = dernière tuile de l'image |
+| 11 | codage : bits 0–3 = `0` RGB565 (2 octets par pixel, petit-boutiste), `1` index bruts (1 octet par pixel), `2` index compressés en **bloc LZ4** (sans taille en tête), `3` RGB565 compressé en bloc LZ4 ; bits 4–5 réservés (0) ; bit 6 = agrandi ×2 ; bit 7 = dernière tuile de l'image |
 
 - Les pixels vont ligne par ligne. La tuile doit tenir dans l'écran une
   fois agrandie ; sinon (ou longueur incohérente, codage inconnu, bloc LZ4
   abîmé ou trop court), elle est ignorée.
 - **Taille** : charge ≤ 500 octets, donc trame ≤ 512 octets ; quatre trames
-  remplissent exactement un ÉCRIRE de 2048 octets (§6.3). Une tuile 32 × 30
-  en palette que LZ4 ne ramène pas sous 488 octets part en deux tuiles
-  brutes de 32 × 15. **MTU** : on reste à 512. Un MTU de ~2000 octets
+  remplissent exactement un ÉCRIRE de 2048 octets (§6.3). Une tuile que LZ4
+  ne ramène pas sous 488 octets part en deux tuiles brutes : 32 × 30 en
+  palette → deux 32 × 15 ; 32 × 15 en RGB565 → deux 16 × 15 (moitiés
+  gauche et droite). Une tuile décompressée fait au plus 960 octets. **MTU** : on reste à 512. Un MTU de ~2000 octets
   ferait des tuiles 4 fois plus grosses sans gagner de débit (la limite est
   le nombre de requêtes USB, et un ÉCRIRE porte déjà 2048 octets) ; une
   trame perdue ou écrasée effacerait 4 fois plus d'image, et les tampons
@@ -947,7 +954,11 @@ d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 - **Palette** (codes 1 et 2), 256 couleurs fixes : index `42·r + 6·v + b`
   (r 0–5, v 0–6, b 0–5) pour un cube de 6 × 7 × 6 niveaux, valeurs
   `r·255/5`, `v·255/6`, `b·255/5` ; puis 252–255 = gris `0x24`, `0x49`,
-  `0xB6`, `0xDB`. `pi-sim` y ramène les images par tramage Floyd-Steinberg.
+  `0xB6`, `0xDB`. `pi-sim` y ramène les images par **tramage ordonné**
+  (Bayer 4 × 4, amplitude 40, plus proche couleur ensuite) : une couleur de
+  la palette reste exacte, et une petite zone qui change ne modifie que ses
+  tuiles. (Le tramage Floyd-Steinberg propageait chaque changement à tout
+  le reste de l'image : `--delta` et les `.numv` n'économisaient rien.)
 - **Dessin** : la calculatrice reçoit la tuile pendant `Session::update`
   (livraison directe au gestionnaire du port, sans passer par la file du
   canal 3, qui ne garde que 2 trames). À la première tuile d'une nouvelle
@@ -959,7 +970,7 @@ d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 - **`--delta`** : `pi-sim` n'envoie que les tuiles qui ont changé, plus
   1/30 des autres à chaque image (renouvellement tournant, pour réparer les
   pertes) ; image complète au début et sur demande (IMAGE COMPLÈTE).
-- Débit côté `pi-sim` : au plus 8 trames en attente en USB, cadence limitée
+- Débit côté `pi-sim` : au plus 16 trames en attente en USB, cadence limitée
   par `--fps` (30 par défaut), images identiques sautées.
 
 **Messages de contrôle** (canal 2, port 17) :
@@ -968,22 +979,31 @@ d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 |---|---|---|
 | `0x10` DÉBUT | Pi → calculatrice | format u8, largeur u16, hauteur u16, agrandissement u8, drapeaux u8 (bit 0 delta, bit 1 boucle), images/s max u8, longueur du nom u8, nom (UTF-8 NFKD, ≤ 32 octets) |
 | `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms) |
-| `0x90` BILAN (32 octets) | calculatrice → Pi, à la FIN | durée u32 (ms) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28 |
+| `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) |
 | `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) |
 
 - `pi-sim` attend l'accusé de réception du DÉBUT avant la première tuile.
   Des tuiles sans DÉBUT (app ouverte en plein flux) démarrent quand même un
   flux, format déduit de la tuile.
-- Le BILAN n'est envoyé qu'à une FIN ; si la liaison tombe, la calculatrice
-  affiche son bilan sans l'envoyer. Les images/s minimales se calculent par
+- Le BILAN part à la FIN, au STOP (Retour) et quand on quitte l'app
+  (Home, On/Off) : dans ce dernier cas, la calculatrice attend son accusé
+  de réception (150 ms au plus) avant le BYE, et `pi-sim` garde les
+  messages reçus quand la session se ferme (un nouveau HELLO les efface),
+  puis attend le BILAN 200 ms. Si la liaison tombe, la calculatrice
+  affiche son bilan sans l'envoyer. Une pause ne compte ni dans la durée
+  ni dans les fenêtres d'une seconde. Les images/s minimales se calculent par
   fenêtres d'une seconde, la première exclue (moyenne s'il y en a moins de
   deux) ; % USB = temps de service ÷ durée (0 en TCP).
-- **Écran** : « En attente de pi-sim… » ; pendant le flux, plein écran,
-  avec un bandeau en bas (images/s, Ko/s, tuiles perdues, % USB) qu'OK ou
-  EXE masque ou affiche ; à la fin, l'écran **Bilan** (durée, images reçues,
-  images/s moyen et minimal, Ko/s moyen, tuiles perdues en nombre et en %,
-  format et résolution, % USB) jusqu'à un appui. Home et Retour quittent en
-  un appui. La liaison n'est ouverte que tant que l'app est à l'écran.
+- **Écran** : la liste de la bibliothèque (§8.7), ou « En attente de
+  pi-sim… » sans bibliothèque ; pendant le flux, plein écran, avec un
+  bandeau en bas (images/s, Ko/s, tuiles perdues, % USB, position) que
+  ↑/↓ masque ou affiche ; OK/EXE pause et reprise (« En pause » dans le
+  bandeau), ←/→ recul/avance de 5 s, Retour arrête (STOP) ; à la fin,
+  l'écran **Bilan** (raison, durée, images reçues, images/s moyen et
+  minimal, Ko/s moyen, tuiles perdues en nombre et en %, format et
+  résolution, % USB) jusqu'à un appui, puis la liste. Home quitte en un
+  appui (Retour aussi, depuis la liste). La liaison n'est ouverte que tant
+  que l'app est à l'écran.
 - `pi-sim` affiche le bilan de la calculatrice à côté de ses propres
   chiffres ; `stream --bench` passe chaque format 10 s sur la mire, puis
   affiche un tableau.
@@ -999,12 +1019,96 @@ Mesures (mire, sans `--delta`, 3 s par format) :
 Avec `--delta` en TCP : 29,9 images/s pour les trois formats (1909, 479 et
 49,6 Ko/s).
 
+Débit nécessaire des échantillons (`samples/test-*`, prises de vue, 15
+images/s, préparés en `.numv`) : 160x120-palette ~160 Ko/s (tient en
+endpoint 0), 320x240-palette ~520 Ko/s, 320x240-16bits ~1,5 Mo/s (bulk).
+
+### 8.7 Bibliothèque de vidéos (port 18, canal 2)
+
+`python -m pisim library [DOSSIER…]` sert les fichiers d'un ou plusieurs
+dossiers (par défaut `tools/pi-sim/samples` et `tools/pi-sim/videos`) :
+`.numv` (ci-dessous, sans décodeur), GIF, PNG animés, WebP (Pillow),
+vidéos (PyAV, sinon ffmpeg). Les fichiers sont vérifiés **avant** de
+chercher la calculatrice (les illisibles sont signalés et écartés), puis à
+chaque LISTE. Au plus 40 vidéos, noms uniques d'au plus 48 octets (UTF-8
+NFKD).
+
+**Calculatrice → Pi** :
+
+| Message | Contenu |
+|---|---|
+| `0x20` LISTE | — (envoyé à la connexion et au retour à la liste) |
+| `0x21` LIRE | nom (UTF-8, jusqu'à la fin du message) |
+| `0x22` PAUSE | — |
+| `0x23` REPRENDRE | — |
+| `0x24` AVANCE | secondes i16 (négatif : recule) |
+| `0x25` STOP | — (la calculatrice envoie ensuite son BILAN, §8.6) |
+
+**Pi → calculatrice** :
+
+| Message | Contenu |
+|---|---|
+| `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19 |
+| `0xA1` FIN DE LISTE | total u16 |
+| `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
+| `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
+
+- Lecture : LIRE → DÉBUT (§8.6, port 17) → tuiles → FIN → BILAN. Pendant
+  la lecture, PAUSE arrête l'envoi (l'image reste), AVANCE repart de la
+  position ± n s (bornée à la vidéo ; image complète tout de suite), STOP
+  arrête sans FIN. `pi-sim video FICHIER` suit aussi ces commandes, sans
+  répondre à LISTE (la calculatrice reste alors sur l'écran d'attente).
+- Sans bibliothèque (ni ENTRÉE ni FIN DE LISTE), la calculatrice affiche
+  l'écran d'attente ; des tuiles sans DÉBUT y démarrent un flux.
+
+**Décodeurs** (`pi-sim`) : PyAV d'abord ; toute erreur à l'import (paquet
+absent, ou DLL refusée par une stratégie Windows : « DLL load failed while
+importing reformatter ») le met de côté, avec la raison, au profit de
+ffmpeg s'il est installé, sinon de Pillow seul (GIF, PNG animés, dossiers
+d'images) et des `.numv`. La ligne « décodeurs : … » le dit au lancement.
+`python -m pisim video --check FICHIER` vérifie un fichier sans
+calculatrice (décodeur, durée, images, format, temps de la 1re image).
+
+**Fichier `.numv`** : `python -m pisim prepare VIDÉO -o FICHIER.numv
+[--format …] [--fps 15] [--name …]` convertit une fois (sur un Mac ou sur
+le Pi, là où un décodeur marche) ; la bibliothèque le sert ensuite en
+Python seul. Petit-boutiste :
+
+| Octets | Champ |
+|---|---|
+| 0–3 | `NUMV` |
+| 4 | version (1) |
+| 5 | format (code §8.6) |
+| 6–7, 8–9 | largeur, hauteur u16 |
+| 10 | images/s nominal u8 ; 11 réservé |
+| 12–15 | nombre d'images u32 |
+| 16–19 | durée u32 (ms) |
+| 20–27 | position de l'index u64 |
+| 28–31 | nombre d'entrées de l'index u32 |
+| 32 | longueur du nom u8 ; 33–63 nom (UTF-8 NFKD, ≤ 31 octets), complété par des zéros |
+
+- Puis les images, à la suite : instant u32 (ms), drapeaux u8 (bit 0 :
+  image clé), nombre de tuiles u16, puis pour chaque tuile sa longueur u16
+  et la tuile de §8.6 **sans ses 5 premiers octets** (x, y, largeur,
+  hauteur, codage, données ; bit « dernière de l'image » à 0). Les tuiles
+  restent compressées : `pi-sim` les renvoie telles quelles.
+- Une image clé (toutes les tuiles) chaque seconde ; entre deux, seules les
+  tuiles qui ont changé.
+- Index : `NUMI`, puis une entrée par image clé : instant u32 (ms), n°
+  d'image u32, position u64.
+- Lecture : `pi-sim` tient la dernière version de chaque tuile ; quand il
+  saute des images (retard), leurs tuiles partent avec la suivante ; une
+  IMAGE COMPLÈTE se reconstruit sans décoder ; AVANCE repart de l'image clé
+  qui précède.
+- Échantillonnage de `prepare` : une demi-période d'avance, pour ne pas
+  perdre d'images d'une source à 60/70 ms par image.
+
 ---
 
 ## 9. Implémentation prévue
 
 > État (décembre 2026) : les quatre canaux, le banc de mesure, le service
-> fichiers, Pong et la Vidéo sont codés et testés (calculatrice et `pi-sim`), ainsi
+> fichiers, Pong, la Vidéo et sa bibliothèque sont codés et testés (calculatrice et `pi-sim`), ainsi
 > que les liaisons USB et TCP. Le reste de cette partie est le plan de
 > départ, gardé pour mémoire.
 

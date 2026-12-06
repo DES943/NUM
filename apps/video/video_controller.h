@@ -8,29 +8,52 @@
 
 namespace Video {
 
-/* Flux vidéo du canal 3 (docs/protocole.md, §8.6). Les tuiles arrivent
- * pendant Session::update (FastHandler) et sont dessinées aussitôt,
- * directement à l'écran, ligne par ligne : pas de tampon d'image. Avant la
- * première tuile de chaque image, on attend le signal de l'écran
- * (waitForVBlank, qui sert l'USB pendant l'attente) : le dessin commence
- * juste après le balayage. Une tuile perdue laisse l'ancienne en place. */
+/* Bibliothèque du Pi (§8.7) et flux vidéo du canal 3 (§8.6).
+ *
+ * À la connexion, la calculatrice demande la LISTE ; OK sur une vidéo
+ * envoie LIRE, et le Pi répond par un DÉBUT puis les tuiles. Pendant la
+ * lecture : OK pause/reprise, ←/→ recul/avance de 5 s, ↑/↓ bandeau,
+ * Retour STOP (bilan, puis liste). Home quitte : le BILAN part avant le BYE
+ * (prepareToClose).
+ *
+ * Les tuiles arrivent pendant Session::update (FastHandler) et sont
+ * dessinées aussitôt, directement à l'écran, ligne par ligne : pas de tampon
+ * d'image. Avant la première tuile de chaque image, on attend le signal de
+ * l'écran (waitForVBlank, qui sert l'USB pendant l'attente) : le dessin
+ * commence juste après le balayage. Une tuile perdue laisse l'ancienne en
+ * place. */
 class VideoController : public ViewController, public Timer, public Link::FastHandler {
 public:
+  static constexpr int16_t k_seekSeconds = 5;
+  static constexpr uint64_t k_closeWaitMs = 150;
+
   VideoController(Responder * parentResponder, Link::Session * session, const Link::ByteLink * link);
   View * view() override { return &m_view; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
   void viewDidDisappear() override;
   void fastReceived(uint8_t port, const uint8_t * data, size_t length) override;
+  /* Sortie de l'application : bilan du flux en cours, confirmé par le Pi
+   * (150 ms au plus), avant que App ferme la session (BYE) */
+  void prepareToClose();
 
 private:
   bool fire() override;
   void frame();
   void receiveMessages(uint64_t now);
+  void receiveCatalog(const uint8_t * message, size_t length);
   void startStream(uint64_t now);
   void endStream(EndReason reason, uint64_t now);
   void drawTile(const Tile & tile);
   uint32_t usbBusyMs() const;
+  bool sendCatalog(const uint8_t * data, size_t length);
+  bool sendCatalogCommand(uint8_t command) { return sendCatalog(&command, 1); }
+  void requestList();
+  void showList();
+  void select(int index);
+  void play();
+  bool handleStreamingEvent(Ion::Events::Event event);
+  void setMessage(const char * text);
 
   Status m_status;
   Stats m_stats;
@@ -40,7 +63,8 @@ private:
   uint32_t m_usbBusyAtStart;
   uint32_t m_usbBusyAtWindow;
   uint64_t m_windowStart;
-  uint8_t m_scratch[k_maxTilePixels];   // tuile LZ4 décompressée
+  bool m_listRequested;
+  uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée
 };
 
 }

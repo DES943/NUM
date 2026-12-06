@@ -1,0 +1,285 @@
+"""Fichiers .numv : vidéos déjà découpées en tuiles pour l'app Vidéo.
+
+`python -m pisim prepare VIDÉO -o FICHIER.numv --format … --fps …` convertit
+une fois (sur un Mac ou sur le Pi, là où PyAV ou ffmpeg marchent) ; la
+bibliothèque sert ensuite le fichier sans aucun décodeur (Python seul, plus
+lz4 pour les tuiles déjà compressées, qui ne sont pas décompressées ici).
+
+Format (petit-boutiste, docs/protocole.md §8.7) :
+
+  En-tête, 64 octets :
+    0   « NUMV »
+    4   version (1)
+    5   format (code §8.6 : 0 à 3)
+    6   largeur u16, 8 hauteur u16
+    10  images par seconde (nominal) u8, 11 réservé
+    12  nombre d'images u32
+    16  durée en ms u32
+    20  position de l'index u64
+    28  nombre d'entrées de l'index u32
+    32  longueur du nom u8, 33 nom (UTF-8 NFKD, 31 octets au plus)
+  Images, à la suite :
+    instant en ms u32, drapeaux u8 (bit 0 : image clé, toutes les tuiles),
+    nombre de tuiles u16, puis pour chaque tuile : longueur u16 et la tuile
+    sans les 5 premiers octets de §8.6 (x u16, y u16, largeur, hauteur,
+    codage, données ; le bit « dernière de l'image » n'est pas gardé).
+  Index (une entrée par image clé, une par seconde environ) :
+    « NUMI », puis instant en ms u32, n° d'image u32, position u64.
+
+Entre deux images clés, seules les tuiles qui ont changé sont gardées. À la
+lecture, pi-sim tient à jour la dernière version de chaque tuile : une image
+sautée (retard) n'est pas perdue, ses tuiles partent avec la suivante, et
+une image complète demandée par la calculatrice (bandeau masqué) est
+reconstruite sans rien décoder.
+"""
+
+import os
+import struct
+import time
+import unicodedata
+from collections import OrderedDict
+
+from .video import (FORMAT_BY_CODE, FORMATS, LAST_OF_IMAGE, FileSource, Tiler, VideoError,
+                    display_name)
+
+MAGIC = b"NUMV"
+INDEX_MAGIC = b"NUMI"
+VERSION = 1
+HEADER_SIZE = 64
+KEY = 0x01
+_HEADER = struct.Struct("<4sBBHHBBIIQIB")      # 33 octets, puis le nom
+_IMAGE = struct.Struct("<IBH")
+_INDEX = struct.Struct("<IIQ")
+
+
+class Header:
+    def __init__(self, fmt, fps, images, duration_ms, index_offset, index_count, name):
+        self.fmt, self.fps = fmt, fps
+        self.images, self.duration_ms = images, duration_ms
+        self.index_offset, self.index_count = index_offset, index_count
+        self.name = name
+
+
+def _pack_header(header: Header) -> bytes:
+    name = unicodedata.normalize("NFKD", header.name).encode("utf-8")[:31]
+    while name:                         # pas de suite UTF-8 coupée
+        try:
+            name.decode("utf-8")
+            break
+        except UnicodeDecodeError:
+            name = name[:-1]
+    data = _HEADER.pack(MAGIC, VERSION, header.fmt.code, header.fmt.width, header.fmt.height,
+                        min(header.fps, 255), 0, header.images, header.duration_ms,
+                        header.index_offset, header.index_count, len(name)) + name
+    return data.ljust(HEADER_SIZE, b"\0")
+
+
+def _parse_header(data: bytes) -> Header:
+    if len(data) < HEADER_SIZE or data[:4] != MAGIC:
+        raise VideoError("pas un fichier .numv")
+    (_, version, code, width, height, fps, _, images, duration_ms, index_offset, index_count,
+     name_length) = _HEADER.unpack_from(data)
+    if version != VERSION:
+        raise VideoError(f".numv version {version} (attendue : {VERSION})")
+    fmt = FORMAT_BY_CODE.get(code)
+    if fmt is None or (fmt.width, fmt.height) != (width, height):
+        raise VideoError(f".numv : format inconnu ({code})")
+    name = data[33:33 + name_length].decode("utf-8", errors="replace")
+    return Header(fmt, fps, images, duration_ms, index_offset, index_count, name)
+
+
+def read_header(path: str) -> Header:
+    with open(path, "rb") as f:
+        return _parse_header(f.read(HEADER_SIZE))
+
+
+# --- Écriture ---
+
+def prepare(source_path: str, out_path: str, fmt_name: str, fps: int = 15, name=None,
+            log=print, progress=True) -> Header:
+    """Convertit une vidéo (ou GIF, PNG animé, dossier d'images) en .numv.
+    Image clé chaque seconde ; entre deux, les tuiles qui ont changé."""
+    fmt = FORMATS[fmt_name]
+    fps = max(1, min(int(fps), 60))
+    source = FileSource(source_path, fmt, log)
+    tiler = Tiler(fmt, delta=True, refresh=False)
+    index = []
+    images = 0
+    started = time.monotonic()
+    temporary = out_path + ".part"
+    last_time = 0
+    with open(temporary, "wb") as f:
+        f.write(bytes(HEADER_SIZE))
+        number = 0
+        last_frame = None
+        while True:
+            t = number / fps
+            # Une demi-période d'avance : une source à 60/70 ms par image
+            # échantillonnée à 15 images/s ne perd pas une image sur trois
+            frame = source.frame_at(t + 0.5 / fps)
+            if frame is None:
+                break
+            number += 1
+            if frame is last_frame:
+                continue                # même image (source plus lente que --fps)
+            last_frame = frame
+            key = images == 0 or (images % fps) == 0
+            if key:
+                tiler.request_keyframe()
+                index.append((int(t * 1000), images, f.tell()))
+            payloads = tiler.tiles(frame)
+            last_time = int(t * 1000)
+            f.write(_IMAGE.pack(last_time, KEY if key else 0, len(payloads)))
+            for payload in payloads:
+                body = bytearray(payload[5:])
+                body[6] &= ~LAST_OF_IMAGE & 0xFF
+                f.write(len(body).to_bytes(2, "little"))
+                f.write(body)
+            images += 1
+            if progress and images % 25 == 0:
+                print(f"\r  {images} images, {t:.1f} s de vidéo, {f.tell() / 1024:.0f} Ko", end="", flush=True)
+        if images == 0:
+            raise VideoError("aucune image dans la source")
+        index_offset = f.tell()
+        f.write(INDEX_MAGIC)
+        for entry in index:
+            f.write(_INDEX.pack(*entry))
+        duration_ms = last_time + int(1000 / fps)
+        header = Header(fmt, fps, images, duration_ms, index_offset, len(index),
+                        name if name is not None else display_name(source_path))
+        f.seek(0)
+        f.write(_pack_header(header))
+    if progress:
+        print()
+    os.replace(temporary, out_path)
+    size = os.path.getsize(out_path)
+    log(f"{out_path} : {images} images, {duration_ms / 1000:.1f} s, {fmt.name}, {fps} images/s, "
+        f"{size / 1024:.0f} Ko ({size / 1024 / max(duration_ms / 1000, 0.001):.0f} Ko/s), "
+        f"en {time.monotonic() - started:.1f} s")
+    return header
+
+
+# --- Lecture ---
+
+class NumvTiles:
+    """Source de tuiles pour video.Streamer (même interface que
+    video.FrameTiles)."""
+
+    def __init__(self, path: str):
+        self._file = open(path, "rb")
+        try:
+            self.header = _parse_header(self._file.read(HEADER_SIZE))
+            self._file.seek(self.header.index_offset)
+            if self._file.read(4) != INDEX_MAGIC:
+                raise VideoError(".numv : index absent")
+            self._index = [_INDEX.unpack(self._file.read(_INDEX.size))
+                           for _ in range(self.header.index_count)]
+        except (VideoError, struct.error):
+            self._file.close()
+            raise
+        self.fmt = self.header.fmt
+        self.name = self.header.name or display_name(path)
+        self.duration = self.header.duration_ms / 1000
+        self._image = 0                 # numérotation des images envoyées
+        self._serial = 0
+        self._screen = OrderedDict()    # (x, y) -> corps de tuile ; ordre : du plus ancien au plus récent
+        self._pending = OrderedDict()   # tuiles à envoyer
+        self._next = None               # (instant, drapeaux, tuiles) lue d'avance
+        self._seek_to(HEADER_SIZE)
+
+    def close(self):
+        self._file.close()
+
+    def __del__(self):
+        try:
+            self._file.close()
+        except Exception:
+            pass
+
+    def _read_image(self):
+        if self._file.tell() >= self.header.index_offset:
+            return None
+        head = self._file.read(_IMAGE.size)
+        if len(head) < _IMAGE.size:
+            return None
+        time_ms, flags, count = _IMAGE.unpack(head)
+        tiles = []
+        for _ in range(count):
+            length = int.from_bytes(self._file.read(2), "little")
+            tiles.append(self._file.read(length))
+        return time_ms, flags, tiles
+
+    def _apply(self, tiles):
+        for body in tiles:
+            key = (body[0] | body[1] << 8, body[2] | body[3] << 8)
+            for table in (self._screen, self._pending):
+                table[key] = body
+                table.move_to_end(key)
+
+    def _seek_to(self, offset):
+        self._file.seek(offset)
+        self._screen.clear()
+        self._pending.clear()
+        self._next = self._read_image()
+
+    def payloads_at(self, t: float):
+        """Tuiles de l'image de l'instant t (avec celles des images sautées) ;
+        [] si rien de nouveau, None à la fin."""
+        ms = t * 1000
+        advanced = False
+        while self._next is not None and self._next[0] <= ms:
+            self._apply(self._next[2])
+            self._next = self._read_image()
+            advanced = True
+        if not advanced and not self._pending:
+            if self._next is None and ms >= self.header.duration_ms:
+                return None
+            return []
+        return self._flush()
+
+    def _flush(self):
+        bodies = list(self._pending.values())
+        self._pending.clear()
+        payloads = []
+        for i, body in enumerate(bodies):
+            body = bytearray(body)
+            if i == len(bodies) - 1:
+                body[6] |= LAST_OF_IMAGE
+            payloads.append(b"\x01" + (self._image & 0xFFFF).to_bytes(2, "little")
+                            + (self._serial & 0xFFFF).to_bytes(2, "little") + bytes(body))
+            self._serial = (self._serial + 1) & 0xFFFF
+        self._image = (self._image + 1) & 0xFFFF
+        return payloads
+
+    def request_keyframe(self):
+        # Tout l'écran, du plus ancien au plus récent (une moitié de tuile
+        # plus récente passe après la tuile entière qu'elle recouvre)
+        self._pending = OrderedDict(self._screen)
+
+    def seek(self, t: float) -> float:
+        """Repart de l'image clé qui précède t ; renvoie son instant."""
+        ms = max(0, min(int(t * 1000), self.header.duration_ms - 1))
+        entry = self._index[0]
+        for candidate in self._index:
+            if candidate[0] <= ms:
+                entry = candidate
+            else:
+                break
+        self._seek_to(entry[2])
+        return entry[0] / 1000
+
+    def restart(self):
+        self._seek_to(self._index[0][2] if self._index else HEADER_SIZE)
+
+
+# Pour les tests : relit les tuiles d'un .numv, image par image
+def iter_images(path: str):
+    tiles = NumvTiles(path)
+    try:
+        tiles._seek_to(HEADER_SIZE)
+        while tiles._next is not None:
+            yield tiles._next
+            tiles._next = tiles._read_image()
+    finally:
+        tiles.close()
+

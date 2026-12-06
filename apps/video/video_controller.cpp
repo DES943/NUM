@@ -16,7 +16,8 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_link(link),
   m_usbBusyAtStart(0),
   m_usbBusyAtWindow(0),
-  m_windowStart(0)
+  m_windowStart(0),
+  m_listRequested(false)
 {
   m_status.mode = Mode::Waiting;
   m_status.bannerVisible = true;
@@ -41,21 +42,76 @@ bool VideoController::fire() {
   return false;
 }
 
+/* ---------- Touches ---------- */
+
 bool VideoController::handleEvent(Ion::Events::Event event) {
   if (event == Ion::Events::LinkData) {
     frame();
     return true;
   }
-  // Home, Retour et On/Off : AppsContainer (un seul appui quitte)
-  if (event == Ion::Events::Home || event == Ion::Events::Back || event == Ion::Events::OnOff) {
+  // Home et On/Off : AppsContainer (un seul appui quitte)
+  if (event == Ion::Events::Home || event == Ion::Events::OnOff) {
     return false;
   }
-  if (m_status.mode == Mode::Summary && event.isKeyboardEvent()) {
-    m_status.mode = Mode::Waiting;     // le bilan reste jusqu'à un appui
-    m_view.reload();
+  switch (m_status.mode) {
+    case Mode::Streaming:
+      return handleStreamingEvent(event);
+    case Mode::Summary:
+      if (event.isKeyboardEvent()) {
+        // Le bilan reste jusqu'à un appui ; Retour aussi revient à la liste
+        if (m_status.libraryPresent) {
+          showList();
+        } else {
+          m_status.mode = Mode::Waiting;
+          m_view.reload();
+        }
+        return true;
+      }
+      return false;
+    case Mode::List:
+      if (m_status.message[0] != 0 && event.isKeyboardEvent()) {
+        setMessage("");
+      }
+      if (event == Ion::Events::Up || event == Ion::Events::Down) {
+        select(m_status.selected + (event == Ion::Events::Up ? -1 : 1));
+        return true;
+      }
+      if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+        play();
+        return true;
+      }
+      if (event == Ion::Events::Back && m_status.loading) {
+        sendCatalogCommand(k_stop);              // LIRE abandonné
+        m_status.loading = false;
+        m_view.reloadFooter();
+        return true;
+      }
+      return false;                              // Retour : quitte l'application
+    case Mode::Waiting:
+      return false;
+  }
+  return false;
+}
+
+bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
+  uint64_t now = Ion::Timing::millis();
+  if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+    bool pause = !m_status.paused;
+    sendCatalogCommand(pause ? k_pause : k_resume);
+    m_status.paused = pause;
+    if (pause) {
+      m_stats.pause(now);
+      if (!m_status.bannerVisible) {
+        m_status.bannerVisible = true;           // « En pause » doit se voir
+        m_view.bannerVisibilityChanged();
+      }
+    } else {
+      m_stats.resume(now);
+    }
+    m_view.reloadBanner();
     return true;
   }
-  if (m_status.mode == Mode::Streaming && (event == Ion::Events::OK || event == Ion::Events::EXE)) {
+  if (event == Ion::Events::Up || event == Ion::Events::Down) {
     m_status.bannerVisible = !m_status.bannerVisible;
     m_view.bannerVisibilityChanged();
     if (!m_status.bannerVisible) {
@@ -66,8 +122,177 @@ bool VideoController::handleEvent(Ion::Events::Event event) {
     }
     return true;
   }
+  if (event == Ion::Events::Left || event == Ion::Events::Right) {
+    uint8_t message[3];
+    size_t length = EncodeSeek(event == Ion::Events::Left ? -k_seekSeconds : k_seekSeconds, message);
+    sendCatalog(message, length);
+    return true;
+  }
+  if (event == Ion::Events::Back) {
+    // Retour à la liste, pas à l'accueil : STOP, puis le bilan
+    sendCatalogCommand(k_stop);
+    endStream(EndReason::Stopped, now);
+    return true;
+  }
   return false;
 }
+
+/* ---------- Bibliothèque ---------- */
+
+bool VideoController::sendCatalog(const uint8_t * data, size_t length) {
+  return m_session->sendNormal(k_catalogPort, data, length);
+}
+
+void VideoController::requestList() {
+  m_listRequested = sendCatalogCommand(k_list);
+}
+
+void VideoController::showList() {
+  m_status.mode = Mode::List;
+  m_status.loading = false;
+  m_view.reload();
+  requestList();               // des fichiers ont pu changer
+}
+
+void VideoController::select(int index) {
+  if (m_status.entryCount == 0) {
+    return;
+  }
+  if (index < 0) {
+    index = 0;
+  }
+  if (index >= m_status.entryCount) {
+    index = m_status.entryCount - 1;
+  }
+  int previous = m_status.selected;
+  if (index == previous) {
+    return;
+  }
+  m_status.selected = index;
+  if (index < m_status.top) {
+    m_status.top = index;
+    m_view.reloadList();
+  } else if (index >= m_status.top + VideoView::k_visibleRows) {
+    m_status.top = index - VideoView::k_visibleRows + 1;
+    m_view.reloadList();
+  } else {
+    // Seules les deux lignes changent
+    m_view.reloadRow(previous);
+    m_view.reloadRow(index);
+  }
+}
+
+void VideoController::play() {
+  if (m_status.entryCount == 0 || m_status.loading || m_status.selected >= m_status.entryCount) {
+    return;
+  }
+  uint8_t message[1 + k_maxNameLength];
+  size_t length = EncodePlay(m_status.entries[m_status.selected].name, message, sizeof(message));
+  if (sendCatalog(message, length)) {
+    m_status.loading = true;
+    m_view.reloadFooter();
+  }
+}
+
+void VideoController::setMessage(const char * text) {
+  size_t length = strlen(text);
+  if (length > sizeof(m_status.message) - 1) {
+    length = sizeof(m_status.message) - 1;
+  }
+  memcpy(m_status.message, text, length);
+  m_status.message[length] = 0;
+  m_view.reloadFooter();
+}
+
+void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
+  switch (message[0]) {
+    case k_entry: {
+      Entry entry;
+      if (!ParseEntry(message, length, &entry)) {
+        return;
+      }
+      bool first = !m_status.libraryPresent || entry.index == 0;
+      if (entry.index == 0) {
+        m_status.entryCount = 0;                 // nouvelle liste
+        m_status.listComplete = false;
+      }
+      m_status.libraryPresent = true;
+      if (entry.index < k_maxEntries) {
+        m_status.entries[entry.index] = entry;
+        if (entry.index >= m_status.entryCount) {
+          m_status.entryCount = entry.index + 1;
+        }
+      }
+      if (m_status.mode == Mode::Waiting) {
+        m_status.mode = Mode::List;
+        m_status.selected = m_status.top = 0;
+        m_view.reload();
+      } else if (m_status.mode == Mode::List) {
+        if (first) {
+          m_view.reloadList();
+        } else {
+          m_view.reloadRow(entry.index);
+        }
+      }
+      return;
+    }
+    case k_listEnd: {
+      int total = length >= 3 ? (message[1] | (message[2] << 8)) : m_status.entryCount;
+      m_status.entryCount = total < k_maxEntries ? total : k_maxEntries;
+      m_status.listComplete = true;
+      m_status.libraryPresent = true;
+      if (m_status.selected >= m_status.entryCount) {
+        m_status.selected = m_status.entryCount > 0 ? m_status.entryCount - 1 : 0;
+      }
+      if (m_status.top > m_status.selected) {
+        m_status.top = m_status.selected;
+      }
+      if (m_status.mode == Mode::Waiting) {
+        m_status.mode = Mode::List;
+        m_view.reload();
+      } else if (m_status.mode == Mode::List) {
+        m_view.reloadList();
+      }
+      return;
+    }
+    case k_position: {
+      Position position;
+      if (!ParsePosition(message, length, &position)) {
+        return;
+      }
+      m_status.position = position;
+      m_status.hasPosition = true;
+      if (m_status.mode == Mode::Streaming) {
+        uint64_t now = Ion::Timing::millis();
+        if (position.paused != m_status.paused) {
+          m_status.paused = position.paused;   // le Pi a le dernier mot
+          if (position.paused) {
+            m_stats.pause(now);
+          } else {
+            m_stats.resume(now);
+          }
+        }
+        if (m_status.bannerVisible) {
+          m_view.reloadBanner();
+        }
+      }
+      return;
+    }
+    case k_error: {
+      char text[sizeof(m_status.message)];
+      size_t n = length - 1 < sizeof(text) - 1 ? length - 1 : sizeof(text) - 1;
+      memcpy(text, message + 1, n);
+      text[n] = 0;
+      m_status.loading = false;
+      setMessage(text);
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/* ---------- Flux ---------- */
 
 uint32_t VideoController::usbBusyMs() const {
   return m_link->statistics().busyMs;
@@ -79,6 +304,10 @@ void VideoController::startStream(uint64_t now) {
   m_windowStart = now;
   m_status.usbPercent = 0;
   m_status.usbBusyMs = 0;
+  m_status.paused = false;
+  m_status.hasPosition = false;
+  m_status.loading = false;
+  m_status.message[0] = 0;
   m_status.mode = Mode::Streaming;
   m_view.reload();                     // écran noir (dessiné avant la première tuile)
   AppsContainer::sharedAppsContainer()->redrawWindow();
@@ -89,13 +318,29 @@ void VideoController::endStream(EndReason reason, uint64_t now) {
   m_status.usbBusyMs = usbBusyMs() - m_usbBusyAtStart;
   m_status.endReason = reason;
   m_status.summarySent = false;
-  if (reason == EndReason::EndOfVideo) {
+  m_status.paused = false;
+  if (reason != EndReason::LinkClosed) {
     uint8_t summary[k_summarySize];
-    EncodeSummary(m_stats, m_status.format, m_status.width, m_status.height, m_status.usbBusyMs, summary);
+    EncodeSummary(m_stats, m_status.format, m_status.width, m_status.height, m_status.usbBusyMs, reason, summary);
     m_status.summarySent = m_session->sendNormal(k_port, summary, sizeof(summary));
   }
   m_status.mode = Mode::Summary;
   m_view.reload();
+}
+
+void VideoController::prepareToClose() {
+  uint64_t now = Ion::Timing::millis();
+  if (m_status.mode == Mode::Streaming) {
+    endStream(EndReason::AppClosed, now);
+  } else if (m_status.loading) {
+    sendCatalogCommand(k_stop);
+  }
+  // Le BILAN doit être confirmé avant le BYE : sinon le Pi ne l'a pas
+  uint64_t start = now;
+  while (m_session->isConnected() && m_session->normalPending() && now - start < k_closeWaitMs) {
+    m_session->update(now);
+    now = Ion::Timing::millis();
+  }
 }
 
 void VideoController::receiveMessages(uint64_t now) {
@@ -103,7 +348,14 @@ void VideoController::receiveMessages(uint64_t now) {
   uint8_t message[Link::Session::k_normalMaxPayload];
   size_t length;
   while (m_session->receiveNormal(&port, message, sizeof(message), &length)) {
-    if (port != k_port || length == 0) {
+    if (length == 0) {
+      continue;
+    }
+    if (port == k_catalogPort) {
+      receiveCatalog(message, length);
+      continue;
+    }
+    if (port != k_port) {
       continue;
     }
     if (message[0] == k_start) {
@@ -129,11 +381,25 @@ void VideoController::frame() {
   bool connected = m_session->isConnected();
   if (connected != m_status.connected) {
     m_status.connected = connected;
-    if (!connected && m_status.mode == Mode::Streaming) {
-      endStream(EndReason::LinkClosed, now);
+    if (!connected) {
+      m_listRequested = false;
+      // Le Pi suivant n'a peut-être pas de bibliothèque : on l'oublie
+      m_status.libraryPresent = false;
+      m_status.listComplete = false;
+      m_status.entryCount = 0;
+      m_status.loading = false;
+      if (m_status.mode == Mode::Streaming) {
+        endStream(EndReason::LinkClosed, now);
+      } else if (m_status.mode == Mode::List || m_status.mode == Mode::Waiting) {
+        m_status.mode = Mode::Waiting;
+        m_view.reload();
+      }
     } else if (m_status.mode == Mode::Waiting) {
       m_view.reload();
     }
+  }
+  if (connected && !m_listRequested && m_status.mode != Mode::Streaming) {
+    requestList();             // pi-sim sans bibliothèque ne répond pas : rien ne change
   }
   if (m_status.mode == Mode::Streaming && m_stats.tick(now)) {
     uint32_t busy = usbBusyMs();
@@ -153,14 +419,16 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
     return;
   }
   uint64_t now = Ion::Timing::millis();
-  if (m_status.mode == Mode::Summary) {
+  if (m_status.mode == Mode::Summary || (m_status.mode == Mode::List && !m_status.loading)) {
     return;                    // un nouveau flux commence par un DÉBUT
   }
-  if (m_status.mode == Mode::Waiting) {
+  if (m_status.mode != Mode::Streaming) {
     // Application ouverte en plein flux : on prend le train en marche
     m_status.hasInfo = false;
-    m_status.format = static_cast<uint8_t>(tile.encoding == Encoding::Rgb565
-      ? (tile.scale2 ? Format::Half16 : Format::Full16) : Format::HalfPalette);
+    bool rgb = tile.encoding == Encoding::Rgb565 || tile.encoding == Encoding::Rgb565Lz4;
+    Format format = rgb ? (tile.scale2 ? Format::Half16 : Format::Full16)
+                        : (tile.scale2 ? Format::HalfPalette : Format::FullPalette);
+    m_status.format = static_cast<uint8_t>(format);
     m_status.width = tile.scale2 ? k_screenWidth / 2 : k_screenWidth;
     m_status.height = tile.scale2 ? k_screenHeight / 2 : k_screenHeight;
     startStream(now);

@@ -2,6 +2,7 @@
 
 import os
 import random
+import unicodedata
 
 import pytest
 
@@ -50,15 +51,39 @@ def test_full_image_tiles(name):
 
 
 def test_raw_tile_content_rgb565():
+    # Bruit : incompressible, chaque tuile de 32 × 15 part en deux moitiés brutes de 16 × 15
     fmt = FORMATS["320x240-16bits"]
-    frame = bytes(range(256)) * (fmt.width * fmt.height * 2 // 256)
-    payload = Tiler(fmt).tiles(frame)[1]           # deuxième tuile : x = 16
+    rng = random.Random(2)
+    frame = bytes(rng.randrange(256) for _ in range(fmt.width * fmt.height * 2))
+    payload = Tiler(fmt).tiles(frame)[1]           # deuxième tuile : moitié droite, x = 16
     h = header(payload)
     assert (h["x"], h["y"], h["w"], h["h"]) == (16, 0, 16, 15)
+    assert h["coding"] & video.CODING_MASK == video.RGB565
     data = payload[TILE_HEADER:]
     stride = fmt.width * 2
     assert data[:32] == frame[32:64]                          # ligne 0
     assert data[32:64] == frame[stride + 32:stride + 64]      # ligne 1
+
+
+def test_rgb565_lz4():
+    pytest.importorskip("lz4")
+    import lz4.block
+    fmt = FORMATS["160x120-16bits"]
+    payloads = Tiler(fmt).tiles(rgb565(0, 0, 255) * (fmt.width * fmt.height))
+    assert len(payloads) == 5 * 8                  # 32 × 15
+    h = header(payloads[0])
+    assert h["coding"] & video.CODING_MASK == video.RGB565_LZ4 and (h["w"], h["h"]) == (32, 15)
+    raw = lz4.block.decompress(payloads[0][TILE_HEADER:], uncompressed_size=32 * 15 * 2)
+    assert raw == rgb565(0, 0, 255) * (32 * 15)
+
+
+def test_format_from_name():
+    assert video.format_from_name("test-160x120-256c.gif") == "160x120-palette"
+    assert video.format_from_name("test-320x240-256c.gif") == "320x240-palette"
+    assert video.format_from_name("Film-320x240-16bits.png") == "320x240-16bits"
+    assert video.format_from_name("x_160x120_palette.mp4") == "160x120-palette"
+    assert video.format_from_name("film.mp4") is None
+    assert video.display_name("dossier/Été-160x120-256c.gif") == unicodedata.normalize("NFKD", "Été-160x120-256c")
 
 
 def test_palette_lz4_and_split():
@@ -100,7 +125,7 @@ def test_delta_sends_changed_tiles_and_refreshes():
 
 
 def test_summary_parsing():
-    data = bytearray(32)
+    data = bytearray(33)
     data[0] = video.SUMMARY
     data[1:5] = (2000).to_bytes(4, "little")
     data[5:9] = (60).to_bytes(4, "little")
@@ -112,11 +137,20 @@ def test_summary_parsing():
     data[24:26] = (160).to_bytes(2, "little")
     data[26:28] = (120).to_bytes(2, "little")
     data[28:32] = (500).to_bytes(4, "little")
+    data[32] = 2
     s = parse_summary(bytes(data))
     assert s["fps"] == 30 and s["min_fps"] == 28.5 and s["kbps"] == 100
     assert s["lost_percent"] == 1.0 and s["usb_percent"] == 25
     assert s["format"] == "160x120-palette" and (s["width"], s["height"]) == (160, 120)
+    assert s["reason"] == "app quittée"
+    assert parse_summary(bytes(data[:32]))["reason"] is None     # ancienne calculatrice
     assert parse_summary(bytes(10)) is None
+
+
+def test_position_message():
+    message = video.position_message(83.502, 120.0, True)
+    assert message == bytes([video.POSITION]) + (83502).to_bytes(4, "little") + (120000).to_bytes(4, "little") + b"\x01"
+    assert video.position_message(-1, None, False)[1:9] == bytes(8)
 
 
 def test_start_message():
@@ -141,3 +175,77 @@ def test_pillow_conversion(tmp_path):
     a, b = source.frame_at(0.0), source.frame_at(0.15)
     assert a != b and source.frame_at(0.16) is b
     assert source.frame_at(5.0) is None
+
+
+def make_gif(path, count=20, duration=100, size=(32, 24)):
+    Image = pytest.importorskip("PIL.Image")
+    frames = [Image.new("RGB", size, ((i * 37) % 256, (i * 91) % 256, (i * 13) % 256)) for i in range(count)]
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=duration, loop=0)
+    return path
+
+
+def test_file_source_seek_and_duration(tmp_path):
+    path = make_gif(os.path.join(tmp_path, "v.gif"), count=20)
+    source = video.FileSource(path, FORMATS["160x120-palette"])
+    first = source.frame_at(0.0)
+    assert source.seek(1.05) == 1.05
+    after = source.frame_at(1.05)
+    assert after != first
+    # Même image qu'en lisant depuis le début
+    again = video.FileSource(path, FORMATS["160x120-palette"])
+    assert again.frame_at(1.05) == after
+    assert again.frame_at(10.0) is None and again.duration == pytest.approx(2.0)
+    assert source.seek(-3) == 0.0 and source.frame_at(0.0) == first
+
+
+def test_decoders_when_pyav_is_blocked(monkeypatch, tmp_path):
+    import builtins
+    real_import = builtins.__import__
+
+    def blocked(name, *args, **kwargs):
+        if name == "av" or name.startswith("av."):
+            raise ImportError("DLL load failed while importing reformatter: "
+                              "Une stratégie de contrôle d'application a bloqué ce fichier.")
+        return real_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", blocked)
+    monkeypatch.setattr(video.shutil, "which", lambda name: None)
+    d = video.Decoders()
+    assert d.av is None and "DLL load failed" in d.av_error
+    text = d.describe()
+    assert "aucun décodeur" in text and "PyAV indisponible" in text
+    monkeypatch.setattr(video, "_decoders", d)
+    # Un « .mp4 » qui existe (le contenu ne compte pas : aucun décodeur)
+    path = os.path.join(tmp_path, "film.mp4")
+    with open(path, "wb") as f:
+        f.write(b"pas une video")
+    with pytest.raises(video.VideoError, match="prepare"):
+        video.probe(path)
+
+
+def test_check_file(tmp_path):
+    path = make_gif(os.path.join(tmp_path, "clip-320x240-256c.gif"), count=5)
+    lines = []
+    assert video.check_file(path, log=lines.append) == 0
+    text = "\n".join(lines)
+    assert "lisible (Pillow)" in text and "320x240-palette" in text and "5 images" in text
+    assert video.check_file(os.path.join(tmp_path, "absent.gif"), log=lines.append) == 1
+
+
+def test_ordered_dither_keeps_delta_small():
+    """Un petit changement ne touche que ses tuiles (pas de diffusion d'erreur)."""
+    Image = pytest.importorskip("PIL.Image")
+    fmt = FORMATS["160x120-palette"]
+    converter = video.PilConverter(fmt)
+    background = Image.linear_gradient("L").resize((160, 120)).convert("RGB")   # dégradé : tramé
+    first = converter.convert(background)
+    moved = background.copy()
+    moved.paste((200, 40, 90), (100, 70, 110, 80))
+    second = converter.convert(moved)
+    tiler = Tiler(fmt, delta=True, refresh=False)
+    tiler.tiles(first)
+    changed = tiler.tiles(second)
+    assert 1 <= len(changed) <= 4
+    assert len(set(first)) > 4                                  # le dégradé est bien tramé
+    # Couleur exacte de la palette : pas de tramage
+    flat = converter.convert(Image.new("RGB", (160, 120), video.palette()[100]))
+    assert set(flat) == {100}

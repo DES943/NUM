@@ -79,6 +79,8 @@ public:
   /* Plus ancien message reçu : copie au plus bufferSize octets. false s'il
    * n'y a rien. */
   bool receiveNormal(uint8_t * port, uint8_t * buffer, size_t bufferSize, size_t * length);
+  // Messages du canal 2 pas encore confirmés (en vol ou en file)
+  bool normalPending() const { return m_inFlight || m_normalTx.count() > 0; }
   // Nombre de messages abandonnés depuis le dernier appel (remis à 0)
   int takeFailedCount();
 

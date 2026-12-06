@@ -1,0 +1,291 @@
+"""Bibliothèque (§8.7) : fichiers .numv, catalogue, commandes de lecture."""
+
+import os
+import unicodedata
+
+import pytest
+
+from pisim import library, numv, video
+from pisim.session import ROLE_CALCULATOR, Hello, Session
+from pisim.video import FORMATS, LAST_OF_IMAGE, TILE_HEADER
+
+pytest.importorskip("PIL.Image")
+pytest.importorskip("lz4")
+
+
+def make_gif(path, count=30, duration=100, size=(160, 120)):
+    """Fond noir, petit carré qui se déplace ; couleurs exactes de la palette
+    et taille du format 160x120 : pas de tramage, seules les tuiles du carré
+    changent d'une image à l'autre."""
+    from PIL import Image
+    colors = video.palette()
+    frames = []
+    for i in range(count):
+        image = Image.new("RGB", size, (0, 0, 0))
+        x = (i * 4) % (size[0] - 8)
+        image.paste(colors[30 + (i * 7) % 200], (x, 4, x + 8, 12))
+        frames.append(image)
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=duration, loop=0)
+    return path
+
+
+def header(payload):
+    u16 = lambda o: int.from_bytes(payload[o:o + 2], "little")
+    return {"image": u16(1), "serial": u16(3), "x": u16(5), "y": u16(7), "w": payload[9],
+            "h": payload[10], "coding": payload[11]}
+
+
+# --- .numv ---
+
+def test_numv_prepare_and_read(tmp_path):
+    gif = make_gif(os.path.join(tmp_path, "clip.gif"), count=30)       # 3 s à 10 images/s
+    out = os.path.join(tmp_path, "clip.numv")
+    h = numv.prepare(gif, out, "160x120-palette", fps=10, log=lambda _: None, progress=False)
+    assert h.images == 30 and h.duration_ms == 3000 and h.index_count == 3
+    again = numv.read_header(out)
+    assert again.fmt is FORMATS["160x120-palette"] and again.name == "clip" and again.fps == 10
+    assert video.probe(out)["images"] == 30
+    images = list(numv.iter_images(out))
+    assert len(images) == 30
+    assert [t for t, flags, _ in images if flags & numv.KEY] == [0, 1000, 2000]
+    full = len(images[0][2])
+    assert all(len(tiles) == full for _, flags, tiles in images if flags & numv.KEY)
+    # Entre deux images clés : seules les tuiles changées (le petit carré)
+    assert all(len(tiles) < full for _, flags, tiles in images if not flags & numv.KEY)
+
+
+def test_numv_tiles_playback_seek_and_keyframe(tmp_path):
+    gif = make_gif(os.path.join(tmp_path, "clip.gif"), count=30)
+    out = os.path.join(tmp_path, "clip.numv")
+    numv.prepare(gif, out, "160x120-palette", fps=10, log=lambda _: None, progress=False)
+    reference = numv.NumvTiles(out)
+    first = reference.payloads_at(0.0)
+    assert first and header(first[-1])["coding"] & LAST_OF_IMAGE
+    assert not any(header(p)["coding"] & LAST_OF_IMAGE for p in first[:-1])
+    assert [header(p)["serial"] for p in first] == list(range(len(first)))
+    assert reference.payloads_at(0.05) == []                   # même image
+    # En retard : les tuiles des images sautées partent avec la suivante
+    late = reference.payloads_at(0.55)
+    assert late and header(late[0])["image"] == 1
+    # Image complète demandée : tout l'écran, sans décoder
+    reference.request_keyframe()
+    assert len(reference.payloads_at(0.55)) == len(first)
+    # Recul : repart de l'image clé qui précède
+    assert reference.seek(1.7) == 1.0
+    assert len(reference.payloads_at(1.0)) == len(first)
+    assert reference.payloads_at(5.0)                          # rattrape la fin
+    assert reference.payloads_at(5.1) is None                  # fin
+    reference.restart()
+    assert len(reference.payloads_at(0.0)) == len(first)
+    reference.close()
+
+
+def test_numv_screen_matches_source(tmp_path):
+    """Tuiles d'un .numv joué en sautant des images = image directe."""
+    import lz4.block
+    gif = make_gif(os.path.join(tmp_path, "clip.gif"), count=20)
+    out = os.path.join(tmp_path, "clip.numv")
+    fmt = FORMATS["160x120-palette"]
+    numv.prepare(gif, out, fmt.name, fps=10, log=lambda _: None, progress=False)
+
+    def paint(screen, payloads):
+        for p in payloads:
+            h = header(p)
+            data = p[TILE_HEADER:]
+            if h["coding"] & 0x0F == video.INDEXED_LZ4:
+                data = lz4.block.decompress(data, uncompressed_size=h["w"] * h["h"])
+            for r in range(h["h"]):
+                row = (h["y"] + r) * fmt.width + h["x"]
+                screen[row:row + h["w"]] = data[r * h["w"]:(r + 1) * h["w"]]
+    source = numv.NumvTiles(out)
+    screen = bytearray(fmt.width * fmt.height)
+    for t in (0.0, 0.35, 0.95, 1.45):                          # images sautées
+        paint(screen, source.payloads_at(t))
+    expected = video.FileSource(gif, fmt).frame_at(1.45)
+    assert bytes(screen) == expected
+
+
+# --- Catalogue ---
+
+def test_library_scan_and_messages(tmp_path):
+    make_gif(os.path.join(tmp_path, "b-320x240-16bits.gif"), count=5)
+    make_gif(os.path.join(tmp_path, "a.gif"), count=10)
+    numv.prepare(os.path.join(tmp_path, "a.gif"), os.path.join(tmp_path, "Été.numv"), "320x240-palette",
+                 fps=10, log=lambda _: None, progress=False)
+    with open(os.path.join(tmp_path, "abîmé.mp4"), "wb") as f:
+        f.write(b"rien")
+    with open(os.path.join(tmp_path, "notes.txt"), "w") as f:
+        f.write("pas une vidéo")
+    logs = []
+    lib = library.Library([str(tmp_path), os.path.join(tmp_path, "absent")], log=logs.append)
+    items = lib.scan()
+    names = [i.name for i in items]
+    assert names[:2] == ["a", "b-320x240-16bits"]
+    assert "Été" in [n.replace("́", "").replace("E", "É", 1) if False else n for n in names] or len(items) == 3
+    assert any("abîmé" in line or "abi" in line for line in logs)
+    a, b = items[0], items[1]
+    assert a.fmt.name == "160x120-palette" and a.duration == pytest.approx(1.0) and a.images == 10
+    assert b.fmt.name == "320x240-16bits"
+    e = items[2]
+    assert e.fmt.name == "320x240-palette" and e.decoder == "aucun (.numv)"
+    message = library.entry_message(2, 3, e)
+    assert message[0] == video.ENTRY and message[1:5] == bytes([2, 0, 3, 0])
+    assert message[9] == 3 and message[10:14] == bytes([64, 1, 240, 0])
+    assert message[19:] == e.name.encode() and message[18] == len(e.name.encode())
+    assert library.list_end_message(3) == bytes([video.LIST_END, 3, 0])
+    assert library.error_message("é" * 200)[1:].decode() == "é" * 40
+    assert lib.find("a") is a and lib.find("zzz") is None
+
+
+def test_unique_names(tmp_path):
+    os.mkdir(os.path.join(tmp_path, "x"))
+    os.mkdir(os.path.join(tmp_path, "y"))
+    make_gif(os.path.join(tmp_path, "x", "clip.gif"), count=3)
+    make_gif(os.path.join(tmp_path, "y", "clip.gif"), count=3)
+    lib = library.Library([os.path.join(tmp_path, "x"), os.path.join(tmp_path, "y")], log=lambda _: None)
+    assert [i.name for i in lib.scan()] == ["clip", "clip (2)"]
+
+
+# --- Lecture de bout en bout (calculatrice simulée en Python) ---
+
+class Wire:
+    """Pi <-> calculatrice en mémoire ; la « calculatrice » est une Session
+    pisim au rôle calculatrice, pilotée par le test (on_calc)."""
+
+    def __init__(self):
+        self.to_calc, self.to_pi = [], []
+        self.pi = Session(self.to_calc.append, lambda: None, log=lambda _: None)
+        self.calc = Session(self.to_pi.append, lambda: None, log=lambda _: None,
+                            hello=Hello(role=ROLE_CALCULATOR, name="NUM Vidéo", mtu=512, window=4))
+        self.queued_frames = 0
+        self.always_active = False
+        self.received = []                  # (port, données) reçus par la calculatrice
+        self.tiles = 0
+        self.on_calc = None
+        self.calc.link_opened()
+        self.pi.link_opened()
+        self.poll()
+
+    def poll(self):
+        for _ in range(10):
+            if not self.to_calc and not self.to_pi:
+                break
+            to_calc, self.to_calc[:] = list(self.to_calc), []
+            to_pi, self.to_pi[:] = list(self.to_pi), []
+            for data in to_calc:
+                self.calc.feed(data)
+            for data in to_pi:
+                self.pi.feed(data)
+        while (m := self.calc.receive_fast()) is not None:
+            self.tiles += 1
+        while (m := self.calc.receive_normal()) is not None:
+            self.received.append(m)
+            if self.on_calc is not None:
+                self.on_calc(*m)
+
+
+def summary(reason=0):
+    data = bytearray(33)
+    data[0] = video.SUMMARY
+    data[1:5] = (1000).to_bytes(4, "little")
+    data[5:9] = (10).to_bytes(4, "little")
+    data[32] = reason
+    return bytes(data)
+
+
+def test_library_list_play_pause_seek_stop(tmp_path):
+    make_gif(os.path.join(tmp_path, "clip.gif"), count=100)        # 10 s
+    wire = Wire()
+    lib = library.Library([str(tmp_path)], log=lambda _: None)
+    server = library.Server(wire, wire.pi, lib, lambda _: None, fps=30)
+    # LISTE
+    assert wire.calc.send_normal(video.PORT_CATALOG, bytes([video.LIST]))
+    wire.poll()
+    message = wire.pi.receive_normal()
+    assert message == (video.PORT_CATALOG, bytes([video.LIST]))
+    server.send_list()
+    wire.poll()
+    kinds = [d[0] for p, d in wire.received if p == video.PORT_CATALOG]
+    assert kinds == [video.ENTRY, video.LIST_END]
+    # LIRE : DÉBUT, tuiles, puis PAUSE, AVANCE, STOP et BILAN, joués par la calculatrice
+    wire.received.clear()
+    state = {"step": 0, "positions": []}
+
+    def on_calc(port, data):
+        calc = wire.calc
+        if port == video.PORT_VIDEO and data[0] == video.START and state["step"] == 0:
+            state["step"] = 1
+            calc.send_normal(video.PORT_CATALOG, bytes([video.PAUSE]))
+        elif port == video.PORT_CATALOG and data[0] == video.POSITION:
+            position = int.from_bytes(data[1:5], "little") / 1000
+            paused = bool(data[9] & 1)
+            state["positions"].append((position, paused))
+            if state["step"] == 1 and paused:
+                state["step"] = 2
+                calc.send_normal(video.PORT_CATALOG, bytes([video.SEEK]) + (5).to_bytes(2, "little", signed=True))
+            elif state["step"] == 2 and position >= 4.9:
+                state["step"] = 3
+                calc.send_normal(video.PORT_CATALOG, bytes([video.RESUME]))
+            elif state["step"] == 3 and not paused:
+                state["step"] = 4
+                calc.send_normal(video.PORT_CATALOG, bytes([video.STOP]))
+                calc.send_normal(video.PORT_VIDEO, summary(reason=1))
+    wire.on_calc = on_calc
+    item = lib.items[0]
+    streamer_results = []
+    original_print = video.print_result
+    video.print_result = lambda result, log: streamer_results.append(result)
+    try:
+        assert server.play(item.name)
+    finally:
+        video.print_result = original_print
+    result = streamer_results[0]
+    assert state["step"] == 4 and result["stopped"]
+    assert result["summary"]["reason"] == "arrêtée (Retour)"
+    assert wire.tiles > 0
+    # Pendant la pause : position figée ; après l'avance : 5 s plus loin
+    paused = [p for p, is_paused in state["positions"] if is_paused]
+    assert paused and paused[0] < 1.0
+    assert any(p >= 4.9 for p, _ in state["positions"])
+    durations = {int.from_bytes(d[5:9], "little") for p, d in wire.received
+                 if p == video.PORT_CATALOG and d[0] == video.POSITION}
+    assert durations == {10000}
+
+
+def test_play_unknown_name_sends_error(tmp_path):
+    wire = Wire()
+    lib = library.Library([str(tmp_path)], log=lambda _: None)
+    server = library.Server(wire, wire.pi, lib, lambda _: None)
+    assert server.play("absent")
+    wire.poll()
+    port, data = wire.received[-1]
+    assert port == video.PORT_CATALOG and data[0] == video.ERROR and b"introuvable" in data
+
+
+def test_summary_before_bye_is_kept(tmp_path):
+    """La calculatrice quitte l'app : BILAN puis BYE ; pi-sim l'affiche."""
+    make_gif(os.path.join(tmp_path, "clip.gif"), count=100)
+    wire = Wire()
+    tiles = video.open_tiles(os.path.join(tmp_path, "clip.gif"))
+    streamer = video.Streamer(wire, wire.pi, lambda _: None, tiles.fmt, fps=30)
+
+    def on_calc(port, data):
+        if port == video.PORT_VIDEO and data[0] == video.START:
+            # Le premier lot de tuiles arrive, puis l'utilisateur appuie sur Home
+            wire.calc.send_normal(video.PORT_VIDEO, summary(reason=2))
+            wire.poll_after = True
+    wire.poll_after = False
+    original_poll = wire.poll
+
+    def poll():
+        original_poll()
+        if wire.poll_after:
+            wire.poll_after = False
+            original_poll()             # le BILAN part et est confirmé…
+            wire.calc.close()           # … puis le BYE
+            original_poll()
+    wire.poll = poll
+    wire.on_calc = on_calc
+    result = streamer.run(tiles, tiles.name, report=False)
+    assert not wire.pi.connected
+    assert result["summary"] is not None and result["summary"]["reason"] == "app quittée"

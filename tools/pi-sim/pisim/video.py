@@ -7,21 +7,28 @@ FIN, la calculatrice renvoie son BILAN, affiché à côté des chiffres de
 pi-sim.
 
 Formats :
-- 320x240-16bits : RGB565, tuiles de 16 × 15 (480 octets) ;
-- 160x120-16bits : RGB565 agrandi ×2 par la calculatrice, tuiles de 16 × 15 ;
+- 320x240-16bits : RGB565, tuiles de 32 × 15 compressées en LZ4 (coupées en
+  deux tuiles brutes de 16 × 15, 480 octets, si elles ne tiennent pas) ;
+- 160x120-16bits : la même chose, agrandi ×2 par la calculatrice ;
 - 160x120-palette : palette fixe de 256 couleurs (cube 6 × 7 × 6 et 4 gris),
   agrandi ×2, tuiles de 32 × 30 compressées en LZ4 (coupées en deux tuiles de
-  32 × 15 si elles ne tiennent pas).
+  32 × 15 si elles ne tiennent pas) ;
+- 320x240-palette : la même chose, sans agrandissement.
 Une tuile tient en 500 octets : 4 trames remplissent une écriture USB.
 
 Sources :
 - `stream` : mire générée (barres fixes, dégradé qui défile, compteur), sans
   aucun paquet ;
-- `video FICHIER` : GIF ou dossier d'images (Pillow), vidéo (PyAV, paquet
-  pip qui embarque le décodage, ou ffmpeg s'il est déjà installé).
+- `video FICHIER` : GIF, PNG animé ou dossier d'images (Pillow), vidéo (PyAV,
+  sinon ffmpeg s'il est installé), fichier .numv préparé (numv.py, sans
+  décodeur).
+
+Pendant la lecture, la calculatrice envoie PAUSE, REPRENDRE, AVANCE et STOP
+sur le port du catalogue (§8.7) ; pi-sim répond par des POSITION.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -38,7 +45,16 @@ MAX_TILE_PAYLOAD = 500
 MAX_TILE_DATA = MAX_TILE_PAYLOAD - TILE_HEADER
 SCALE2 = 0x40
 LAST_OF_IMAGE = 0x80
-RGB565, INDEXED, INDEXED_LZ4 = 0, 1, 2
+RGB565, INDEXED, INDEXED_LZ4, RGB565_LZ4 = 0, 1, 2, 3
+CODING_MASK = 0x0F
+SUMMARY_SIZE = 33
+END_REASONS = {0: "fin de la vidéo", 1: "arrêtée (Retour)", 2: "app quittée", 3: "liaison fermée"}
+
+# Catalogue (§8.7), canal 2
+PORT_CATALOG = 18
+LIST, PLAY, PAUSE, RESUME, SEEK, STOP = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25
+ENTRY, LIST_END, POSITION, ERROR = 0xA0, 0xA1, 0xA2, 0xA3
+POSITION_PERIOD = 1.0           # POSITION toutes les secondes pendant la lecture
 UPLOAD_QUEUE = 16               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
 
@@ -53,11 +69,24 @@ class Format:
 
 
 FORMATS = {
-    "320x240-16bits": Format(0, "320x240-16bits", 320, 240, 1, 2, (16, 15), False),
-    "160x120-16bits": Format(1, "160x120-16bits", 160, 120, 2, 2, (16, 15), False),
+    "320x240-16bits": Format(0, "320x240-16bits", 320, 240, 1, 2, (32, 15), True),
+    "160x120-16bits": Format(1, "160x120-16bits", 160, 120, 2, 2, (32, 15), True),
     "160x120-palette": Format(2, "160x120-palette", 160, 120, 2, 1, (32, 30), True),
+    "320x240-palette": Format(3, "320x240-palette", 320, 240, 1, 1, (32, 30), True),
 }
 FORMAT_NAMES = {f.code: f.name for f in FORMATS.values()}
+FORMAT_BY_CODE = {f.code: f for f in FORMATS.values()}
+DEFAULT_FORMAT = "160x120-palette"
+
+
+def format_from_name(name: str):
+    """Format écrit dans un nom de fichier (« film-320x240-256c.gif »,
+    « film-160x120-16bits.png »…), ou None."""
+    match = re.search(r"(160x120|320x240)[-_ ]?(256c|palette|16bits|16b)", name.lower())
+    if match is None:
+        return None
+    kind = "palette" if match.group(2) in ("256c", "palette") else "16bits"
+    return f"{match.group(1)}-{kind}"
 
 
 # --- Couleurs ---
@@ -103,9 +132,10 @@ def _lz4():
 class Tiler:
     """Découpe des images (octets, ligne par ligne) en tuiles numérotées."""
 
-    def __init__(self, fmt: Format, delta=False):
+    def __init__(self, fmt: Format, delta=False, refresh=True):
         self.fmt = fmt
         self.delta = delta
+        self.refresh = refresh          # renouvellement tournant (--delta en direct)
         self.image = 0
         self.serial = 0
         self._sent = {}                 # (x, y) -> données de la dernière tuile envoyée
@@ -125,7 +155,17 @@ class Tiler:
         """[(x, y, w, h, codage, données)] : une tuile, ou deux moitiés."""
         scale = SCALE2 if self.fmt.scale == 2 else 0
         if self.fmt.bpp == 2:
-            return [(x, y, w, h, RGB565 | scale, raw)]
+            if self._lz4 is not None:
+                packed = self._lz4.compress(raw, store_size=False)
+                if len(packed) <= MAX_TILE_DATA and len(packed) < len(raw):
+                    return [(x, y, w, h, RGB565_LZ4 | scale, packed)]
+            if len(raw) <= MAX_TILE_DATA:
+                return [(x, y, w, h, RGB565 | scale, raw)]
+            # Deux moitiés gauche et droite, brutes (16 × 15 : 480 octets)
+            half = w // 2
+            left = b"".join(raw[r * w * 2:r * w * 2 + half * 2] for r in range(h))
+            right = b"".join(raw[r * w * 2 + half * 2:(r + 1) * w * 2] for r in range(h))
+            return [(x, y, half, h, RGB565 | scale, left), (x + half, y, w - half, h, RGB565 | scale, right)]
         if self._lz4 is not None:
             packed = self._lz4.compress(raw, store_size=False)
             if len(packed) <= MAX_TILE_DATA and len(packed) < len(raw):
@@ -148,7 +188,7 @@ class Tiler:
             raw = self._raw(frame, x, y, w, h)
             changed = self._sent.get((x, y)) != raw
             # Renouvellement tournant : répare peu à peu une tuile perdue
-            rolling = (index - self._refresh) % len(positions) < refresh_count
+            rolling = self.refresh and (index - self._refresh) % len(positions) < refresh_count
             if not self.delta or self._keyframe or changed or rolling:
                 chosen.append((x, y, w, h, raw))
                 self._sent[(x, y)] = raw
@@ -257,8 +297,17 @@ def _pil():
         return None
 
 
+_BAYER4 = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+DITHER_AMPLITUDE = 40           # < 2 × 21 : une couleur exacte de la palette reste exacte
+
+
 class PilConverter:
-    """Image Pillow -> octets au format de la calculatrice."""
+    """Image Pillow -> octets au format de la calculatrice.
+
+    Palette : tramage ordonné (Bayer 4 × 4), pas Floyd-Steinberg. Le tramage
+    par diffusion d'erreur propage le moindre changement à tout le reste de
+    l'image, et toutes les tuiles changeaient à chaque image (le mode delta
+    et les .numv n'économisaient rien) ; le tramage ordonné est stable."""
 
     def __init__(self, fmt: Format):
         self.fmt = fmt
@@ -269,15 +318,27 @@ class PilConverter:
             self._palette = self.Image.new("P", (1, 1))
             flat = [c for color in palette() for c in color]
             self._palette.putpalette(flat)
+            self._bayer = self._bayer_image(fmt.width, fmt.height)
+
+    def _bayer_image(self, width, height):
+        Image = self.Image
+        tile = Image.new("L", (4, 4))
+        tile.putdata([int((v + 0.5) * DITHER_AMPLITUDE / 16) for row in _BAYER4 for v in row])
+        plane = Image.new("L", (width, height))
+        for y in range(0, height, 4):
+            for x in range(0, width, 4):
+                plane.paste(tile, (x, y))
+        return Image.merge("RGB", (plane, plane, plane))
 
     def convert(self, image) -> bytes:
         Image = self.Image
         image = image.convert("RGB")
         if image.size != (self.fmt.width, self.fmt.height):
             image = _fit(image, self.fmt.width, self.fmt.height, Image)
-        if self.fmt.bpp == 1:
-            return image.quantize(palette=self._palette, dither=Image.Dither.FLOYDSTEINBERG).tobytes()
         from PIL import ImageChops
+        if self.fmt.bpp == 1:
+            image = ImageChops.add(image, self._bayer, 1.0, -(DITHER_AMPLITUDE // 2))
+            return image.quantize(palette=self._palette, dither=Image.Dither.NONE).tobytes()
         r, g, b = image.split()
         high = ImageChops.add(r.point(lambda v: v & 0xF8), g.point(lambda v: v >> 5))
         low = ImageChops.add(g.point(lambda v: (v << 3) & 0xE0), b.point(lambda v: v >> 3))
@@ -298,36 +359,212 @@ class VideoError(Exception):
     pass
 
 
+# --- Décodeurs ---
+
+class Decoders:
+    """Ce qui est disponible pour lire les fichiers, détecté une fois.
+
+    PyAV peut être installé mais refusé au chargement (Windows : « DLL load
+    failed… une stratégie de contrôle d'application a bloqué ce fichier ») :
+    toute erreur à l'import le met de côté, avec la raison. Ordre : PyAV,
+    puis ffmpeg (déjà installé), puis Pillow seul (GIF, PNG animés, dossiers
+    d'images). Les .numv n'ont besoin d'aucun décodeur."""
+
+    def __init__(self):
+        self.av, self.av_error = None, None
+        try:
+            import av
+            import av.video.reformatter  # noqa: F401  (la DLL bloquée sous Windows)
+            self.av = av
+        except BaseException as error:          # ImportError, OSError, DLL bloquée…
+            if isinstance(error, KeyboardInterrupt):
+                raise
+            self.av_error = f"{type(error).__name__}: {error}".strip()
+        self.ffmpeg = shutil.which("ffmpeg")
+        self.ffprobe = shutil.which("ffprobe")
+        self.pillow = _pil()
+
+    def video_decoder(self) -> str:
+        if self.av is not None:
+            return "PyAV"
+        if self.ffmpeg is not None:
+            return "ffmpeg"
+        return ""
+
+    def describe(self) -> str:
+        """Une ligne : quel décodeur sert, et pourquoi pas les autres."""
+        parts = []
+        if self.av is not None:
+            parts.append("vidéos : PyAV")
+        elif self.ffmpeg is not None:
+            parts.append(f"vidéos : ffmpeg ({self.ffmpeg})")
+        else:
+            parts.append("vidéos : aucun décodeur (seulement GIF, PNG animés, dossiers d'images et .numv)")
+        if self.av is None and self.av_error and "No module named" not in self.av_error:
+            parts.append(f"PyAV indisponible ({_short(self.av_error)})")
+        parts.append("images : Pillow" if self.pillow is not None else "images : Pillow manque")
+        return " ; ".join(parts)
+
+
+def _short(text: str, limit=90) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+_decoders = None
+
+
+def decoders() -> Decoders:
+    global _decoders
+    if _decoders is None:
+        _decoders = Decoders()
+    return _decoders
+
+
+IMAGE_EXTENSIONS = (".gif", ".png", ".apng", ".jpg", ".jpeg", ".bmp", ".webp")
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".mpg", ".mpeg", ".wmv", ".flv")
+
+
+def display_name(path: str) -> str:
+    """Nom montré à la calculatrice : sans extension, décomposé (NFKD,
+    comme les polices de la calculatrice)."""
+    base = os.path.basename(path.rstrip("/\\"))
+    stem, extension = os.path.splitext(base)
+    if extension.lower() in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + (".numv",):
+        base = stem
+    return unicodedata.normalize("NFKD", base)
+
+
+def _video_duration_ffmpeg(path: str):
+    """Durée (s) d'après ffprobe, ou la sortie de ffmpeg -i ; None sinon."""
+    d = decoders()
+    try:
+        if d.ffprobe:
+            out = subprocess.run([d.ffprobe, "-v", "error", "-show_entries", "format=duration",
+                                  "-of", "default=noprint_wrappers=1:nokey=1", path],
+                                 capture_output=True, text=True, timeout=20).stdout.strip()
+            return float(out) if out else None
+        if d.ffmpeg:
+            err = subprocess.run([d.ffmpeg, "-hide_banner", "-i", path],
+                                 capture_output=True, text=True, timeout=20).stderr
+            match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", err)
+            if match:
+                h, m, sec = match.groups()
+                return int(h) * 3600 + int(m) * 60 + float(sec)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def probe(path: str) -> dict:
+    """Ce qu'on sait d'un fichier sans le lire en entier : durée (s), nombre
+    d'images (0 si inconnu) et décodeur. Lève VideoError s'il est illisible."""
+    d = decoders()
+    lower = path.lower()
+    if os.path.isdir(path):
+        if d.pillow is None:
+            raise VideoError("Pillow manque : python -m pip install pillow")
+        names = [n for n in os.listdir(path) if n.lower().endswith(IMAGE_EXTENSIONS)]
+        if not names:
+            raise VideoError(f"aucune image dans {path}")
+        return {"duration": len(names) / 10.0, "images": len(names), "decoder": "Pillow (dossier)"}
+    if not os.path.isfile(path):
+        raise VideoError(f"fichier introuvable : {path}")
+    if lower.endswith(".numv"):
+        from . import numv
+        header = numv.read_header(path)
+        return {"duration": header.duration_ms / 1000, "images": header.images, "decoder": "aucun (.numv)",
+                "format": header.fmt.name}
+    if lower.endswith(IMAGE_EXTENSIONS):
+        if d.pillow is None:
+            raise VideoError("Pillow manque : python -m pip install pillow")
+        try:
+            with d.pillow.open(path) as image:
+                count = getattr(image, "n_frames", 1)
+                total = 0
+                for frame in range(count):
+                    image.seek(frame)
+                    total += image.info.get("duration") or 100
+        except (OSError, EOFError, ValueError) as error:
+            raise VideoError(f"image illisible : {error}") from error
+        return {"duration": total / 1000, "images": count, "decoder": "Pillow"}
+    if d.av is not None:
+        try:
+            with d.av.open(path) as container:
+                stream = container.streams.video[0]
+                duration = None
+                if container.duration:
+                    duration = container.duration / 1_000_000
+                elif stream.duration and stream.time_base:
+                    duration = float(stream.duration * stream.time_base)
+                return {"duration": duration, "images": stream.frames or 0, "decoder": "PyAV"}
+        except Exception as error:            # PyAV refusé en cours de route : on essaie ffmpeg
+            if d.ffmpeg is None:
+                raise VideoError(f"PyAV : {_short(str(error))}") from error
+    if d.ffmpeg is not None:
+        duration = _video_duration_ffmpeg(path)
+        if duration is None:
+            raise VideoError("ffmpeg ne lit pas ce fichier")
+        return {"duration": duration, "images": 0, "decoder": "ffmpeg"}
+    raise VideoError("pas de décodeur vidéo (PyAV bloqué ou absent, pas de ffmpeg) : "
+                     "convertir en GIF ou en .numv sur une autre machine (python -m pisim prepare)")
+
+
 class FileSource:
     """Images d'un fichier ou d'un dossier, au rythme de la vidéo :
     frame_at(t) renvoie l'image à afficher à l'instant t (s depuis le début),
-    ou None à la fin. Les images sautées ne sont pas converties : les
-    générateurs donnent (instant, fonction qui produit les octets)."""
+    ou None à la fin ; seek(t) repart de t. Les images sautées ne sont pas
+    converties : les générateurs donnent (instant, fonction qui produit les
+    octets)."""
 
     def __init__(self, path: str, fmt: Format, log=print):
         self.fmt = fmt
-        self.name = unicodedata.normalize("NFKD", os.path.basename(path.rstrip("/\\")))[:32]
+        self.name = display_name(path)[:32]
         self._converter = PilConverter(fmt) if _pil() is not None else None
         self._frames = None             # générateur de (instant, octets)
         self._path = path
         self._log = log
-        self._open()
+        self.duration = None            # s, si connue
+        self.decoder = None
+        if not os.path.isdir(path) and path.lower().endswith(IMAGE_EXTENSIONS):
+            try:
+                self.duration = probe(path).get("duration")   # pour POSITION et AVANCE
+            except VideoError:
+                pass
+        self._open(0.0)
 
-    def _open(self):
+    def _open(self, start: float):
         path = self._path
         lower = path.lower()
+        self._start = start
         if os.path.isdir(path):
+            self.decoder = "Pillow (dossier)"
             self._frames = self._folder(path)
-        elif lower.endswith((".gif", ".png", ".jpg", ".jpeg", ".bmp", ".webp")):
-            self._frames = self._pillow(path)
+        elif lower.endswith(IMAGE_EXTENSIONS):
+            self.decoder = "Pillow"
+            self._frames = self._pillow(path, start)
         else:
-            self._frames = self._video(path)
+            self._frames = self._video(path, start)
         self._current = next(self._frames, None)
+        if self._current is None:
+            raise VideoError("aucune image lisible" if start <= 0 else "au-delà de la fin")
         self._next = next(self._frames, None)
         self._converted = None
 
     def restart(self):
-        self._open()
+        self._open(0.0)
+
+    def seek(self, t: float) -> float:
+        """Repart de t (s) ; renvoie l'instant atteint."""
+        t = max(0.0, t)
+        if self.duration is not None:
+            t = min(t, max(0.0, self.duration - 0.5))
+        try:
+            self._open(t)
+        except VideoError:
+            self._open(0.0)
+            return 0.0
+        return t
 
     def _need_pillow(self):
         if self._converter is None:
@@ -335,73 +572,99 @@ class FileSource:
 
     def _folder(self, path):
         self._need_pillow()
-        names = sorted(n for n in os.listdir(path)
-                       if n.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")))
+        names = sorted(n for n in os.listdir(path) if n.lower().endswith(IMAGE_EXTENSIONS))
         if not names:
             raise VideoError(f"aucune image dans {path}")
+        self.duration = len(names) / 10.0
+
         def load(name):
             with self._converter.Image.open(os.path.join(path, name)) as image:
                 return self._converter.convert(image)
         for i, name in enumerate(names):
             yield i / 10.0, (lambda name=name: load(name))      # 10 images/s
 
-    def _pillow(self, path):
+    def _pillow(self, path, start=0.0):
         self._need_pillow()
         Image = self._converter.Image
         with Image.open(path) as image:
-            t = 0.0
+            ms = 0                      # en millisecondes entières : pas d'erreur d'arrondi cumulée
             frame = 0
             while True:
                 try:
                     image.seek(frame)
                 except EOFError:
+                    self.duration = ms / 1000
                     return
-                data = self._converter.convert(image)   # avant de passer à la suivante
-                yield t, (lambda data=data: data)
-                t += (image.info.get("duration") or 100) / 1000.0
+                duration = int(image.info.get("duration") or 100)
+                if (ms + duration) / 1000 > start:      # avant le point de départ : pas convertie
+                    data = self._converter.convert(image)   # avant de passer à la suivante
+                    yield ms / 1000, (lambda data=data: data)
+                ms += duration
                 frame += 1
 
-    def _video(self, path):
-        try:
-            import av
-        except ImportError:
-            av = None
-        if av is not None:
+    def _video(self, path, start=0.0):
+        d = decoders()
+        if d.av is not None:
             self._need_pillow()
-            with av.open(path) as container:
-                stream = container.streams.video[0]
-                stream.thread_type = "AUTO"
-                for frame in container.decode(stream):
-                    if frame.time is None:
-                        continue
-                    yield frame.time, (lambda frame=frame: self._converter.convert(frame.to_image()))
-            return
-        ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg is None:
-            raise VideoError("pour lire une vidéo : python -m pip install av "
-                             "(ou ffmpeg déjà installé) ; sinon un GIF ou un dossier d'images")
-        yield from self._ffmpeg(ffmpeg, path)
+            produced = False
+            try:
+                with d.av.open(path) as container:
+                    stream = container.streams.video[0]
+                    stream.thread_type = "AUTO"
+                    if container.duration:
+                        self.duration = container.duration / 1_000_000
+                    if start > 0:
+                        container.seek(int(start * 1_000_000))   # image clé avant start
+                    self.decoder = "PyAV"
+                    for frame in container.decode(stream):
+                        if frame.time is None:
+                            continue
+                        produced = True
+                        yield frame.time, (lambda frame=frame: self._converter.convert(frame.to_image()))
+                return
+            except Exception as error:
+                # PyAV chargé mais refusé ensuite (DLL) : ffmpeg prend le relais
+                if produced or d.ffmpeg is None:
+                    raise VideoError(f"PyAV : {_short(str(error))}") from error
+                self._log(f"PyAV a échoué ({_short(str(error), 60)}) : ffmpeg prend le relais")
+        if d.ffmpeg is None:
+            raise VideoError("pas de décodeur vidéo : PyAV bloqué ou absent, ffmpeg absent. "
+                             "Lire un GIF/PNG animé, ou préparer un .numv ailleurs (python -m pisim prepare)")
+        self.decoder = "ffmpeg"
+        if self.duration is None:
+            self.duration = _video_duration_ffmpeg(path)
+        yield from self._ffmpeg(d.ffmpeg, path, start)
 
-    def _ffmpeg(self, ffmpeg, path):
+    def _ffmpeg(self, ffmpeg, path, start=0.0):
         fmt = self.fmt
         rate = 30
-        command = [ffmpeg, "-loglevel", "error", "-i", path, "-r", str(rate),
-                   "-vf", f"scale={fmt.width}:{fmt.height}:force_original_aspect_ratio=decrease,"
-                          f"pad={fmt.width}:{fmt.height}:(ow-iw)/2:(oh-ih)/2",
-                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        command = [ffmpeg, "-loglevel", "error"]
+        if start > 0:
+            command += ["-ss", f"{start:.3f}"]
+        command += ["-i", path, "-r", str(rate),
+                    "-vf", f"scale={fmt.width}:{fmt.height}:force_original_aspect_ratio=decrease,"
+                           f"pad={fmt.width}:{fmt.height}:(ow-iw)/2:(oh-ih)/2",
+                    "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
         size = fmt.width * fmt.height * 3
-        with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        try:
             index = 0
             while True:
                 data = process.stdout.read(size)
                 if len(data) < size:
                     return
+                t = start + index / rate
                 if self._converter is not None:
                     image = self._converter.Image.frombytes("RGB", (fmt.width, fmt.height), data)
-                    yield index / rate, (lambda image=image: self._converter.convert(image))
+                    yield t, (lambda image=image: self._converter.convert(image))
                 else:
-                    yield index / rate, (lambda data=data: _rgb24_to_format(data, fmt))
+                    yield t, (lambda data=data: _rgb24_to_format(data, fmt))
                 index += 1
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.stdout.close()
+            process.wait()
 
     def frame_at(self, t: float):
         """Image à montrer à l'instant t (on saute celles qui sont passées) ;
@@ -425,6 +688,69 @@ def _rgb24_to_format(data: bytes, fmt: Format) -> bytes:
     return bytes(out)
 
 
+# --- Sources de tuiles ---
+
+class FrameTiles:
+    """Images (mire ou fichier) découpées en tuiles à la volée.
+
+    Interface commune avec numv.NumvTiles : payloads_at(t) donne les tuiles
+    de l'image de l'instant t ([] si c'est la même qu'avant, None à la fin),
+    seek(t), restart(), request_keyframe(), duration (s ou None)."""
+
+    def __init__(self, source, fmt: Format, delta=False):
+        self.source, self.fmt = source, fmt
+        self.tiler = Tiler(fmt, delta)
+        self.name = source.name
+        self._last = None
+
+    @property
+    def duration(self):
+        return getattr(self.source, "duration", None)
+
+    def payloads_at(self, t: float):
+        if isinstance(self.source, TestPattern):
+            frame = self.source.next_frame()
+        else:
+            frame = self.source.frame_at(t)
+            if frame is None:
+                return None
+        if frame is self._last:
+            return []
+        self._last = frame
+        return self.tiler.tiles(frame)
+
+    def seek(self, t: float) -> float:
+        seek = getattr(self.source, "seek", None)
+        if seek is None:
+            return t
+        reached = seek(t)
+        self._last = None
+        self.tiler.request_keyframe()
+        return reached
+
+    def restart(self):
+        restart = getattr(self.source, "restart", None)
+        if restart is not None:
+            restart()
+        self._last = None
+        self.tiler.request_keyframe()
+
+    def request_keyframe(self):
+        self.tiler.request_keyframe()
+
+
+def open_tiles(path: str, fmt_name=None, delta=False, log=print):
+    """Source de tuiles d'un fichier : .numv (préparé, son format à lui) ou
+    image/vidéo à convertir (fmt_name, sinon le format écrit dans le nom,
+    sinon 160x120-palette). Lève VideoError, OSError."""
+    if path.lower().endswith(".numv"):
+        from . import numv
+        return numv.NumvTiles(path)
+    name = fmt_name or format_from_name(os.path.basename(path)) or DEFAULT_FORMAT
+    fmt = FORMATS[name]
+    return FrameTiles(FileSource(path, fmt, log), fmt, delta)
+
+
 # --- Envoi ---
 
 def start_message(fmt: Format, name: str, delta: bool, loop: bool, fps: int) -> bytes:
@@ -439,8 +765,15 @@ def end_message(images: int, tiles: int, milliseconds: int) -> bytes:
             + milliseconds.to_bytes(4, "little"))
 
 
+def position_message(position_s: float, duration_s, paused: bool) -> bytes:
+    position = max(0, int(position_s * 1000))
+    duration = max(0, int((duration_s or 0) * 1000))
+    return (bytes([POSITION]) + position.to_bytes(4, "little") + duration.to_bytes(4, "little")
+            + bytes([1 if paused else 0]))
+
+
 def parse_summary(data: bytes):
-    """BILAN de la calculatrice (32 octets) -> dict, ou None."""
+    """BILAN de la calculatrice (33 octets ; 32 avant la raison) -> dict, ou None."""
     if len(data) < 32 or data[0] != SUMMARY:
         return None
     u32 = lambda o: int.from_bytes(data[o:o + 4], "little")
@@ -450,6 +783,7 @@ def parse_summary(data: bytes):
         "duration_ms": duration, "images": u32(5), "bytes": u32(9), "tiles": u32(13),
         "lost": u32(17), "min_fps": u16(21) / 10, "format": FORMAT_NAMES.get(data[23], "?"),
         "width": u16(24), "height": u16(26), "usb_busy_ms": u32(28),
+        "reason": END_REASONS.get(data[32], "?") if len(data) > 32 else None,
     }
     seconds = max(duration / 1000, 1e-6)
     result["fps"] = result["images"] / seconds
@@ -461,43 +795,68 @@ def parse_summary(data: bytes):
 
 
 class Streamer:
-    """Envoie une source à la calculatrice ; compte ce qui part."""
+    """Envoie une source de tuiles à la calculatrice ; compte ce qui part.
+    Suit les commandes de lecture de la calculatrice (PAUSE, REPRENDRE,
+    AVANCE, STOP, port 18) et lui renvoie la POSITION."""
 
     def __init__(self, link, session, log, fmt: Format, delta=False, fps=30):
         self.link, self.session, self.log = link, session, log
         self.fmt = fmt
-        self.tiler = Tiler(fmt, delta)
         self.delta = delta
         self.fps = max(1, fps)
         self.images = self.tiles = self.bytes = 0
         self.summary = None
+        self.source = None
+        self.stopped = False
+        self.paused = False
+        self._seek = 0                  # secondes demandées, pas encore faites
+        self._position_due = False
+        self.on_command = None          # autres messages du catalogue (LISTE…) : fonction(données)
 
     def pump(self):
         self.link.poll()
         self.session.tick()
         while (message := self.session.receive_normal()) is not None:
             port, data = message
-            if port != PORT_VIDEO or not data:
+            if not data:
                 continue
-            if data[0] == KEYFRAME:
-                self.tiler.request_keyframe()
-            elif data[0] == SUMMARY:
-                self.summary = parse_summary(data)
+            if port == PORT_VIDEO:
+                if data[0] == KEYFRAME and self.source is not None:
+                    self.source.request_keyframe()
+                elif data[0] == SUMMARY:
+                    self.summary = parse_summary(data)
+            elif port == PORT_CATALOG:
+                self._command(data)
 
-    def _send_normal(self, data: bytes, timeout=3.0) -> bool:
+    def _command(self, data: bytes):
+        command = data[0]
+        if command == PAUSE:
+            self.paused = True
+            self._position_due = True
+        elif command == RESUME:
+            self.paused = False
+            self._position_due = True
+        elif command == SEEK and len(data) >= 3:
+            self._seek += int.from_bytes(data[1:3], "little", signed=True)
+        elif command == STOP:
+            self.stopped = True
+        elif self.on_command is not None:
+            self.on_command(data)
+
+    def _send_normal(self, data: bytes, timeout=3.0, port=PORT_VIDEO) -> bool:
         end = time.monotonic() + timeout
-        while not self.session.send_normal(PORT_VIDEO, data):
+        while not self.session.send_normal(port, data):
             if time.monotonic() > end or not self.session.connected:
                 return False
             self.pump()
             time.sleep(0.001)
         return True
 
-    def send_image(self, frame: bytes) -> bool:
-        for payload in self.tiler.tiles(frame):
+    def send_payloads(self, payloads) -> bool:
+        for payload in payloads:
             while self.link.queued_frames >= UPLOAD_QUEUE:
                 self.pump()
-                if not self.session.connected:
+                if not self.session.connected or self.stopped:
                     return False
             if not self.session.send_fast(PORT_VIDEO, payload):
                 return False
@@ -506,9 +865,20 @@ class Streamer:
         self.images += 1
         return True
 
+    def _wait_summary(self, timeout: float):
+        end = time.monotonic() + timeout
+        while self.summary is None and time.monotonic() < end:
+            self.pump()
+            time.sleep(0.001)
+
     def run(self, source, name: str, duration=None, loop=False, report=True) -> dict:
-        """Envoie jusqu'à la fin de la source (ou duration secondes) ; renvoie
-        les chiffres de pi-sim et le BILAN de la calculatrice."""
+        """Envoie jusqu'à la fin de la source (ou duration secondes, ou STOP) ;
+        renvoie les chiffres de pi-sim et le BILAN de la calculatrice.
+        source : FrameTiles, numv.NumvTiles, ou une mire/FileSource (enveloppée)."""
+        if not hasattr(source, "payloads_at"):
+            source = FrameTiles(source, self.fmt, self.delta)
+        self.source = source
+        self.summary = None
         if not self._send_normal(start_message(self.fmt, name, self.delta, loop, self.fps)):
             raise VideoError("DÉBUT non confirmé par la calculatrice")
         # Les tuiles attendent la confirmation du DÉBUT, qui remet à zéro les
@@ -521,36 +891,56 @@ class Streamer:
             time.sleep(0.001)
         self.link.always_active = True
         start = time.monotonic()
+        media_base, media_start = 0.0, start          # temps de la vidéo = base + (maintenant - départ)
+        paused_at = None
         last_report, images_at_report, bytes_at_report = start, 0, 0
+        last_position = 0.0
         period = 1.0 / self.fps
         next_image = start
-        last_frame = None
+        interrupted = False
+
+        def media_time(now):
+            return media_base if paused_at is not None else media_base + (now - media_start)
         try:
-            while self.session.connected:
+            while self.session.connected and not self.stopped:
                 now = time.monotonic()
-                elapsed = now - start
-                if duration is not None and elapsed >= duration:
+                if duration is not None and now - start >= duration:
                     break
-                if now < next_image:
+                # Commandes de la calculatrice
+                if self.paused and paused_at is None:
+                    media_base, paused_at = media_time(now), now
+                elif not self.paused and paused_at is not None:
+                    paused_at, media_start = None, now
+                if self._seek:
+                    target = media_time(now) + self._seek
+                    self._seek = 0
+                    media_base = source.seek(target)
+                    media_start = now
+                    if paused_at is not None:
+                        paused_at = now
+                    next_image = now
+                    self._position_due = True
+                if self._position_due or now - last_position >= POSITION_PERIOD:
+                    message = position_message(media_time(now), source.duration, paused_at is not None)
+                    if self.session.send_normal(PORT_CATALOG, message):
+                        self._position_due = False
+                        last_position = now
+                if paused_at is not None or now < next_image:
                     self.pump()
-                    time.sleep(min(0.001, next_image - now))
+                    time.sleep(0.001 if paused_at is None else 0.005)
                     continue
                 next_image = max(next_image + period, now)
-                if isinstance(source, TestPattern):
-                    frame = source.next_frame()
-                else:
-                    frame = source.frame_at(elapsed)
-                    if frame is None:
-                        if not loop:
-                            break
-                        source.restart()
-                        start = time.monotonic() - 0.0
-                        continue
-                if frame is last_frame:
+                payloads = source.payloads_at(media_time(now))
+                if payloads is None:
+                    if not loop:
+                        break
+                    source.restart()
+                    media_base, media_start = 0.0, time.monotonic()
+                    continue
+                if not payloads:
                     self.pump()          # même image qu'avant (vidéo plus lente que --fps)
                     continue
-                last_frame = frame
-                if not self.send_image(frame):
+                if not self.send_payloads(payloads):
                     break
                 self.pump()
                 if report and now - last_report >= 1.0:
@@ -560,30 +950,37 @@ class Streamer:
                           f"{self.tiles} tuiles   ", end="", flush=True)
                     last_report, images_at_report, bytes_at_report = now, self.images, self.bytes
         except KeyboardInterrupt:
-            pass
+            interrupted = True
         sent_seconds = time.monotonic() - start
         if report:
             print()
-        connected = self.session.connected
-        if connected:
-            # Ce qui attend encore part, puis la FIN et le BILAN en retour
-            end = time.monotonic() + 2.0
-            while self.link.queued_frames and time.monotonic() < end:
-                self.pump()
-            self.summary = None
-            if self._send_normal(end_message(self.images, self.tiles, int(sent_seconds * 1000))):
-                end = time.monotonic() + 3.0
-                while self.summary is None and time.monotonic() < end and self.session.connected:
+        try:
+            if self.stopped:
+                # STOP : la calculatrice envoie son bilan d'elle-même
+                self._wait_summary(1.0)
+            elif self.session.connected:
+                # Ce qui attend encore part, puis la FIN et le BILAN en retour
+                end = time.monotonic() + 2.0
+                while self.link.queued_frames and time.monotonic() < end:
                     self.pump()
-                    time.sleep(0.001)
+                if self.summary is None and self._send_normal(
+                        end_message(self.images, self.tiles, int(sent_seconds * 1000))):
+                    self._wait_summary(3.0)
+            else:
+                # Application quittée : le BILAN est arrivé juste avant le BYE
+                self._wait_summary(0.2)
+        except KeyboardInterrupt:
+            interrupted = True
         self.link.always_active = False
-        return {
+        result = {
             "format": self.fmt.name, "seconds": sent_seconds, "images": self.images,
             "tiles": self.tiles, "bytes": self.bytes,
             "fps": self.images / max(sent_seconds, 1e-6),
             "kbps": self.bytes / 1024 / max(sent_seconds, 1e-6),
-            "summary": self.summary,
+            "summary": self.summary, "stopped": self.stopped, "interrupted": interrupted,
         }
+        self.source = None
+        return result
 
 
 def print_result(result: dict, log) -> None:
@@ -593,7 +990,8 @@ def print_result(result: dict, log) -> None:
     if s is None:
         log("calculatrice : pas de bilan reçu (liaison fermée ?)")
         return
-    log(f"calculatrice : {s['images']} images en {s['duration_ms'] / 1000:.1f} s, "
+    reason = f" ({s['reason']})" if s.get("reason") else ""
+    log(f"calculatrice{reason} : {s['images']} images en {s['duration_ms'] / 1000:.1f} s, "
         f"{s['fps']:.1f} images/s en moyenne, {s['min_fps']:.1f} au minimum, {s['kbps']:.1f} Ko/s")
     log(f"               tuiles perdues {s['lost']} sur {s['tiles'] + s['lost']} ({s['lost_percent']:.1f} %), "
         f"format {s['format']} ({s['width']} x {s['height']}), service USB {s['usb_percent']:.0f} % du temps")
@@ -601,9 +999,9 @@ def print_result(result: dict, log) -> None:
 
 def wait_connected(link, session, log, timeout=30.0) -> bool:
     log("ouvrir l'app Vidéo sur la calculatrice…")
-    end = time.monotonic() + timeout
+    end = None if timeout is None else time.monotonic() + timeout
     while not session.connected:
-        if time.monotonic() > end:
+        if end is not None and time.monotonic() > end:
             log("pas de calculatrice (ouvrir l'app Vidéo)")
             return False
         link.poll()
@@ -633,7 +1031,7 @@ def run_stream(link, session, log, fmt_name, delta=False, fps=30, duration=None,
             TestPattern(fmt), f"banc {name}", bench_seconds, report=False)
         print_result(result, log)
         rows.append(result)
-        if not session.connected:
+        if not session.connected or result["interrupted"]:
             break
     log("")
     describe = getattr(link, "describe", None)
@@ -650,18 +1048,40 @@ def run_stream(link, session, log, fmt_name, delta=False, fps=30, duration=None,
     return 0
 
 
-def run_video(link, session, log, path, fmt_name, delta=False, fps=30, loop=False) -> int:
-    fmt = FORMATS[fmt_name]
+def check_file(path: str, fmt_name=None, log=print) -> int:
+    """video --check : le fichier est-il lisible ici, avec quel décodeur ?
+    Ne cherche pas la calculatrice."""
+    log(f"décodeurs : {decoders().describe()}")
     try:
-        source = FileSource(path, fmt, log)
+        info = probe(path)
+        begin = time.monotonic()
+        tiles = open_tiles(path, fmt_name, log=log)
+        payloads = tiles.payloads_at(0.0)
+        first_ms = (time.monotonic() - begin) * 1000
     except (VideoError, OSError) as error:
-        log(f"échec : {error}")
+        log(f"{path} : illisible ici ({error})")
         return 1
+    duration = info.get("duration")
+    images = info.get("images") or 0
+    fmt = tiles.fmt
+    log(f"{path} : lisible ({info['decoder']})")
+    log(f"  durée {duration:.1f} s" if duration is not None else "  durée inconnue")
+    if images:
+        log(f"  {images} images")
+    log(f"  format envoyé : {fmt.name} ; 1re image en {first_ms:.0f} ms, "
+        f"{len(payloads or [])} tuiles, {sum(len(p) for p in payloads or [])} octets")
+    return 0
+
+
+def run_video(link, session, log, tiles, delta=False, fps=30, loop=False) -> int:
+    """tiles : video.open_tiles(…), ouvert avant de chercher la calculatrice."""
     if not wait_connected(link, session, log):
         return 1
-    log(f"{source.name} en {fmt.name}{' en boucle' if loop else ''}, {fps} images/s au plus ; Ctrl+C pour finir")
+    fmt = tiles.fmt
+    log(f"{tiles.name} en {fmt.name}{' en boucle' if loop else ''}, {fps} images/s au plus ; "
+        "OK pause, ←/→ 5 s, Retour arrête ; Ctrl+C pour finir")
     try:
-        result = Streamer(link, session, log, fmt, delta, fps).run(source, source.name, loop=loop)
+        result = Streamer(link, session, log, fmt, delta, fps).run(tiles, tiles.name, loop=loop)
     except VideoError as error:
         log(f"échec : {error}")
         return 1

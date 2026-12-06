@@ -8,8 +8,9 @@
 
 namespace Video {
 
-/* Vidéo envoyée par pi-sim sur le canal 3 de NUM Link (python -m pisim
- * video FICHIER, ou stream pour une mire). Plein écran. La liaison n'est
+/* Bibliothèque de vidéos du Pi (python -m pisim library, §8.7) et vidéo
+ * envoyée par pi-sim sur le canal 3 de NUM Link (python -m pisim video
+ * FICHIER, ou stream pour une mire). Plein écran. La liaison n'est
  * ouverte que pendant que l'application tourne : en sortant, la
  * calculatrice redevient « calculatrice connectée » (et flashable). */
 class App : public ::App {
@@ -26,7 +27,10 @@ public:
     App * unpack(Container * container) override;
     Descriptor * descriptor() override;
   };
-  ~App() { m_session.close(); }
+  ~App() {
+    m_controller.prepareToClose();   // BILAN confirmé avant le BYE
+    m_session.close();
+  }
 private:
   App(Snapshot * snapshot);
   Link::PlatformLink m_link;

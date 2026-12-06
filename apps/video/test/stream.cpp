@@ -35,7 +35,7 @@ QUIZ_CASE(video_parse_tile) {
   quiz_assert(!ParseTile(payload, n, &tile));
   makeTile(payload, 7, 300, 304, 225, 16, 15, 0x00, data, 480);   // ×1 : tient pile
   quiz_assert(ParseTile(payload, n, &tile));
-  makeTile(payload, 7, 300, 0, 0, 16, 15, 0x03, data, 480);
+  makeTile(payload, 7, 300, 0, 0, 16, 15, 0x04, data, 480);
   quiz_assert(!ParseTile(payload, n, &tile));
   // Index 8 bits : 1 octet par pixel
   n = makeTile(payload, 1, 1, 0, 0, 32, 15, 0x01, data, 480);
@@ -132,7 +132,7 @@ QUIZ_CASE(video_summary_and_start) {
   stats.tileReceived(tileOf(1, 2), 1000, 2000);
   stats.finish(2000);
   uint8_t out[k_summarySize];
-  EncodeSummary(stats, 2, 160, 120, 700, out);
+  EncodeSummary(stats, 2, 160, 120, 700, EndReason::Stopped, out);
   quiz_assert(out[0] == k_summary);
   quiz_assert(out[1] == 0xD0 && out[2] == 0x07);          // 2000 ms
   quiz_assert(out[5] == 2 && out[9] == 0xD0 && out[10] == 0x07);   // 2 images, 2000 octets
@@ -140,6 +140,7 @@ QUIZ_CASE(video_summary_and_start) {
   quiz_assert(out[21] == 10 && out[22] == 0);             // 1,0 image/s (moyenne)
   quiz_assert(out[23] == 2 && out[24] == 160 && out[26] == 120);
   quiz_assert(out[28] == 0xBC && out[29] == 0x02);        // 700 ms
+  quiz_assert(k_summarySize == 33 && out[32] == 1);       // arrêtée (STOP)
   // DÉBUT
   uint8_t start[] = {k_start, 2, 160, 0, 120, 0, 2, 3, 30, 4, 'm', 'i', 'r', 'e'};
   StartInfo info;
@@ -148,4 +149,76 @@ QUIZ_CASE(video_summary_and_start) {
   quiz_assert(info.flags == 3 && info.maxFps == 30 && strcmp(info.name, "mire") == 0);
   quiz_assert(!ParseStart(start, 5, &info));
   quiz_assert(strcmp(FormatName(1), "160x120-16bits") == 0);
+  quiz_assert(strcmp(FormatName(3), "320x240-palette") == 0);
+}
+
+QUIZ_CASE(video_rgb565_lz4_tile) {
+  /* 32 × 15 en RGB565 : bleu puis rouge par groupes de 8 pixels, compressé
+   * par lz4.block.compress (store_size=False) côté pi-sim */
+  static const uint8_t k_block[] = {
+    0x2A, 0x1F, 0x00, 0x02, 0x00, 0x2A, 0x00, 0xF8, 0x02, 0x00, 0x0A, 0x1E, 0x00,
+    0x0F, 0x20, 0x00, 0xFF, 0xFF, 0xFF, 0x7D, 0x50, 0xF8, 0x00, 0xF8, 0x00, 0xF8};
+  uint8_t payload[k_maxTilePayload];
+  size_t n = makeTile(payload, 1, 1, 32, 15, 32, 15, 0x03, k_block, sizeof(k_block));
+  Tile tile;
+  quiz_assert(ParseTile(payload, n, &tile) && tile.encoding == Encoding::Rgb565Lz4);
+  static uint8_t scratch[k_maxTileBytes];
+  const uint8_t * pixels = TilePixels(tile, scratch, sizeof(scratch));
+  quiz_assert(pixels == scratch);
+  KDColor row[32];
+  ExpandRow(tile, pixels, 14, row);
+  quiz_assert(row[0] == KDColor::RGB16(0x001F) && row[8] == KDColor::RGB16(0xF800) && row[31] == KDColor::RGB16(0xF800));
+  // Trop petit pour la tuile décompressée : refusé
+  quiz_assert(TilePixels(tile, scratch, 959) == nullptr);
+}
+
+QUIZ_CASE(video_stats_pause) {
+  Stats stats;
+  stats.reset(0);
+  stats.tileReceived(tileOf(0, 0), 100, 0);
+  stats.pause(500);
+  quiz_assert(stats.paused() && !stats.tick(1500));       // pas de fenêtre en pause
+  stats.resume(10500);                                    // 10 s de pause
+  stats.tileReceived(tileOf(1, 1), 100, 10600);
+  stats.finish(11000);
+  quiz_assert(stats.durationMs() == 1000 && stats.images() == 2);
+  // Pause encore en cours à la fin : comptée jusqu'à la fin
+  stats.reset(0);
+  stats.tileReceived(tileOf(0, 0), 100, 0);
+  stats.pause(1000);
+  stats.finish(5000);
+  quiz_assert(!stats.paused() && stats.durationMs() == 1000);
+}
+
+QUIZ_CASE(video_catalog_messages) {
+  // ENTRÉE : n° 2 sur 5, 83,5 s, 160x120-palette, 1002 images, « chat »
+  const uint8_t entry[] = {k_entry, 2, 0, 5, 0, 0x2E, 0x46, 0x01, 0x00, 2, 160, 0, 120, 0,
+                           0xEA, 0x03, 0, 0, 4, 'c', 'h', 'a', 't'};
+  Entry e;
+  quiz_assert(ParseEntry(entry, sizeof(entry), &e));
+  quiz_assert(e.index == 2 && e.total == 5 && e.durationMs == 83502 && e.format == 2);
+  quiz_assert(e.width == 160 && e.height == 120 && e.images == 1002 && strcmp(e.name, "chat") == 0);
+  quiz_assert(ParseEntry(entry, sizeof(entry) - 2, &e) && strcmp(e.name, "ch") == 0);  // nom tronqué
+  quiz_assert(!ParseEntry(entry, 18, &e));
+  // POSITION
+  const uint8_t position[] = {k_position, 0x10, 0x27, 0, 0, 0x20, 0x4E, 0, 0, 1};
+  Position p;
+  quiz_assert(ParsePosition(position, sizeof(position), &p));
+  quiz_assert(p.positionMs == 10000 && p.durationMs == 20000 && p.paused);
+  quiz_assert(!ParsePosition(position, 9, &p));
+  // LIRE, AVANCE
+  uint8_t out[16];
+  quiz_assert(EncodePlay("chat", out, sizeof(out)) == 5 && out[0] == k_play && memcmp(out + 1, "chat", 4) == 0);
+  quiz_assert(EncodePlay("un nom bien trop long", out, 8) == 8);
+  quiz_assert(EncodeSeek(-5, out) == 3 && out[0] == k_seek && out[1] == 0xFB && out[2] == 0xFF);
+  // Durées
+  char text[12];
+  FormatDuration(0, text);
+  quiz_assert(strcmp(text, "0:00") == 0);
+  FormatDuration(83502, text);
+  quiz_assert(strcmp(text, "1:23") == 0);
+  FormatDuration(754000, text);
+  quiz_assert(strcmp(text, "12:34") == 0);
+  FormatDuration(3723000, text);
+  quiz_assert(strcmp(text, "1:02:03") == 0);
 }

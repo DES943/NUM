@@ -8,9 +8,15 @@ rm NOM : fichiers de la calculatrice (USB par défaut, --link tcp pour le
   simulateur). La calculatrice stocke les scripts en LF ; get --crlf les
   récupère avec des fins de ligne Windows.
 pong [--auto] : jouer contre la calculatrice (app Pong), canal 3.
-video FICHIER [--loop] : envoyer une vidéo, un GIF ou un dossier d'images à
-  l'app Vidéo ; stream [--bench] : mire générée (et banc de chaque format).
-  Options : --format, --delta (tuiles changées seulement), --fps.
+library [DOSSIER…] : bibliothèque de vidéos pour l'app Vidéo (par défaut
+  samples/ et videos/) ; la calculatrice choisit dans la liste.
+video FICHIER [--loop] : envoyer une vidéo, un GIF, un PNG animé, un .numv
+  ou un dossier d'images à l'app Vidéo ; video --check FICHIER : lisible
+  ici ? (sans calculatrice) ; stream [--bench] : mire générée (et banc de
+  chaque format). Options : --format, --delta (tuiles changées seulement),
+  --fps.
+prepare VIDÉO -o FICHIER.numv [--format] [--fps] : convertir une fois en
+  tuiles (.numv), lisible ensuite sans décodeur.
 
 Console de chat : chaque ligne tapée part sur le canal 2 (port chat). Les
 messages reçus s'affichent. Commandes : /ls [ext], /send FICHIER [NOM],
@@ -27,7 +33,7 @@ import time
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
-from . import bench, pong, video
+from . import bench, library, numv, pong, video
 from .files import FileClient, FileError, script_name_ok, to_crlf
 from .session import PORT_CHAT, Session
 
@@ -165,24 +171,64 @@ def run_pong(args) -> int:
     link, session = _open(args.link, args.host, args.port)
     try:
         return pong.run(link, session, _log, auto=args.auto, duration=args.duration)
+    except KeyboardInterrupt:
+        return 1
     finally:
         session.close()
         link.close()
 
 
 def run_video(args) -> int:
+    if args.command == "video":
+        if args.check:
+            return video.check_file(args.file, args.format, _log)
+        # Le fichier est vérifié avant de chercher la calculatrice
+        _log(f"décodeurs : {video.decoders().describe()}")
+        try:
+            tiles = video.open_tiles(args.file, args.format, args.delta, _log)
+        except (video.VideoError, OSError) as error:
+            _log(f"échec : {error}")
+            return 1
     link, session = _open(args.link, args.host, args.port)
     try:
         if args.command == "video":
-            return video.run_video(link, session, _log, args.file, args.format, delta=args.delta,
-                                   fps=args.fps, loop=args.loop)
-        return video.run_stream(link, session, _log, args.format, delta=args.delta, fps=args.fps,
-                                duration=args.duration, bench=args.bench, bench_seconds=args.bench_seconds)
+            return video.run_video(link, session, _log, tiles, delta=args.delta, fps=args.fps,
+                                   loop=args.loop)
+        return video.run_stream(link, session, _log, args.format or video.DEFAULT_FORMAT, delta=args.delta,
+                                fps=args.fps, duration=args.duration, bench=args.bench,
+                                bench_seconds=args.bench_seconds)
     except KeyboardInterrupt:
         return 1
     finally:
         session.close()
         link.close()
+
+
+def run_library(args) -> int:
+    folders = args.folders or library.DEFAULT_FOLDERS
+    books = library.Library(folders, args.format, _log)
+    # Fichiers vérifiés avant de chercher la calculatrice
+    if library.check_library(books, _log) != 0:
+        return 1
+    link, session = _open(args.link, args.host, args.port)
+    try:
+        return library.run_library(link, session, _log, books, delta=args.delta, fps=args.fps)
+    finally:
+        session.close()
+        link.close()
+
+
+def run_prepare(args) -> int:
+    fmt_name = args.format or video.format_from_name(os.path.basename(args.file)) or video.DEFAULT_FORMAT
+    out = args.output or os.path.splitext(args.file.rstrip("/\\"))[0] + ".numv"
+    _log(f"décodeurs : {video.decoders().describe()}")
+    _log(f"{args.file} -> {out} ({fmt_name}, {args.fps} images/s au plus)")
+    try:
+        numv.prepare(args.file, out, fmt_name, args.fps, name=args.name, log=_log)
+    except (video.VideoError, OSError) as error:
+        _log(f"échec : {error}")
+        return 1
+    return 0
 
 
 def run_bench(args) -> int:
@@ -326,20 +372,47 @@ def main(argv=None) -> int:
     game.add_argument("--auto", action="store_true", help="la raquette suit la balle toute seule")
     game.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     video_options = argparse.ArgumentParser(add_help=False)
-    video_options.add_argument("--format", choices=list(video.FORMATS), default="160x120-palette",
-                               help="format des images (160x120-palette par défaut)")
+    video_options.add_argument("--format", choices=list(video.FORMATS), default=None,
+                               help="format des images (par défaut : celui écrit dans le nom du fichier, "
+                                    "« -160x120-256c », « -320x240-16bits »…, sinon 160x120-palette)")
     video_options.add_argument("--delta", action="store_true", help="n'envoyer que les tuiles qui ont changé")
     video_options.add_argument("--fps", type=int, default=30, help="images par seconde au plus (30)")
     playing = sub.add_parser("video", parents=[link_options, video_options],
                              help="envoyer une vidéo, un GIF ou un dossier d'images (app Vidéo)")
     playing.add_argument("file", metavar="FICHIER")
     playing.add_argument("--loop", action="store_true", help="en boucle (sinon une fois)")
+    playing.add_argument("--check", action="store_true",
+                         help="vérifier seulement que le fichier est lisible ici (sans calculatrice)")
+    books = sub.add_parser("library", parents=[link_options, video_options],
+                           help="bibliothèque de vidéos pour l'app Vidéo")
+    books.add_argument("folders", nargs="*", metavar="DOSSIER",
+                       help="dossiers servis (par défaut : tools/pi-sim/samples et tools/pi-sim/videos)")
+    preparing = sub.add_parser("prepare", help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
+    preparing.add_argument("file", metavar="VIDÉO")
+    preparing.add_argument("-o", "--output", metavar="FICHIER.numv",
+                           help="fichier produit (par défaut : VIDÉO avec l'extension .numv)")
+    preparing.add_argument("--format", choices=list(video.FORMATS), default=None,
+                           help="format (par défaut : celui écrit dans le nom, sinon 160x120-palette)")
+    preparing.add_argument("--fps", type=int, default=15, help="images par seconde (15)")
+    preparing.add_argument("--name", help="nom montré dans la liste (par défaut : celui du fichier)")
     streaming = sub.add_parser("stream", parents=[link_options, video_options],
                                help="mire animée générée (app Vidéo)")
     streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     streaming.add_argument("--bench", action="store_true", help="chaque format pendant 10 s, puis un tableau")
     streaming.add_argument("--bench-seconds", type=float, default=10.0, help="durée par format pour --bench (10)")
     args = parser.parse_args(argv)
+    try:
+        return _dispatch(args)
+    except KeyboardInterrupt:
+        _log("interrompu (Ctrl+C)")
+        return 130
+
+
+def _dispatch(args) -> int:
+    if args.command == "library":
+        return run_library(args)
+    if args.command == "prepare":
+        return run_prepare(args)
     if args.command in ("video", "stream"):
         return run_video(args)
     if args.command == "pong":

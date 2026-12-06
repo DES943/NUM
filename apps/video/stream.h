@@ -12,6 +12,7 @@
 namespace Video {
 
 constexpr uint8_t k_port = 17;
+constexpr uint8_t k_catalogPort = 18;   // bibliothèque du Pi (§8.7), canal 2
 
 // Canal 3, Pi -> calculatrice
 constexpr uint8_t k_tile = 0x01;
@@ -21,11 +22,27 @@ constexpr uint8_t k_end = 0x11;         // Pi -> calculatrice : FIN
 constexpr uint8_t k_summary = 0x90;     // calculatrice -> Pi : BILAN
 constexpr uint8_t k_keyframe = 0x91;    // calculatrice -> Pi : image complète demandée
 
+// Catalogue (port 18, canal 2), calculatrice -> Pi
+constexpr uint8_t k_list = 0x20;        // LISTE
+constexpr uint8_t k_play = 0x21;        // LIRE + nom
+constexpr uint8_t k_pause = 0x22;       // PAUSE
+constexpr uint8_t k_resume = 0x23;      // REPRENDRE
+constexpr uint8_t k_seek = 0x24;        // AVANCE + secondes i16 (négatif : recule)
+constexpr uint8_t k_stop = 0x25;        // STOP
+// Pi -> calculatrice
+constexpr uint8_t k_entry = 0xA0;       // ENTRÉE (une vidéo)
+constexpr uint8_t k_listEnd = 0xA1;     // FIN DE LISTE
+constexpr uint8_t k_position = 0xA2;    // POSITION de la lecture
+constexpr uint8_t k_error = 0xA3;       // ERREUR + texte
+
 constexpr size_t k_tileHeaderSize = 12;
 /* Une tuile tient en 500 octets : avec l'en-tête de trame (12 octets), 4
  * trames remplissent exactement une écriture USB de 2048 octets (§6). */
 constexpr size_t k_maxTilePayload = 500;
-constexpr int k_maxTilePixels = 32 * 30;   // la plus grande tuile, avant LZ4
+/* La plus grande tuile, avant LZ4 : 32 × 30 index ou 32 × 15 en RGB565
+ * (960 octets dans les deux cas) */
+constexpr int k_maxTilePixels = 32 * 30;
+constexpr int k_maxTileBytes = 960;
 constexpr int k_screenWidth = 320;
 constexpr int k_screenHeight = 240;
 
@@ -33,8 +50,9 @@ enum class Encoding : uint8_t {
   Rgb565 = 0,       // 2 octets par pixel, petit-boutiste
   Indexed = 1,      // 1 octet par pixel, palette fixe (Video::PaletteColor)
   IndexedLz4 = 2,   // le même, compressé en bloc LZ4
+  Rgb565Lz4 = 3,    // RGB565 compressé en bloc LZ4
 };
-constexpr uint8_t k_encodingMask = 0x03;
+constexpr uint8_t k_encodingMask = 0x0F;   // codage : 4 bits de poids faible
 constexpr uint8_t k_flagScale2 = 0x40;      // pixels agrandis ×2
 constexpr uint8_t k_flagLastOfImage = 0x80; // dernière tuile de l'image
 
@@ -57,7 +75,7 @@ struct Tile {
 bool ParseTile(const uint8_t * payload, size_t length, Tile * tile);
 
 /* Pixels bruts d'une tuile (RGB565 ou index) : les données elles-mêmes, ou
- * le bloc LZ4 décompressé dans scratch (k_maxTilePixels octets). nullptr si
+ * le bloc LZ4 décompressé dans scratch (k_maxTileBytes octets). nullptr si
  * la décompression échoue. */
 const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchSize);
 
@@ -75,8 +93,11 @@ enum class Format : uint8_t {
   Full16 = 0,       // 320x240, 16 bits
   Half16 = 1,       // 160x120, 16 bits, agrandi ×2
   HalfPalette = 2,  // 160x120, palette, LZ4, agrandi ×2
+  FullPalette = 3,  // 320x240, palette, LZ4
 };
 const char * FormatName(uint8_t format);
+// Pour la liste : « 160x120, 256 couleurs »
+const char * FormatLabel(uint8_t format);
 
 struct StartInfo {
   uint8_t format;
@@ -101,8 +122,16 @@ public:
    * fenêtre vient de se clore (le bandeau change). */
   bool tick(uint64_t nowMs);
   void finish(uint64_t nowMs);
+  /* Pause : la durée et les fenêtres d'une seconde ne comptent pas le temps
+   * passé en pause (le minimum d'images/s n'en souffre pas). */
+  void pause(uint64_t nowMs);
+  void resume(uint64_t nowMs);
+  bool paused() const { return m_paused; }
 
-  uint32_t durationMs() const { return static_cast<uint32_t>(m_endMs - m_startMs); }
+  uint32_t durationMs() const {
+    uint64_t span = m_endMs - m_startMs;
+    return static_cast<uint32_t>(span > m_pausedMs ? span - m_pausedMs : 0);
+  }
   uint32_t images() const { return m_images; }
   uint32_t tiles() const { return m_tiles; }
   uint32_t lostTiles() const { return m_lostTiles; }
@@ -120,6 +149,9 @@ public:
 private:
   uint64_t m_startMs;
   uint64_t m_endMs;
+  uint64_t m_pausedMs;          // temps passé en pause
+  uint64_t m_pauseStart;
+  bool m_paused;
   uint32_t m_images;
   uint32_t m_tiles;
   uint32_t m_lostTiles;
@@ -140,10 +172,47 @@ private:
   uint32_t m_windowLost;
 };
 
+// Pourquoi un flux s'arrête (BILAN, octet 32)
+enum class EndReason : uint8_t {
+  EndOfVideo = 0,   // FIN reçue
+  Stopped = 1,      // Retour : STOP envoyé, retour à la liste
+  AppClosed = 2,    // sortie de l'application (Home, On/Off)
+  LinkClosed = 3,   // BYE ou liaison perdue (bilan non envoyé)
+};
+
 // BILAN (calculatrice -> Pi), §8.6
-constexpr size_t k_summarySize = 32;
+constexpr size_t k_summarySize = 33;
 void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t height,
-                   uint32_t usbBusyMs, uint8_t * out);
+                   uint32_t usbBusyMs, EndReason reason, uint8_t * out);
+
+/* ---------- Catalogue (§8.7) ---------- */
+
+constexpr int k_maxNameLength = 48;          // octets UTF-8 (NFKD)
+struct Entry {
+  uint16_t index;
+  uint16_t total;
+  uint32_t durationMs;
+  uint8_t format;
+  uint16_t width;
+  uint16_t height;
+  uint32_t images;
+  char name[k_maxNameLength + 1];
+};
+bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry);
+
+struct Position {
+  uint32_t positionMs;
+  uint32_t durationMs;
+  bool paused;
+};
+bool ParsePosition(const uint8_t * payload, size_t length, Position * position);
+
+// LIRE + nom ; renvoie la longueur du message
+size_t EncodePlay(const char * name, uint8_t * out, size_t outSize);
+// AVANCE + secondes (négatif : recule) ; 3 octets
+size_t EncodeSeek(int16_t seconds, uint8_t * out);
+// « 1:23 » (ou « 1:02:03 ») dans out (au moins 12 octets)
+void FormatDuration(uint32_t milliseconds, char * out);
 
 }
 

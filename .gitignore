@@ -32,4 +32,9 @@ builds/simulator/
 *.mpg
 *.mpeg
 *.gif
+*.numv
 tools/pi-sim/videos/
+# samples/ : seul le petit GIF de test est suivi (les autres échantillons,
+# produits par scripts/make-videos.sh, restent sur la machine)
+tools/pi-sim/samples/*
+!tools/pi-sim/samples/test.gif

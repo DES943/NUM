@@ -4,8 +4,10 @@ pytest>=8
 # sudo apt install libusb-1.0-0)
 pyusb>=1.2
 libusb-package>=1.0
-# App Vidéo (python -m pisim video / stream) : Pillow (images, GIF, mise à
-# l'échelle) et lz4 (format 160x120-palette). Pour lire des vidéos (mp4…) :
-# python -m pip install av (paquet pip qui embarque le décodage, pas d'exe)
+# App Vidéo (python -m pisim library / video / stream / prepare) : Pillow
+# (images, GIF, PNG animés, mise à l'échelle) et lz4 (tuiles compressées).
+# Pour lire des vidéos (mp4…) : python -m pip install av ; si av est absent
+# ou bloqué (Windows Device Guard), pi-sim prend ffmpeg s'il est installé,
+# sinon GIF, PNG animés et fichiers .numv (python -m pisim prepare).
 pillow>=10
 lz4>=4

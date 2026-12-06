@@ -88,7 +88,9 @@ class NormalChannel:
         self.rx_capacity = rx_capacity
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, keep_rx: bool = False) -> None:
+        """keep_rx : les messages reçus mais pas encore lus restent (un BILAN
+        arrivé juste avant le BYE de la calculatrice n'est pas perdu)."""
         # Émission
         self._queue = deque()        # (port, données) en attente
         self._next_seq = 0
@@ -97,7 +99,8 @@ class NormalChannel:
         self._retries = 0
         # Réception
         self._last_delivered = None  # aucun après ouverture ou RESET
-        self.rx = deque()            # (port, données) livrés, pas encore lus
+        if not keep_rx or not hasattr(self, "rx"):
+            self.rx = deque()        # (port, données) livrés, pas encore lus
 
     # --- Émission ---
 
@@ -211,7 +214,10 @@ class Session:
         self.link_closed()
         self._close_link()
 
-    def _reset_state(self) -> None:
+    def _reset_state(self, keep_rx: bool = True) -> None:
+        """keep_rx : à la fermeture, les messages reçus restent lisibles (le
+        BILAN de la calculatrice arrive juste avant son BYE) ; un HELLO (la
+        calculatrice redémarre) les efface."""
         self.connected = False
         self.remote_hello = None
         self.mtu = self.local_hello.mtu
@@ -221,7 +227,7 @@ class Session:
         self._last_ping = None
         self._fast_seq = 0
         self.fast.reset()
-        self.normal.reset()
+        self.normal.reset(keep_rx=keep_rx)
         self.reliable.set_window(self.local_hello.window)
         self.reliable.reset()
         self.reliable_resets += 1   # un transfert en cours est perdu
@@ -274,7 +280,7 @@ class Session:
             if kind == Type.HELLO:
                 # L'autre côté (re)démarre : on repart de zéro, puis on répond
                 was_connected = self.connected
-                self._reset_state()
+                self._reset_state(keep_rx=False)
                 if was_connected:
                     self._log("l'autre côté a redémarré")
                 self._send(Frame(Channel.CONTROL, Type.HELLO_ACK,
