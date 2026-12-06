@@ -242,6 +242,7 @@ def run_library(args) -> int:
     finally:
         session.close()
         link.close()
+        cache.close()           # processus de conversion arrêtés ici (Ctrl+C compris)
 
 
 def run_prepare(args) -> int:

@@ -220,3 +220,23 @@ def test_conversion_waits_for_the_reader(tmp_path, monkeypatch):
         assert entry.readers == 0
     finally:
         cache.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGINT par os.kill : Unix")
+def test_workers_ignore_ctrl_c_and_close_stops_them():
+    """Ctrl+C du terminal (SIGINT à tout le groupe) : les processus de
+    conversion l'ignorent ; c'est Cache.close qui les arrête."""
+    import signal
+    cache = convert.Cache(50, log=lambda _: None, workers=2)
+    cache.start_workers()
+    pids = cache.worker_pids()
+    processes = list(cache._executor._processes.values())
+    assert len(pids) == 2
+    for pid in pids:
+        os.kill(pid, signal.SIGINT)
+    time.sleep(0.3)
+    assert all(p.is_alive() for p in processes)
+    began = time.monotonic()
+    cache.close()
+    assert not any(p.is_alive() for p in processes)
+    assert time.monotonic() - began < 2.0

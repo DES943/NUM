@@ -595,10 +595,20 @@ class Cache:
         except RuntimeError:
             return []
 
-    def _shutdown(self):
-        if self._executor is not None:
-            self._executor.shutdown(wait=False, cancel_futures=True)
-            self._executor = None
+    def _shutdown(self, wait_s=1.0):
+        """Arrête les processus de conversion : chacun finit l'image en
+        cours et s'en va ; au-delà de wait_s, il est terminé."""
+        executor, self._executor = self._executor, None
+        if executor is None:
+            return
+        processes = list((getattr(executor, "_processes", None) or {}).values())
+        executor.shutdown(wait=False, cancel_futures=True)
+        end = time.monotonic() + wait_s
+        for process in processes:
+            process.join(max(0.0, end - time.monotonic()))
+            if process.is_alive():
+                process.terminate()
+                process.join(0.5)
 
     @property
     def bytes(self):

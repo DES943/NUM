@@ -1297,6 +1297,11 @@ fil USB :
   morceau à la fois ; au-delà de 30 s, elle attend que la lecture avance.
   Sans lecture (vidéo quittée), elle va jusqu'au bout au rythme de tous
   les processus.
+- **Ctrl+C** : le terminal l'envoie à tous les processus ; ceux de
+  conversion l'ignorent (`fastconv.worker_init`), le processus principal
+  les arrête (`Cache.close` : chacun finit son image, terminé au-delà
+  d'1 s) et affiche un seul message (« bibliothèque arrêtée » ou
+  « interrompu (Ctrl+C) »), sans trace `KeyboardInterrupt`.
 - Autres sources (GIF, PNG animés, PyAV absent : ffmpeg en ligne de
   commande) : l'ancien chemin, un seul fil (décodage réduit à au plus
   2 fois la taille du format, Pillow ensuite) ; un GIF garde ses index.

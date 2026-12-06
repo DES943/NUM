@@ -300,7 +300,12 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
 
 def worker_init():
     """Au démarrage de chaque processus de conversion : priorité basse
-    (l'envoi USB, dans le processus principal, passe avant)."""
+    (l'envoi USB, dans le processus principal, passe avant), et Ctrl+C
+    ignoré : le terminal l'envoie à tous les processus, mais c'est le
+    processus principal qui les arrête (Cache.close), sans une trace
+    KeyboardInterrupt par processus."""
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     from . import priority
     priority.lower_process()
 
@@ -397,16 +402,18 @@ def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int
         new_images = len(result["records"])
         # Plusieurs processus : la vraie conversion à la demande
         cache = convert.Cache(500, workers=workers, log=lambda _: None)
-        cache.start_workers()
-        began = time.perf_counter()
-        converted, _ = cache.open(path, name, fps, True, "bayer")
-        end_ms = seconds * 1000
-        while not converted.complete and converted.error is None and converted.converted_ms < end_ms:
-            with converted.lock:
-                converted.lock.wait(0.05)
-        wall = time.perf_counter() - began
-        parallel_images = sum(1 for r in converted.records if r[0] < end_ms)
-        cache.close()
+        try:
+            cache.start_workers()
+            began = time.perf_counter()
+            converted, _ = cache.open(path, name, fps, True, "bayer")
+            end_ms = seconds * 1000
+            while not converted.complete and converted.error is None and converted.converted_ms < end_ms:
+                with converted.lock:
+                    converted.lock.wait(0.05)
+            wall = time.perf_counter() - began
+            parallel_images = sum(1 for r in converted.records if r[0] < end_ms)
+        finally:
+            cache.close()       # Ctrl+C compris : les processus de conversion s'arrêtent ici
         rows.append((name, old, old_images, result["times"], new_images, one, wall, parallel_images,
                      converted.error))
         log(f"{name} : fait")
