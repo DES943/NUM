@@ -21,6 +21,7 @@ constexpr uint8_t k_start = 0x10;       // Pi -> calculatrice : DÉBUT
 constexpr uint8_t k_end = 0x11;         // Pi -> calculatrice : FIN
 constexpr uint8_t k_summary = 0x90;     // calculatrice -> Pi : BILAN
 constexpr uint8_t k_keyframe = 0x91;    // calculatrice -> Pi : image complète demandée
+constexpr uint8_t k_palette = 0x12;     // Pi -> calculatrice : couleurs de la palette (§8.6)
 
 // Catalogue (port 18, canal 2), calculatrice -> Pi
 constexpr uint8_t k_list = 0x20;        // LISTE
@@ -81,12 +82,27 @@ const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchS
 
 /* Une ligne de la tuile, en couleurs, agrandie ×2 si besoin : width (ou
  * 2 × width) pixels écrits dans out. */
-void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out);
+// palette : couleurs des index (nullptr : palette fixe, PaletteColor)
+void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out,
+               const KDColor * palette = nullptr);
 
 /* Palette fixe de 256 couleurs : cube 6 × 7 × 6 (rouge, vert, bleu ;
  * index = 42 r + 6 v + b), puis 4 gris. Fixe pour ne jamais dépendre d'un
  * message perdu. */
 KDColor PaletteColor(uint8_t index);
+
+/* Palette du flux : la palette fixe au DÉBUT, puis celle que le Pi envoie
+ * (PALETTE : premier index u8, nombre u8, puis les couleurs en RGB565 u16 ;
+ * 126 couleurs au plus par message). */
+class Palette {
+public:
+  Palette() { reset(); }
+  void reset();
+  bool apply(const uint8_t * payload, size_t length);
+  const KDColor * colors() const { return m_colors; }
+private:
+  KDColor m_colors[256];
+};
 
 // Formats annoncés au DÉBUT (§8.6)
 enum class Format : uint8_t {

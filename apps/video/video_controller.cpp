@@ -11,6 +11,7 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   Timer(1),                    // 300 ms : filet de sécurité, LinkData suffit
   m_status{},
   m_stats(),
+  m_palette(),
   m_view(&m_status),
   m_session(session),
   m_link(link),
@@ -300,6 +301,7 @@ uint32_t VideoController::usbBusyMs() const {
 
 void VideoController::startStream(uint64_t now) {
   m_stats.reset(now);
+  m_palette.reset();           // la palette du flux suit le DÉBUT
   m_usbBusyAtStart = m_usbBusyAtWindow = usbBusyMs();
   m_windowStart = now;
   m_status.usbPercent = 0;
@@ -368,6 +370,8 @@ void VideoController::receiveMessages(uint64_t now) {
         m_status.height = info.height;
         startStream(now);
       }
+    } else if (message[0] == k_palette) {
+      m_palette.apply(message, length);
     } else if (message[0] == k_end && m_status.mode == Mode::Streaming) {
       endStream(EndReason::EndOfVideo, now);
     }
@@ -458,7 +462,7 @@ void VideoController::drawTile(const Tile & tile) {
     if (y >= bottom) {
       break;                   // sous le bandeau
     }
-    ExpandRow(tile, pixels, r, rows);
+    ExpandRow(tile, pixels, r, rows, m_palette.colors());
     int count = (y + scale <= bottom) ? scale : bottom - y;
     if (count == 2) {
       memcpy(rows + width, rows, width * sizeof(KDColor));

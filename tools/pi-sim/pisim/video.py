@@ -55,6 +55,7 @@ PORT_CATALOG = 18
 LIST, PLAY, PAUSE, RESUME, SEEK, STOP = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25
 ENTRY, LIST_END, POSITION, ERROR = 0xA0, 0xA1, 0xA2, 0xA3
 POSITION_PERIOD = 1.0           # POSITION toutes les secondes pendant la lecture
+PALETTE = 0x12                  # Pi -> calculatrice, canal 2, port 17 : couleurs de la palette
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
 
@@ -291,39 +292,110 @@ class TestPattern:
 
 def _pil():
     try:
-        from PIL import Image
-        return Image
+        from PIL import Image, GifImagePlugin
     except ImportError:
         return None
+    # Les images d'un GIF restent en palette (mode « P ») tant que la palette
+    # ne change pas : index et couleurs repris tels quels (PilConverter)
+    strategy = getattr(GifImagePlugin, "LoadingStrategy", None)
+    if strategy is not None:
+        GifImagePlugin.LOADING_STRATEGY = strategy.RGB_AFTER_DIFFERENT_PALETTE_ONLY
+    return Image
 
 
 _BAYER4 = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
-DITHER_AMPLITUDE = 40           # < 2 × 21 : une couleur exacte de la palette reste exacte
+DITHER_AMPLITUDE = 40           # palette fixe : < 2 × 21, une couleur exacte de la palette reste exacte
+LIGHT_DITHER_AMPLITUDE = 16     # palette adaptative : tramage léger
+DITHERS = ("none", "bayer", "fs")
+DEFAULT_DITHER = "bayer"
+SCENE_THRESHOLD = 24            # écart moyen (0–255) des vignettes 16 × 12 : nouvelle scène
+SCENE_MIN_FRAMES = 15           # images au moins entre deux palettes
+
+
+def rgb565_value(r, g, b) -> int:
+    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+
+
+def rgb_from_565(value: int):
+    r, g, b = (value >> 11) & 0x1F, (value >> 5) & 0x3F, value & 0x1F
+    return (r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)
+
+
+FIXED_PALETTE = None            # tuple des 256 couleurs RGB565 de la palette fixe (calculée à la demande)
+
+
+def fixed_palette565():
+    global FIXED_PALETTE
+    if FIXED_PALETTE is None:
+        FIXED_PALETTE = tuple(rgb565_value(*c) for c in palette())
+    return FIXED_PALETTE
+
+
+def palette_messages(colors) -> list:
+    """Messages PALETTE (§8.6) : 100 couleurs RGB565 au plus par message."""
+    messages = []
+    for first in range(0, 256, 100):
+        chunk = colors[first:first + 100]
+        messages.append(bytes([PALETTE, first, len(chunk)])
+                        + b"".join(c.to_bytes(2, "little") for c in chunk))
+    return messages
+
+
+class Frame(bytes):
+    """Image au format de la calculatrice ; palette : les 256 couleurs
+    RGB565 de ses index (tuple ; le même objet tant qu'elle ne change pas),
+    ou None (16 bits, ou palette fixe)."""
+    palette = None
+
+
+def _frame(data: bytes, palette=None) -> Frame:
+    frame = Frame(data)
+    frame.palette = palette
+    return frame
 
 
 class PilConverter:
     """Image Pillow -> octets au format de la calculatrice.
 
-    Palette : tramage ordonné (Bayer 4 × 4), pas Floyd-Steinberg. Le tramage
-    par diffusion d'erreur propage le moindre changement à tout le reste de
-    l'image, et toutes les tuiles changeaient à chaque image (le mode delta
-    et les .numv n'économisaient rien) ; le tramage ordonné est stable."""
+    Formats palette (§8.6, PALETTE) :
+    - source déjà en palette (GIF) : ses index et sa palette sont repris tels
+      quels, sans requantifier ni retramer ;
+    - autres sources : palette adaptative, calculée sur l'image au début et
+      à chaque changement de scène (vignettes 16 × 12 qui changent beaucoup),
+      puis chaque image y est ramenée avec un tramage léger (--dither) :
+      bayer (ordonné, stable d'une image à l'autre : les tuiles inchangées
+      le restent), none, ou fs (Floyd-Steinberg : plus fin, mais le moindre
+      changement se propage et le delta n'économise plus rien) ;
+    - adaptive=False : l'ancienne palette fixe (cube 6 × 7 × 6), tramage
+      ordonné fort ; sert aux comparaisons (video --check --capture)."""
 
-    def __init__(self, fmt: Format):
+    def __init__(self, fmt: Format, dither: str = DEFAULT_DITHER, adaptive: bool = True, raw: bool = False):
+        if dither not in DITHERS:
+            raise VideoError(f"tramage inconnu : {dither} (none, bayer ou fs)")
         self.fmt = fmt
+        self.dither = dither
+        self.adaptive = adaptive
+        self.raw = raw                  # image Pillow RGB à la taille du format (captures)
         self.Image = _pil()
         if self.Image is None:
             raise VideoError("Pillow manque : python -m pip install pillow")
+        self.palettes = 0               # palettes calculées ou reprises
+        self.kind = None                # dernière image : "gif" (index repris) ou "adaptive"
         if fmt.bpp == 1:
-            self._palette = self.Image.new("P", (1, 1))
-            flat = [c for color in palette() for c in color]
-            self._palette.putpalette(flat)
-            self._bayer = self._bayer_image(fmt.width, fmt.height)
+            self._fixed = self.Image.new("P", (1, 1))
+            self._fixed.putpalette([c for color in palette() for c in color])
+            self._bayer_fixed = self._bayer_image(fmt.width, fmt.height, DITHER_AMPLITUDE)
+            self._bayer_light = self._bayer_image(fmt.width, fmt.height, LIGHT_DITHER_AMPLITUDE)
+            self._palette_image = None  # palette adaptative en cours (image « P » de 1 × 1)
+            self._palette = None        # ses couleurs RGB565
+            self._signature = None
+            self._frames_since = 0
+            self._source_palettes = {}  # palette d'un GIF (octets) -> tuple RGB565
 
-    def _bayer_image(self, width, height):
+    def _bayer_image(self, width, height, amplitude):
         Image = self.Image
         tile = Image.new("L", (4, 4))
-        tile.putdata([int((v + 0.5) * DITHER_AMPLITUDE / 16) for row in _BAYER4 for v in row])
+        tile.putdata([int((v + 0.5) * amplitude / 16) for row in _BAYER4 for v in row])
         plane = Image.new("L", (width, height))
         for y in range(0, height, 4):
             for x in range(0, width, 4):
@@ -332,17 +404,92 @@ class PilConverter:
 
     def convert(self, image) -> bytes:
         Image = self.Image
+        if self.raw:
+            image = image.convert("RGB")
+            return image if image.size == (self.fmt.width, self.fmt.height) else _fit(
+                image, self.fmt.width, self.fmt.height, Image)
+        if self.fmt.bpp == 1 and self.adaptive and image.mode == "P":
+            return self._from_palette_image(image)
         image = image.convert("RGB")
         if image.size != (self.fmt.width, self.fmt.height):
             image = _fit(image, self.fmt.width, self.fmt.height, Image)
         from PIL import ImageChops
         if self.fmt.bpp == 1:
-            image = ImageChops.add(image, self._bayer, 1.0, -(DITHER_AMPLITUDE // 2))
-            return image.quantize(palette=self._palette, dither=Image.Dither.NONE).tobytes()
+            if not self.adaptive:
+                image = ImageChops.add(image, self._bayer_fixed, 1.0, -(DITHER_AMPLITUDE // 2))
+                return _frame(image.quantize(palette=self._fixed, dither=Image.Dither.NONE).tobytes())
+            return self._adaptive(image)
         r, g, b = image.split()
         high = ImageChops.add(r.point(lambda v: v & 0xF8), g.point(lambda v: v >> 5))
         low = ImageChops.add(g.point(lambda v: (v << 3) & 0xE0), b.point(lambda v: v >> 3))
         return Image.merge("LA", (low, high)).tobytes()   # petit-boutiste
+
+    def _from_palette_image(self, image) -> Frame:
+        """GIF : index et palette repris tels quels."""
+        Image = self.Image
+        self.kind = "gif"
+        raw = bytes(image.getpalette() or [])[:768].ljust(768, b"\0")
+        colors = self._source_palettes.get(raw)
+        if colors is None:
+            colors = tuple(rgb565_value(raw[3 * i], raw[3 * i + 1], raw[3 * i + 2]) for i in range(256))
+            self._source_palettes[raw] = colors
+            self.palettes += 1
+        if image.size != (self.fmt.width, self.fmt.height):
+            # Agrandi ou réduit sans mélanger les index, bandes de l'index le plus sombre
+            frame = image.copy()
+            scale = min(self.fmt.width / frame.width, self.fmt.height / frame.height)
+            size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
+            frame = frame.resize(size, Image.NEAREST)
+            darkest = min(range(256), key=lambda i: sum(raw[3 * i:3 * i + 3]))
+            canvas = Image.new("P", (self.fmt.width, self.fmt.height), darkest)
+            canvas.paste(frame, ((self.fmt.width - size[0]) // 2, (self.fmt.height - size[1]) // 2))
+            return _frame(canvas.tobytes(), colors)
+        return _frame(image.tobytes(), colors)
+
+    def _adaptive(self, image) -> Frame:
+        Image = self.Image
+        self.kind = "adaptive"
+        signature = image.resize((16, 12), Image.BOX).tobytes()
+        self._frames_since += 1
+        if self._palette_image is None or (
+                self._frames_since >= SCENE_MIN_FRAMES
+                and sum(abs(a - b) for a, b in zip(signature, self._signature)) / len(signature) > SCENE_THRESHOLD):
+            quantized = image.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+            raw = bytes(quantized.getpalette() or [])[:768]
+            used = len(raw) // 3
+            if used < 256:
+                # Image de peu de couleurs : le reste de la palette reprend la
+                # palette fixe, pour les couleurs qui apparaîtront ensuite
+                fixed = palette()
+                raw += bytes(c for i in range(256 - used)
+                             for c in fixed[round(i * 255 / max(1, 255 - used))])
+            self._palette_image = Image.new("P", (1, 1))
+            self._palette_image.putpalette(raw)
+            self._palette = tuple(rgb565_value(raw[3 * i], raw[3 * i + 1], raw[3 * i + 2]) for i in range(256))
+            self._signature = signature
+            self._frames_since = 0
+            self.palettes += 1
+        if self.dither == "bayer":
+            from PIL import ImageChops
+            image = ImageChops.add(image, self._bayer_light, 1.0, -(LIGHT_DITHER_AMPLITUDE // 2))
+        dither = Image.Dither.FLOYDSTEINBERG if self.dither == "fs" else Image.Dither.NONE
+        return _frame(image.quantize(palette=self._palette_image, dither=dither).tobytes(), self._palette)
+
+
+def render(frame: bytes, fmt: Format, colors=None):
+    """Ce que la calculatrice affiche (image RGB Pillow, 320 × 240) : pixels
+    RGB565, ou index et palette (colors, sinon la palette fixe)."""
+    Image = _pil()
+    if fmt.bpp == 2:
+        values = [frame[2 * i] | (frame[2 * i + 1] << 8) for i in range(fmt.width * fmt.height)]
+        rgb = b"".join(bytes(rgb_from_565(v)) for v in values)
+    else:
+        table = [bytes(rgb_from_565(c)) for c in (colors or fixed_palette565())]
+        rgb = b"".join(table[i] for i in frame)
+    image = Image.frombytes("RGB", (fmt.width, fmt.height), rgb)
+    if fmt.scale == 2:
+        image = image.resize((fmt.width * 2, fmt.height * 2), Image.NEAREST)
+    return image
 
 
 def _fit(image, width, height, Image):
@@ -517,10 +664,10 @@ class FileSource:
     converties : les générateurs donnent (instant, fonction qui produit les
     octets)."""
 
-    def __init__(self, path: str, fmt: Format, log=print):
+    def __init__(self, path: str, fmt: Format, log=print, dither=DEFAULT_DITHER, adaptive=True, raw=False):
         self.fmt = fmt
         self.name = display_name(path)[:32]
-        self._converter = PilConverter(fmt) if _pil() is not None else None
+        self._converter = PilConverter(fmt, dither, adaptive, raw) if _pil() is not None else None
         self._frames = None             # générateur de (instant, octets)
         self._path = path
         self._log = log
@@ -702,6 +849,7 @@ class FrameTiles:
         self.tiler = Tiler(fmt, delta)
         self.name = source.name
         self._last = None
+        self.palette = None             # palette des index (tuple RGB565), None : palette fixe
 
     @property
     def duration(self):
@@ -717,6 +865,11 @@ class FrameTiles:
         if frame is self._last:
             return []
         self._last = frame
+        palette = getattr(frame, "palette", None)
+        if palette is not self.palette:
+            # Autres couleurs : tout l'écran est à redessiner
+            self.palette = palette
+            self.tiler.request_keyframe()
         return self.tiler.tiles(frame)
 
     def seek(self, t: float) -> float:
@@ -739,7 +892,7 @@ class FrameTiles:
         self.tiler.request_keyframe()
 
 
-def open_tiles(path: str, fmt_name=None, delta=False, log=print):
+def open_tiles(path: str, fmt_name=None, delta=False, log=print, dither=DEFAULT_DITHER, adaptive=True):
     """Source de tuiles d'un fichier : .numv (préparé, son format à lui) ou
     image/vidéo à convertir (fmt_name, sinon le format écrit dans le nom,
     sinon 160x120-palette). Lève VideoError, OSError."""
@@ -748,7 +901,7 @@ def open_tiles(path: str, fmt_name=None, delta=False, log=print):
         return numv.NumvTiles(path)
     name = fmt_name or format_from_name(os.path.basename(path)) or DEFAULT_FORMAT
     fmt = FORMATS[name]
-    return FrameTiles(FileSource(path, fmt, log), fmt, delta)
+    return FrameTiles(FileSource(path, fmt, log, dither, adaptive), fmt, delta)
 
 
 # --- Envoi ---
@@ -811,6 +964,8 @@ class Streamer:
         self.paused = False
         self._seek = 0                  # secondes demandées, pas encore faites
         self._position_due = False
+        self._calc_palette = None       # palette de la calculatrice (None : fixe, remise par le DÉBUT)
+        self.palettes = 0               # palettes envoyées
         self.on_command = None          # autres messages du catalogue (LISTE…) : fonction(données)
 
     def pump(self):
@@ -852,7 +1007,32 @@ class Streamer:
             time.sleep(0.001)
         return True
 
+    def send_palette(self, colors) -> bool:
+        """PALETTE (§8.6) : les tuiles déjà parties sont d'abord dessinées
+        avec l'ancienne (file vidée), les suivantes attendent l'accusé de
+        réception, donc la nouvelle."""
+        while self.link.queued_frames:
+            self.pump()
+            if not self.session.connected or self.stopped:
+                return False
+        for message in palette_messages(colors or fixed_palette565()):
+            if not self._send_normal(message):
+                return False
+        end = time.monotonic() + 3.0
+        while self.session.normal.pending:
+            if not self.session.connected or self.stopped or time.monotonic() > end:
+                return False
+            self.pump()
+            time.sleep(0.0005)
+        self._calc_palette = colors
+        self.palettes += 1
+        return True
+
     def send_payloads(self, payloads) -> bool:
+        colors = getattr(self.source, "palette", None)
+        if colors is not self._calc_palette and colors != self._calc_palette:
+            if not self.send_palette(colors):
+                return False
         for payload in payloads:
             while self.link.queued_frames >= UPLOAD_QUEUE:
                 self.pump()
@@ -879,6 +1059,7 @@ class Streamer:
             source = FrameTiles(source, self.fmt, self.delta)
         self.source = source
         self.summary = None
+        self._calc_palette = None
         if not self._send_normal(start_message(self.fmt, name, self.delta, loop, self.fps)):
             raise VideoError("DÉBUT non confirmé par la calculatrice")
         # Les tuiles attendent la confirmation du DÉBUT, qui remet à zéro les
@@ -978,6 +1159,7 @@ class Streamer:
             "fps": self.images / max(sent_seconds, 1e-6),
             "kbps": self.bytes / 1024 / max(sent_seconds, 1e-6),
             "summary": self.summary, "stopped": self.stopped, "interrupted": interrupted,
+            "palettes": self.palettes,
         }
         self.source = None
         return result
@@ -1048,14 +1230,14 @@ def run_stream(link, session, log, fmt_name, delta=False, fps=30, duration=None,
     return 0
 
 
-def check_file(path: str, fmt_name=None, log=print) -> int:
+def check_file(path: str, fmt_name=None, log=print, dither=DEFAULT_DITHER) -> int:
     """video --check : le fichier est-il lisible ici, avec quel décodeur ?
     Ne cherche pas la calculatrice."""
     log(f"décodeurs : {decoders().describe()}")
     try:
         info = probe(path)
         begin = time.monotonic()
-        tiles = open_tiles(path, fmt_name, log=log)
+        tiles = open_tiles(path, fmt_name, log=log, dither=dither)
         payloads = tiles.payloads_at(0.0)
         first_ms = (time.monotonic() - begin) * 1000
     except (VideoError, OSError) as error:
@@ -1070,6 +1252,51 @@ def check_file(path: str, fmt_name=None, log=print) -> int:
         log(f"  {images} images")
     log(f"  format envoyé : {fmt.name} ; 1re image en {first_ms:.0f} ms, "
         f"{len(payloads or [])} tuiles, {sum(len(p) for p in payloads or [])} octets")
+    return 0
+
+
+def capture(path: str, out: str, fmt_name=None, at=0.0, dither=DEFAULT_DITHER, log=print) -> int:
+    """video --check --capture : l'image de l'instant at, côte à côte, telle
+    que la source la donne, avec l'ancienne conversion (palette fixe, tramage
+    ordonné fort) et avec la nouvelle (palette du GIF ou adaptative, --dither),
+    à l'échelle de l'écran (320 × 240). Sans calculatrice."""
+    Image = _pil()
+    if Image is None:
+        log("Pillow manque : python -m pip install pillow")
+        return 1
+    from PIL import ImageDraw
+    fmt = FORMATS[fmt_name or format_from_name(os.path.basename(path)) or DEFAULT_FORMAT]
+    try:
+        source = FileSource(path, fmt, log, raw=True).frame_at(at)
+        before = FileSource(path, fmt, log, adaptive=False).frame_at(at)
+        after_source = FileSource(path, fmt, log, dither)
+        after = after_source.frame_at(at)
+    except (VideoError, OSError) as error:
+        log(f"{path} : illisible ici ({error})")
+        return 1
+    if source is None or after is None:
+        log(f"{path} : pas d'image à {at:.1f} s")
+        return 1
+    if fmt.scale == 2:
+        source = source.resize((fmt.width * 2, fmt.height * 2), Image.NEAREST)
+    panels = [("source", source), ("avant : palette fixe", render(before, fmt))]
+    label = "16 bits" if fmt.bpp == 2 else (
+        "après : palette du GIF" if after_source._converter.kind == "gif" else f"après : adaptative, {dither}")
+    panels.append((label, render(after, fmt, getattr(after, "palette", None))))
+    band, gap = 16, 4
+    sheet = Image.new("RGB", (3 * 320 + 2 * gap, 240 + band), (40, 40, 40))
+    draw = ImageDraw.Draw(sheet)
+    try:
+        from PIL import ImageFont
+        font = ImageFont.load_default(size=11)       # Pillow ≥ 10.1 : accents
+    except (TypeError, OSError, ImportError):
+        font = None
+    for i, (text, image) in enumerate(panels):
+        x = i * (320 + gap)
+        sheet.paste(image, (x, band))
+        draw.text((x + 4, 2), text, fill=(255, 255, 255), font=font)
+    sheet.save(out)
+    log(f"{out} : {fmt.name} à {at:.1f} s ; {' | '.join(text for text, _ in panels)}")
     return 0
 
 

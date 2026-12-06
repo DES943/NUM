@@ -59,14 +59,15 @@ const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchS
   return size == expected ? scratch : nullptr;
 }
 
-void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out) {
+void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out, const KDColor * palette) {
   int width = tile.width;
   for (int i = 0; i < width; i++) {
     KDColor color;
     if (tile.encoding == Encoding::Rgb565 || tile.encoding == Encoding::Rgb565Lz4) {
       color = KDColor::RGB16(get16(pixels + 2 * (row * width + i)));
     } else {
-      color = PaletteColor(pixels[row * width + i]);
+      uint8_t index = pixels[row * width + i];
+      color = palette != nullptr ? palette[index] : PaletteColor(index);
     }
     if (tile.scale2) {
       out[2 * i] = color;
@@ -87,6 +88,27 @@ KDColor PaletteColor(uint8_t index) {
   int g = (index / 6) % 7;
   int b = index % 6;
   return KDColor::RGB888(r * 255 / 5, g * 255 / 6, b * 255 / 5);
+}
+
+void Palette::reset() {
+  for (int i = 0; i < 256; i++) {
+    m_colors[i] = PaletteColor(static_cast<uint8_t>(i));
+  }
+}
+
+bool Palette::apply(const uint8_t * payload, size_t length) {
+  if (length < 3 || payload[0] != k_palette) {
+    return false;
+  }
+  int first = payload[1];
+  int count = payload[2];
+  if (length < 3 + 2 * static_cast<size_t>(count) || first + count > 256) {
+    return false;
+  }
+  for (int i = 0; i < count; i++) {
+    m_colors[first + i] = KDColor::RGB16(get16(payload + 3 + 2 * i));
+  }
+  return true;
 }
 
 const char * FormatName(uint8_t format) {

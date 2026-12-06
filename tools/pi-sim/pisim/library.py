@@ -70,6 +70,7 @@ class Library:
         self.folders = list(folders)
         self.fmt_name = fmt_name
         self.log = log
+        self.dither = video.DEFAULT_DITHER
         self._cache = {}                # chemin -> ((taille, date), Item ou message d'erreur)
         self.items = []
 
@@ -179,7 +180,7 @@ class Server:
             return True
         try:
             tiles = video.open_tiles(item.path, None if item.path.lower().endswith(".numv") else item.fmt.name,
-                                     self.delta, self.log)
+                                     self.delta, self.log, self.library.dither)
         except (VideoError, OSError) as error:
             self._send(error_message(f"Illisible : {error}"))
             self.log(f"LIRE {name} : illisible ({error})")

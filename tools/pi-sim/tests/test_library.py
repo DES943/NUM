@@ -41,17 +41,19 @@ def test_numv_prepare_and_read(tmp_path):
     gif = make_gif(os.path.join(tmp_path, "clip.gif"), count=30)       # 3 s à 10 images/s
     out = os.path.join(tmp_path, "clip.numv")
     h = numv.prepare(gif, out, "160x120-palette", fps=10, log=lambda _: None, progress=False)
-    assert h.images == 30 and h.duration_ms == 3000 and h.index_count == 3
+    # Image 1 : le GIF de Pillow change de palette (palettes locales), donc image clé
+    assert h.images == 30 and h.duration_ms == 3000 and h.index_count == 4
     again = numv.read_header(out)
     assert again.fmt is FORMATS["160x120-palette"] and again.name == "clip" and again.fps == 10
     assert video.probe(out)["images"] == 30
     images = list(numv.iter_images(out))
     assert len(images) == 30
-    assert [t for t, flags, _ in images if flags & numv.KEY] == [0, 1000, 2000]
+    assert [t for t, flags, *_ in images if flags & numv.KEY] == [0, 100, 1000, 2000]
+    assert all(colors is not None for _, flags, _, colors in images if flags & numv.KEY)
     full = len(images[0][2])
-    assert all(len(tiles) == full for _, flags, tiles in images if flags & numv.KEY)
+    assert all(len(tiles) == full for _, flags, tiles, _ in images if flags & numv.KEY)
     # Entre deux images clés : seules les tuiles changées (le petit carré)
-    assert all(len(tiles) < full for _, flags, tiles in images if not flags & numv.KEY)
+    assert all(len(tiles) < full for _, flags, tiles, _ in images if not flags & numv.KEY)
 
 
 def test_numv_tiles_playback_seek_and_keyframe(tmp_path):
@@ -250,6 +252,9 @@ def test_library_list_play_pause_seek_stop(tmp_path):
     durations = {int.from_bytes(d[5:9], "little") for p, d in wire.received
                  if p == video.PORT_CATALOG and d[0] == video.POSITION}
     assert durations == {10000}
+    # Palette envoyée après le DÉBUT, avant les tuiles qui s'en servent
+    kinds = [d[0] for p, d in wire.received if p == video.PORT_VIDEO]
+    assert kinds[0] == video.START and kinds[1] == video.PALETTE and result["palettes"] >= 1
 
 
 def test_play_unknown_name_sends_error(tmp_path):

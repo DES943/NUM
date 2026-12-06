@@ -948,8 +948,8 @@ d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 |---|---|---|---|---|---|
 | 0 | `320x240-16bits` | 320 × 240 | ×1 | 32 × 15, LZ4 (sinon deux 16 × 15 brutes, 480 octets) | RGB565 |
 | 1 | `160x120-16bits` | 160 × 120 | ×2 | 32 × 15, LZ4 (sinon deux 16 × 15 brutes) | RGB565 |
-| 2 | `160x120-palette` | 160 × 120 | ×2 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette fixe |
-| 3 | `320x240-palette` | 320 × 240 | ×1 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette fixe |
+| 2 | `160x120-palette` | 160 × 120 | ×2 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette (PALETTE, sinon fixe) |
+| 3 | `320x240-palette` | 320 × 240 | ×1 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette (PALETTE, sinon fixe) |
 
 Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 `-320x240-16bits`… choisissent le format (`--format` l'impose ; sinon
@@ -978,14 +978,33 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   le nombre de requêtes USB, et un ÉCRIRE porte déjà 2048 octets) ; une
   trame perdue ou écrasée effacerait 4 fois plus d'image, et les tampons
   de trame des deux côtés devraient grossir d'autant.
-- **Palette** (codes 1 et 2), 256 couleurs fixes : index `42·r + 6·v + b`
-  (r 0–5, v 0–6, b 0–5) pour un cube de 6 × 7 × 6 niveaux, valeurs
-  `r·255/5`, `v·255/6`, `b·255/5` ; puis 252–255 = gris `0x24`, `0x49`,
-  `0xB6`, `0xDB`. `pi-sim` y ramène les images par **tramage ordonné**
-  (Bayer 4 × 4, amplitude 40, plus proche couleur ensuite) : une couleur de
-  la palette reste exacte, et une petite zone qui change ne modifie que ses
-  tuiles. (Le tramage Floyd-Steinberg propageait chaque changement à tout
-  le reste de l'image : `--delta` et les `.numv` n'économisaient rien.)
+- **Palette** (codages 1 et 2) : celle du dernier message PALETTE du flux ;
+  sans PALETTE (le DÉBUT la remet), 256 couleurs fixes : index
+  `42·r + 6·v + b` (r 0–5, v 0–6, b 0–5) pour un cube de 6 × 7 × 6
+  niveaux, valeurs `r·255/5`, `v·255/6`, `b·255/5` ; puis 252–255 = gris
+  `0x24`, `0x49`, `0xB6`, `0xDB`. La calculatrice garde la palette en
+  RGB565 (512 octets) et convertit chaque index au dessin.
+- **Palette adaptative** (`pi-sim`, formats palette) :
+  - source déjà en palette (GIF à palette globale) : index et palette
+    **repris tels quels**, sans requantifier ni retramer (Pillow garde les
+    images en mode « P » tant que la palette ne change pas ; un GIF à
+    palettes locales passe en couleurs vraies à la première image qui
+    change de palette, et suit alors le cas suivant) ;
+  - autres sources : palette de 256 couleurs calculée (médiane, Pillow) sur
+    la première image, puis à chaque **changement de scène** (vignettes
+    16 × 12 : écart moyen > 24 sur 255, au plus une fois toutes les 15
+    images) ; une image de peu de couleurs complète sa palette avec la
+    palette fixe, pour les couleurs qui arrivent ensuite. Chaque image y
+    est ramenée avec `--dither` : `bayer` (défaut : ordonné 4 × 4, amplitude
+    16, léger et stable d'une image à l'autre, donc les tuiles inchangées le
+    restent), `none`, ou `fs` (Floyd-Steinberg : plus fin à l'arrêt, mais
+    tout changement se propage au reste de l'image, et `--delta` et les
+    `.numv` n'économisent presque plus rien) ;
+  - nouvelle palette : `pi-sim` attend que les tuiles déjà parties soient
+    écrites, envoie PALETTE, attend son accusé de réception, puis envoie
+    une image complète.
+  - L'ancienne palette fixe (tramage ordonné d'amplitude 40) reste pour la
+    mire et `video --check --capture` (colonne « avant »).
 - **Dessin** : la calculatrice reçoit la tuile pendant `Session::update`
   (livraison directe au gestionnaire du port, sans passer par la file du
   canal 3, qui ne garde que 2 trames). À la première tuile d'une nouvelle
@@ -1005,6 +1024,7 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 | Message | Sens | Contenu |
 |---|---|---|
 | `0x10` DÉBUT | Pi → calculatrice | format u8, largeur u16, hauteur u16, agrandissement u8, drapeaux u8 (bit 0 delta, bit 1 boucle), images/s max u8, longueur du nom u8, nom (UTF-8 NFKD, ≤ 32 octets) |
+| `0x12` PALETTE | Pi → calculatrice | premier index u8, nombre n u8, puis n couleurs RGB565 u16 (premier + n ≤ 256 ; 100 couleurs au plus par message, donc 3 messages pour 256) ; s'applique aux tuiles qui suivent |
 | `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms) |
 | `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) |
 | `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) |
@@ -1050,6 +1070,27 @@ reçues sur 90), 160x120-palette 14,0 images/s (148 Ko/s),
 320x240-16bits 1,9 image/s (199 Ko/s, 13 sur 90), 320x240-palette
 4,7 images/s (164 Ko/s) ; 0 perte. Les versions 16 bits saturaient le sens
 Pi → calculatrice (le plafond de 200 Ko/s expliqué au §6.5).
+
+Palette adaptative (partie 2, mesuré sur Mac, conversion seule) : la
+qualité coûte du débit, car une palette fine se compresse moins bien en
+LZ4 et le tramage léger change plus de tuiles. Débit nécessaire à
+15 images/s avec `--delta` :
+
+| Source → format | Palette fixe (avant) | `bayer` | `none` | `fs` |
+|---|---|---|---|---|
+| `test-160x120-256c.gif` → 160x120-palette | 98 Ko/s | 123 Ko/s (palette du GIF, `--dither` sans effet) | = | = |
+| `test-320x240-256c.gif` → 320x240-palette | 322 Ko/s | 418 Ko/s (palette du GIF) | = | = |
+| `test-160x120-16bits.png` → 160x120-palette | 143 Ko/s | 194 Ko/s | 183 Ko/s | 192 Ko/s |
+| `test-320x240-16bits.png` → 320x240-palette | 463 Ko/s | 727 Ko/s | 630 Ko/s | 717 Ko/s |
+
+3 palettes pour ces PNG (une par plan), conversion 0,3–0,6 ms par image
+(`fs` : 0,5–1,4 ms). Simulateur (TCP), `test-320x240-16bits.png` en
+320x240-palette, `--delta` : 14,0 images/s, 0 perte. Captures
+avant/après (source | palette fixe | nouvelle conversion) dans
+[`docs/captures/`](captures/), produites par
+`python -m pisim video --check FICHIER --capture IMAGE.png --at 3
+[--format …] [--dither …]` : `gif-160x120.png`, `gif-320x240.png` (palette
+du GIF) et `png-320x240-{bayer,none,fs}.png` (palette adaptative).
 
 Avec `--delta` en TCP : 29,9 images/s pour les trois formats (1909, 479 et
 49,6 Ko/s).
@@ -1112,7 +1153,7 @@ Python seul. Petit-boutiste :
 | Octets | Champ |
 |---|---|
 | 0–3 | `NUMV` |
-| 4 | version (1) |
+| 4 | version (2 ; la 1, sans palette, se lit encore) |
 | 5 | format (code §8.6) |
 | 6–7, 8–9 | largeur, hauteur u16 |
 | 10 | images/s nominal u8 ; 11 réservé |
@@ -1123,12 +1164,16 @@ Python seul. Petit-boutiste :
 | 32 | longueur du nom u8 ; 33–63 nom (UTF-8 NFKD, ≤ 31 octets), complété par des zéros |
 
 - Puis les images, à la suite : instant u32 (ms), drapeaux u8 (bit 0 :
-  image clé), nombre de tuiles u16, puis pour chaque tuile sa longueur u16
+  image clé ; bit 1 : palette), nombre de tuiles u16, la palette si bit 1
+  (256 couleurs RGB565 u16, 512 octets), puis pour chaque tuile sa longueur u16
   et la tuile de §8.6 **sans ses 5 premiers octets** (x, y, largeur,
   hauteur, codage, données ; bit « dernière de l'image » à 0). Les tuiles
   restent compressées : `pi-sim` les renvoie telles quelles.
-- Une image clé (toutes les tuiles) chaque seconde ; entre deux, seules les
-  tuiles qui ont changé.
+- Une image clé (toutes les tuiles) chaque seconde et à chaque nouvelle
+  palette ; entre deux, seules les tuiles qui ont changé. Formats palette :
+  la palette est écrite sur chaque image clé (AVANCE la retrouve), sauf
+  pour une source sans palette adaptative. `prepare --dither …` choisit le
+  tramage.
 - Index : `NUMI`, puis une entrée par image clé : instant u32 (ms), n°
   d'image u32, position u64.
 - Lecture : `pi-sim` tient la dernière version de chaque tuile ; quand il

@@ -166,7 +166,10 @@ def test_pillow_conversion(tmp_path):
     data = video.PilConverter(FORMATS["320x240-16bits"]).convert(image)
     assert data[:4] == rgb565(255, 0, 0) + rgb565(0, 255, 0)
     small = video.PilConverter(FORMATS["160x120-palette"]).convert(Image.new("RGB", (640, 480), (0, 0, 255)))
-    assert len(small) == 160 * 120 and set(small) == {5}
+    assert len(small) == 160 * 120 and {small.palette[i] for i in small} == {video.rgb565_value(0, 0, 255)}
+    fixed = video.PilConverter(FORMATS["160x120-palette"], adaptive=False)
+    small = fixed.convert(Image.new("RGB", (640, 480), (0, 0, 255)))
+    assert set(small) == {5} and small.palette is None
     # GIF : images au rythme du fichier
     frames = [Image.new("RGB", (16, 12), (i * 60, 0, 0)) for i in range(3)]
     path = os.path.join(tmp_path, "t.gif")
@@ -235,7 +238,7 @@ def test_ordered_dither_keeps_delta_small():
     """Un petit changement ne touche que ses tuiles (pas de diffusion d'erreur)."""
     Image = pytest.importorskip("PIL.Image")
     fmt = FORMATS["160x120-palette"]
-    converter = video.PilConverter(fmt)
+    converter = video.PilConverter(fmt, adaptive=False)
     background = Image.linear_gradient("L").resize((160, 120)).convert("RGB")   # dégradé : tramé
     first = converter.convert(background)
     moved = background.copy()
@@ -249,3 +252,82 @@ def test_ordered_dither_keeps_delta_small():
     # Couleur exacte de la palette : pas de tramage
     flat = converter.convert(Image.new("RGB", (160, 120), video.palette()[100]))
     assert set(flat) == {100}
+
+
+def _rendered(frame):
+    return [frame.palette[i] for i in frame]
+
+
+def test_adaptive_palette_per_scene():
+    Image = pytest.importorskip("PIL.Image")
+    fmt = FORMATS["160x120-palette"]
+    converter = video.PilConverter(fmt)
+    warm = Image.linear_gradient("L").resize((160, 120)).convert("RGB")
+    warm = Image.merge("RGB", (warm.getchannel(0), warm.getchannel(0).point(lambda v: v // 2),
+                               warm.getchannel(0).point(lambda v: v // 4)))
+    first = converter.convert(warm)
+    assert first.palette is not None and len(first.palette) == 256
+    # Petit changement : même palette (le même objet), delta intact
+    moved = warm.copy()
+    moved.paste((200, 40, 90), (100, 70, 110, 80))
+    for _ in range(video.SCENE_MIN_FRAMES):
+        second = converter.convert(moved)
+    assert second.palette is first.palette
+    tiler = Tiler(fmt, delta=True, refresh=False)
+    tiler.tiles(first)
+    assert 1 <= len(tiler.tiles(second)) <= 4
+    # Le dégradé chaud est rendu bien plus fidèlement qu'avec la palette fixe
+    fixed = video.PilConverter(fmt, adaptive=False).convert(warm)
+
+    def error(colors):
+        source = warm.tobytes()
+        total = 0
+        for i, value in enumerate(colors):
+            r, g, b = video.rgb_from_565(value)
+            total += abs(r - source[3 * i]) + abs(g - source[3 * i + 1]) + abs(b - source[3 * i + 2])
+        return total / len(colors)
+    fixed_colors = [video.fixed_palette565()[i] for i in fixed]
+    assert error(_rendered(first)) < error(fixed_colors) / 2
+    # Autre scène : nouvelle palette
+    cold = Image.new("RGB", (160, 120), (10, 90, 200))
+    third = converter.convert(cold)
+    assert third.palette is not first.palette
+    rendered = _rendered(third)
+    assert rendered.count(video.rgb565_value(10, 90, 200)) >= 0.7 * len(rendered)   # le tramage léger mêle un voisin
+    assert converter.palettes == 2
+
+
+def test_palette_source_is_not_requantized(tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+    fmt = FORMATS["160x120-palette"]
+    frame = Image.new("P", (160, 120), 3)
+    colors = [(i, 255 - i, (7 * i) % 256) for i in range(256)]
+    frame.putpalette([c for color in colors for c in color])
+    frame.paste(200, (10, 10, 50, 50))
+    data = video.PilConverter(fmt).convert(frame)
+    assert bytes(data) == frame.tobytes()                       # index repris tels quels
+    assert data.palette == tuple(video.rgb565_value(*c) for c in colors)
+    # Autre taille : agrandie sans mélanger les index
+    half = frame.resize((80, 60), Image.NEAREST)
+    data = video.PilConverter(fmt).convert(half)
+    assert set(data) == {3, 200}
+
+
+@pytest.mark.parametrize("dither", ["none", "bayer", "fs"])
+def test_dither_options(dither):
+    Image = pytest.importorskip("PIL.Image")
+    fmt = FORMATS["160x120-palette"]
+    image = Image.linear_gradient("L").resize((160, 120)).convert("RGB")
+    data = video.PilConverter(fmt, dither=dither).convert(image)
+    assert len(data) == 160 * 120 and data.palette is not None
+    with pytest.raises(video.VideoError):
+        video.PilConverter(fmt, dither="atkinson")
+
+
+def test_palette_messages():
+    colors = tuple(range(256))
+    messages = video.palette_messages(colors)
+    assert [m[:3] for m in messages] == [bytes([video.PALETTE, 0, 100]), bytes([video.PALETTE, 100, 100]),
+                                         bytes([video.PALETTE, 200, 56])]
+    assert all(len(m) == 3 + 2 * m[2] and len(m) <= 255 for m in messages)
+    assert int.from_bytes(messages[1][5:7], "little") == 101

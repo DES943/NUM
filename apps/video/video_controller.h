@@ -57,6 +57,7 @@ private:
 
   Status m_status;
   Stats m_stats;
+  Palette m_palette;
   VideoView m_view;
   Link::Session * m_session;
   const Link::ByteLink * m_link;

@@ -9,7 +9,7 @@ Format (petit-boutiste, docs/protocole.md §8.7) :
 
   En-tête, 64 octets :
     0   « NUMV »
-    4   version (1)
+    4   version (2 ; la version 1, sans palette, se lit encore)
     5   format (code §8.6 : 0 à 3)
     6   largeur u16, 8 hauteur u16
     10  images par seconde (nominal) u8, 11 réservé
@@ -19,12 +19,18 @@ Format (petit-boutiste, docs/protocole.md §8.7) :
     28  nombre d'entrées de l'index u32
     32  longueur du nom u8, 33 nom (UTF-8 NFKD, 31 octets au plus)
   Images, à la suite :
-    instant en ms u32, drapeaux u8 (bit 0 : image clé, toutes les tuiles),
-    nombre de tuiles u16, puis pour chaque tuile : longueur u16 et la tuile
+    instant en ms u32, drapeaux u8 (bit 0 : image clé, toutes les tuiles ;
+    bit 1 : palette, v2), nombre de tuiles u16, [palette : 256 couleurs
+    RGB565 u16, 512 octets, si bit 1], puis pour chaque tuile : longueur u16
+    et la tuile
     sans les 5 premiers octets de §8.6 (x u16, y u16, largeur, hauteur,
     codage, données ; le bit « dernière de l'image » n'est pas gardé).
   Index (une entrée par image clé, une par seconde environ) :
     « NUMI », puis instant en ms u32, n° d'image u32, position u64.
+
+Formats palette (v2) : la palette des index est écrite sur chaque image clé
+et sur chaque image où elle change (qui est alors une image clé) ; sans
+palette, la calculatrice garde sa palette fixe.
 
 Entre deux images clés, seules les tuiles qui ont changé sont gardées. À la
 lecture, pi-sim tient à jour la dernière version de chaque tuile : une image
@@ -39,14 +45,17 @@ import time
 import unicodedata
 from collections import OrderedDict
 
-from .video import (FORMAT_BY_CODE, FORMATS, LAST_OF_IMAGE, FileSource, Tiler, VideoError,
-                    display_name)
+from .video import (DEFAULT_DITHER, FORMAT_BY_CODE, FORMATS, LAST_OF_IMAGE, FileSource, Tiler,
+                    VideoError, display_name)
 
 MAGIC = b"NUMV"
 INDEX_MAGIC = b"NUMI"
-VERSION = 1
+VERSION = 2
+VERSIONS = (1, 2)
 HEADER_SIZE = 64
 KEY = 0x01
+HAS_PALETTE = 0x02
+PALETTE_SIZE = 512
 _HEADER = struct.Struct("<4sBBHHBBIIQIB")      # 33 octets, puis le nom
 _IMAGE = struct.Struct("<IBH")
 _INDEX = struct.Struct("<IIQ")
@@ -79,8 +88,8 @@ def _parse_header(data: bytes) -> Header:
         raise VideoError("pas un fichier .numv")
     (_, version, code, width, height, fps, _, images, duration_ms, index_offset, index_count,
      name_length) = _HEADER.unpack_from(data)
-    if version != VERSION:
-        raise VideoError(f".numv version {version} (attendue : {VERSION})")
+    if version not in VERSIONS:
+        raise VideoError(f".numv version {version} (attendues : 1 ou 2)")
     fmt = FORMAT_BY_CODE.get(code)
     if fmt is None or (fmt.width, fmt.height) != (width, height):
         raise VideoError(f".numv : format inconnu ({code})")
@@ -95,13 +104,18 @@ def read_header(path: str) -> Header:
 
 # --- Écriture ---
 
+def pack_palette(colors) -> bytes:
+    return b"".join(c.to_bytes(2, "little") for c in colors)
+
+
 def prepare(source_path: str, out_path: str, fmt_name: str, fps: int = 15, name=None,
-            log=print, progress=True) -> Header:
+            log=print, progress=True, dither=DEFAULT_DITHER) -> Header:
     """Convertit une vidéo (ou GIF, PNG animé, dossier d'images) en .numv.
-    Image clé chaque seconde ; entre deux, les tuiles qui ont changé."""
+    Image clé chaque seconde, et à chaque palette ; entre deux, les tuiles
+    qui ont changé."""
     fmt = FORMATS[fmt_name]
     fps = max(1, min(int(fps), 60))
-    source = FileSource(source_path, fmt, log)
+    source = FileSource(source_path, fmt, log, dither)
     tiler = Tiler(fmt, delta=True, refresh=False)
     index = []
     images = 0
@@ -112,6 +126,7 @@ def prepare(source_path: str, out_path: str, fmt_name: str, fps: int = 15, name=
         f.write(bytes(HEADER_SIZE))
         number = 0
         last_frame = None
+        palette = None
         while True:
             t = number / fps
             # Une demi-période d'avance : une source à 60/70 ms par image
@@ -124,12 +139,19 @@ def prepare(source_path: str, out_path: str, fmt_name: str, fps: int = 15, name=
                 continue                # même image (source plus lente que --fps)
             last_frame = frame
             key = images == 0 or (images % fps) == 0
+            colors = getattr(frame, "palette", None)
+            if colors is not palette:
+                key = True              # autres couleurs : tout l'écran
+                palette = colors
             if key:
                 tiler.request_keyframe()
                 index.append((int(t * 1000), images, f.tell()))
             payloads = tiler.tiles(frame)
             last_time = int(t * 1000)
-            f.write(_IMAGE.pack(last_time, KEY if key else 0, len(payloads)))
+            flags = (KEY if key else 0) | (HAS_PALETTE if key and palette is not None else 0)
+            f.write(_IMAGE.pack(last_time, flags, len(payloads)))
+            if flags & HAS_PALETTE:
+                f.write(pack_palette(palette))
             for payload in payloads:
                 body = bytearray(payload[5:])
                 body[6] &= ~LAST_OF_IMAGE & 0xFF
@@ -184,7 +206,9 @@ class NumvTiles:
         self._serial = 0
         self._screen = OrderedDict()    # (x, y) -> corps de tuile ; ordre : du plus ancien au plus récent
         self._pending = OrderedDict()   # tuiles à envoyer
-        self._next = None               # (instant, drapeaux, tuiles) lue d'avance
+        self._next = None               # (instant, drapeaux, tuiles, palette ou None) lue d'avance
+        self.palette = None             # palette des index (tuple RGB565), None : palette fixe
+        self._palettes = {}             # octets -> tuple (le même objet tant qu'elle ne change pas)
         self._seek_to(HEADER_SIZE)
 
     def close(self):
@@ -203,13 +227,23 @@ class NumvTiles:
         if len(head) < _IMAGE.size:
             return None
         time_ms, flags, count = _IMAGE.unpack(head)
+        colors = None
+        if flags & HAS_PALETTE:
+            raw = self._file.read(PALETTE_SIZE)
+            colors = self._palettes.get(raw)
+            if colors is None:
+                colors = tuple(raw[2 * i] | raw[2 * i + 1] << 8 for i in range(256))
+                self._palettes[raw] = colors
         tiles = []
         for _ in range(count):
             length = int.from_bytes(self._file.read(2), "little")
             tiles.append(self._file.read(length))
-        return time_ms, flags, tiles
+        return time_ms, flags, tiles, colors
 
-    def _apply(self, tiles):
+    def _apply(self, image):
+        if image[3] is not None:
+            self.palette = image[3]
+        tiles = image[2]
         for body in tiles:
             key = (body[0] | body[1] << 8, body[2] | body[3] << 8)
             for table in (self._screen, self._pending):
@@ -228,7 +262,7 @@ class NumvTiles:
         ms = t * 1000
         advanced = False
         while self._next is not None and self._next[0] <= ms:
-            self._apply(self._next[2])
+            self._apply(self._next)
             self._next = self._read_image()
             advanced = True
         if not advanced and not self._pending:

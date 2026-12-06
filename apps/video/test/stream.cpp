@@ -63,6 +63,27 @@ QUIZ_CASE(video_expand_row) {
   quiz_assert(PaletteColor(210) == KDColor::RGB888(255, 0, 0));
 }
 
+QUIZ_CASE(video_adaptive_palette) {
+  Palette palette;
+  quiz_assert(palette.colors()[5] == PaletteColor(5));   // palette fixe au départ
+  // Index 250 et 251 : RGB565 0x1234 et 0xF81F
+  const uint8_t message[] = {k_palette, 250, 2, 0x34, 0x12, 0x1F, 0xF8};
+  quiz_assert(palette.apply(message, sizeof(message)));
+  quiz_assert(palette.colors()[250] == KDColor::RGB16(0x1234) && palette.colors()[251] == KDColor::RGB16(0xF81F));
+  quiz_assert(palette.colors()[249] == PaletteColor(249));
+  // Trop court, ou au-delà de 255 : refusé
+  quiz_assert(!palette.apply(message, sizeof(message) - 1));
+  const uint8_t beyond[] = {k_palette, 255, 2, 0, 0, 0, 0};
+  quiz_assert(!palette.apply(beyond, sizeof(beyond)));
+  uint8_t indexes[2] = {251, 0};
+  Tile tile = {0, 0, 0, 0, 2, 1, Encoding::Indexed, false, false, indexes, 2};
+  KDColor row[2];
+  ExpandRow(tile, indexes, 0, row, palette.colors());
+  quiz_assert(row[0] == KDColor::RGB16(0xF81F) && row[1] == KDColorBlack);
+  palette.reset();
+  quiz_assert(palette.colors()[251] == KDColorWhite);
+}
+
 QUIZ_CASE(video_lz4_tile) {
   /* 32 × 30 index, pixel i = (i / 8) % 4, compressé par lz4.block.compress
    * (store_size=False) côté pi-sim */

@@ -12,9 +12,9 @@ library [DOSSIER…] : bibliothèque de vidéos pour l'app Vidéo (par défaut
   samples/ et videos/) ; la calculatrice choisit dans la liste.
 video FICHIER [--loop] : envoyer une vidéo, un GIF, un PNG animé, un .numv
   ou un dossier d'images à l'app Vidéo ; video --check FICHIER : lisible
-  ici ? (sans calculatrice) ; stream [--bench] : mire générée (et banc de
+  ici ? (sans calculatrice), --capture IMAGE.png [--at S] : avant/après ; stream [--bench] : mire générée (et banc de
   chaque format). Options : --format, --delta (tuiles changées seulement),
-  --fps.
+  --fps, --dither none|bayer|fs (formats palette).
 prepare VIDÉO -o FICHIER.numv [--format] [--fps] : convertir une fois en
   tuiles (.numv), lisible ensuite sans décodeur.
 
@@ -181,11 +181,13 @@ def run_pong(args) -> int:
 def run_video(args) -> int:
     if args.command == "video":
         if args.check:
-            return video.check_file(args.file, args.format, _log)
+            if args.capture:
+                return video.capture(args.file, args.capture, args.format, args.at, args.dither, _log)
+            return video.check_file(args.file, args.format, _log, args.dither)
         # Le fichier est vérifié avant de chercher la calculatrice
         _log(f"décodeurs : {video.decoders().describe()}")
         try:
-            tiles = video.open_tiles(args.file, args.format, args.delta, _log)
+            tiles = video.open_tiles(args.file, args.format, args.delta, _log, args.dither)
         except (video.VideoError, OSError) as error:
             _log(f"échec : {error}")
             return 1
@@ -207,6 +209,7 @@ def run_video(args) -> int:
 def run_library(args) -> int:
     folders = args.folders or library.DEFAULT_FOLDERS
     books = library.Library(folders, args.format, _log)
+    books.dither = args.dither
     # Fichiers vérifiés avant de chercher la calculatrice
     if library.check_library(books, _log) != 0:
         return 1
@@ -224,7 +227,7 @@ def run_prepare(args) -> int:
     _log(f"décodeurs : {video.decoders().describe()}")
     _log(f"{args.file} -> {out} ({fmt_name}, {args.fps} images/s au plus)")
     try:
-        numv.prepare(args.file, out, fmt_name, args.fps, name=args.name, log=_log)
+        numv.prepare(args.file, out, fmt_name, args.fps, name=args.name, log=_log, dither=args.dither)
     except (video.VideoError, OSError) as error:
         _log(f"échec : {error}")
         return 1
@@ -377,17 +380,25 @@ def main(argv=None) -> int:
                                     "« -160x120-256c », « -320x240-16bits »…, sinon 160x120-palette)")
     video_options.add_argument("--delta", action="store_true", help="n'envoyer que les tuiles qui ont changé")
     video_options.add_argument("--fps", type=int, default=30, help="images par seconde au plus (30)")
-    playing = sub.add_parser("video", parents=[link_options, video_options],
+    dither_options = argparse.ArgumentParser(add_help=False)
+    dither_options.add_argument("--dither", choices=list(video.DITHERS), default=video.DEFAULT_DITHER,
+                                help="formats palette, source en couleurs vraies : tramage vers la palette "
+                                     "adaptative (bayer : léger et stable, par défaut ; fs : Floyd-Steinberg, "
+                                     "plus fin mais le delta n'économise plus rien ; none). Un GIF garde ses index")
+    playing = sub.add_parser("video", parents=[link_options, video_options, dither_options],
                              help="envoyer une vidéo, un GIF ou un dossier d'images (app Vidéo)")
     playing.add_argument("file", metavar="FICHIER")
     playing.add_argument("--loop", action="store_true", help="en boucle (sinon une fois)")
     playing.add_argument("--check", action="store_true",
                          help="vérifier seulement que le fichier est lisible ici (sans calculatrice)")
-    books = sub.add_parser("library", parents=[link_options, video_options],
+    playing.add_argument("--capture", metavar="IMAGE.png",
+                         help="avec --check : source, avant (palette fixe) et après, côte à côte")
+    playing.add_argument("--at", type=float, default=0.0, help="instant de la capture, en s (0)")
+    books = sub.add_parser("library", parents=[link_options, video_options, dither_options],
                            help="bibliothèque de vidéos pour l'app Vidéo")
     books.add_argument("folders", nargs="*", metavar="DOSSIER",
                        help="dossiers servis (par défaut : tools/pi-sim/samples et tools/pi-sim/videos)")
-    preparing = sub.add_parser("prepare", help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
+    preparing = sub.add_parser("prepare", parents=[dither_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
     preparing.add_argument("file", metavar="VIDÉO")
     preparing.add_argument("-o", "--output", metavar="FICHIER.numv",
                            help="fichier produit (par défaut : VIDÉO avec l'extension .numv)")
