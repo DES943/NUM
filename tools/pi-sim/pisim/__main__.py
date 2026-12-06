@@ -9,8 +9,10 @@ rm NOM : fichiers de la calculatrice (USB par défaut, --link tcp pour le
   récupère avec des fins de ligne Windows.
 pong [--auto] : jouer contre la calculatrice (app Pong), canal 3.
 library [DOSSIER…] : bibliothèque de vidéos pour l'app Vidéo (par défaut
-  samples/ et videos/) ; la calculatrice choisit dans la liste. --bench :
-  chaque vidéo 10 s (et sa version YUV), puis un tableau.
+  samples/ et videos/) ; la calculatrice choisit dans la liste et envoie
+  ses réglages, pi-sim convertit à la demande, en mémoire (--cache-mo,
+  --limiter-cpu N pour simuler un processeur plus lent). --bench : chaque
+  vidéo 10 s (et sa version YUV, ou --bench-formats), puis un tableau.
 video FICHIER [--loop] : envoyer une vidéo, un GIF, un PNG animé, un .numv
   ou un dossier d'images à l'app Vidéo ; video --check FICHIER : lisible
   ici ? (sans calculatrice), --capture IMAGE.png [--at S] : avant/après ; stream [--bench] : mire générée (et banc de
@@ -35,7 +37,7 @@ import time
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
-from . import bench, library, numv, pong, video
+from . import bench, convert, library, numv, pong, video
 from .files import FileClient, FileError, script_name_ok, to_crlf
 from .session import PORT_CHAT, Session
 
@@ -221,12 +223,17 @@ def run_library(args) -> int:
     # Fichiers vérifiés avant de chercher la calculatrice
     if library.check_library(books, _log) != 0:
         return 1
+    cache = convert.Cache(args.cache_mo, args.limiter_cpu, _log)
+    _log(f"conversion à la demande : {cache.describe()}"
+         + (f", processeur {args.limiter_cpu:g} fois plus lent (--limiter-cpu)" if args.limiter_cpu > 1 else ""))
     link, session = _open(args.link, args.host, args.port)
     try:
         if args.bench:
             return library.run_bench(link, session, _log, books, args.bench_seconds,
-                                     delta=_delta(args, True), fps=args.fps)
-        return library.run_library(link, session, _log, books, delta=_delta(args, True), fps=args.fps)
+                                     delta=_delta(args, True), fps=args.fps, formats=args.bench_formats,
+                                     cache=cache)
+        return library.run_library(link, session, _log, books, delta=_delta(args, True), fps=args.fps,
+                                   cache=cache)
     finally:
         session.close()
         link.close()
@@ -414,6 +421,14 @@ def main(argv=None) -> int:
     books.add_argument("--bench", action="store_true",
                        help="essayer chaque vidéo (et sa version YUV si elle est en 16 bits), puis un tableau")
     books.add_argument("--bench-seconds", type=float, default=10.0, help="durée par essai pour --bench (10)")
+    books.add_argument("--bench-formats", metavar="FORMATS",
+                       help="--bench : formats essayés, séparés par des virgules, ou « all » (les six) ; "
+                            "par défaut celui du nom du fichier, plus le YUV pour une source 16 bits")
+    books.add_argument("--cache-mo", type=int, default=None,
+                       help="mémoire des vidéos converties, en Mo (par défaut 200, ou le quart de la "
+                            "mémoire disponible si c'est moins)")
+    books.add_argument("--limiter-cpu", type=float, default=1.0, metavar="N",
+                       help="conversion N fois plus lente, pour simuler un Pi Zero 2 W sur un PC (6 à 10)")
     preparing = sub.add_parser("prepare", parents=[dither_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
     preparing.add_argument("file", metavar="VIDÉO")
     preparing.add_argument("-o", "--output", metavar="FICHIER.numv",

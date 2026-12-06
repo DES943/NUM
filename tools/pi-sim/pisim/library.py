@@ -8,16 +8,20 @@ puis attend la commande suivante. Les fichiers sont vérifiés avant de
 chercher la calculatrice, puis à chaque LISTE (les ajouts sont vus).
 
 Fichiers servis : .numv (préparés, aucun décodeur), GIF, PNG animés, WebP
-(Pillow), vidéos (PyAV, sinon ffmpeg). Le format envoyé est celui du .numv,
-sinon celui écrit dans le nom (« -160x120-256c », « -320x240-16bits »…),
-sinon --format (160x120-palette par défaut).
+(Pillow), vidéos (PyAV, sinon ffmpeg). Une seule source par film suffit :
+LIRE porte les réglages de la calculatrice (taille, couleurs, images/s,
+delta, tramage) et pi-sim convertit à la demande, en mémoire (convert.py,
+cache --cache-mo). Un .numv part tel quel, dans son format. Calculatrice
+d'avant les réglages : format écrit dans le nom (« -160x120-256c »,
+« -320x240-16bits »…), sinon --format (160x120-palette par défaut),
+converti en direct comme avant.
 """
 
 import os
 import time
 import unicodedata
 
-from . import video
+from . import convert, video
 from .video import (ENTRY, ERROR, IMAGE_EXTENSIONS, LIST, LIST_END, PLAY, PORT_CATALOG, VIDEO_EXTENSIONS,
                     FORMATS, Streamer, VideoError)
 
@@ -212,9 +216,10 @@ def describe_item(item: Item) -> str:
 class Server:
     """Répond au catalogue pendant que la calculatrice est connectée."""
 
-    def __init__(self, link, session, library: Library, log, delta=False, fps=30):
+    def __init__(self, link, session, library: Library, log, delta=False, fps=30, cache=None):
         self.link, self.session, self.library, self.log = link, session, library, log
         self.delta, self.fps = delta, fps
+        self.cache = cache if cache is not None else convert.Cache(log=log)
 
     def _service(self):
         # Sans lire les messages reçus : ils restent dans la file
@@ -254,20 +259,31 @@ class Server:
             self._send(error_message(item.reason))
             self.log(f"LIRE {name} : {item.reason}")
             return True
-        if settings is None:
-            settings = PlaySettings()
-            fmt_name = video.format_from_name(os.path.basename(item.path)) or settings.format_name
-            delta, fps, dither = self.delta, self.fps, self.library.dither
-        else:
-            fmt_name, delta, fps, dither = settings.format_name, settings.delta, settings.fps, settings.dither_name
+        prepared = item.path.lower().endswith(".numv")
         try:
-            tiles = video.open_tiles(item.path, None if item.path.lower().endswith(".numv") else fmt_name,
-                                     delta, self.log, dither)
+            if settings is None:
+                settings = PlaySettings()
+                fmt_name = video.format_from_name(os.path.basename(item.path)) or settings.format_name
+                delta, fps, dither = self.delta, self.fps, self.library.dither
+                tiles = video.open_tiles(item.path, None if prepared else fmt_name, delta, self.log, dither)
+                how = "conversion en direct"
+            elif prepared:
+                delta, fps = settings.delta, settings.fps
+                tiles = video.open_tiles(item.path, None, delta, self.log)
+                how = f".numv tel quel ({tiles.fmt.name})"
+            else:
+                # Converti à la demande (ou repris du cache), pendant la lecture
+                delta, fps = settings.delta, settings.fps
+                entry, fresh = self.cache.open(item.path, settings.format_name, fps, delta, settings.dither_name,
+                                               item.duration)
+                tiles = convert.MemoryTiles(self.cache, entry)
+                how = "conversion à la demande" if fresh else \
+                    ("du cache" if entry.complete else "conversion déjà en cours")
         except (VideoError, OSError) as error:
             self._send(error_message(f"Illisible : {error}"))
             self.log(f"LIRE {name} : illisible ({error})")
             return True
-        self.log(f"lecture : {describe_item(item)} ; {settings.describe()}")
+        self.log(f"lecture : {item.name} ({item.decoder or 'Pillow'}) ; {settings.describe()} ; {how}")
         streamer = Streamer(self.link, self.session, self.log, tiles.fmt, delta, fps)
         try:
             result = streamer.run(tiles, item.name)
@@ -279,6 +295,10 @@ class Server:
             if close is not None:
                 close()
         video.print_result(result, self.log)
+        if isinstance(tiles, convert.MemoryTiles):
+            if tiles.error:
+                self.log(f"conversion interrompue : {tiles.error}")
+            self.log(self.cache.describe())
         return not result["interrupted"]
 
     def serve(self) -> bool:
@@ -300,9 +320,9 @@ class Server:
         return True
 
 
-def run_library(link, session, log, library: Library, delta=False, fps=30) -> int:
+def run_library(link, session, log, library: Library, delta=False, fps=30, cache=None) -> int:
     """Sert la bibliothèque, calculatrice après calculatrice, jusqu'à Ctrl+C."""
-    server = Server(link, session, library, log, delta, fps)
+    server = Server(link, session, library, log, delta, fps, cache)
     try:
         while True:
             video.wait_connected(link, session, log, timeout=None)
@@ -311,39 +331,67 @@ def run_library(link, session, log, library: Library, delta=False, fps=30) -> in
             log("calculatrice partie ; en attente (Ctrl+C pour finir)")
     except KeyboardInterrupt:
         pass
+    server.cache.close()
     log("bibliothèque arrêtée")
     return 0
 
 
-def bench_variants(item: Item):
-    """Formats essayés par library --bench : celui du fichier, plus le YUV
-    de même taille pour une source en couleurs vraies (16 bits)."""
+def bench_variants(item: Item, formats=None):
+    """Formats essayés par library --bench : ceux demandés (--bench-formats,
+    « all » : les six), sinon celui du fichier, plus le YUV de même taille
+    pour une source en couleurs vraies (16 bits). Un .numv : le sien."""
+    if item.path.lower().endswith(".numv"):
+        return [item.fmt.name]
+    if formats == "all":
+        return list(FORMATS)
+    if formats:
+        return [name.strip() for name in formats.split(",") if name.strip() in FORMATS]
     names = [item.fmt.name]
-    if not item.path.lower().endswith(".numv") and item.fmt.name.endswith("-16bits"):
+    if item.fmt.name.endswith("-16bits"):
         names.append(item.fmt.name.replace("-16bits", "-yuv420"))
     return names
 
 
-def run_bench(link, session, log, library: Library, seconds=10.0, delta=True, fps=30) -> int:
-    """Chaque vidéo de la bibliothèque (et sa version YUV) pendant `seconds`,
-    en temps réel, puis un tableau : images/s, débit, images sautées, pertes,
-    coût du décodage et de l'écran par image. L'app Vidéo doit être ouverte
-    (la liste suffit : le DÉBUT lance chaque essai)."""
+def _bench_tiles(cache, item, fmt_name, seconds, delta, fps, dither, log):
+    """Source d'un essai : la vidéo convertie d'avance (au moins `seconds`
+    + 1 s, sans attendre plus que 4 fois cette durée), pour mesurer la
+    liaison et la calculatrice, pas la conversion."""
+    if item.path.lower().endswith(".numv"):
+        return video.open_tiles(item.path, None, delta, log), None
+    entry, _ = cache.open(item.path, fmt_name, fps, delta, dither, item.duration)
+    end = time.monotonic() + max(20.0, 4 * seconds)
+    while not entry.complete and entry.error is None and time.monotonic() < end \
+            and entry.converted_ms < (seconds + 1) * 1000:
+        with entry.lock:
+            entry.lock.wait(0.1)
+    if entry.error is not None:
+        raise VideoError(entry.error)
+    return convert.MemoryTiles(cache, entry), entry
+
+
+def run_bench(link, session, log, library: Library, seconds=10.0, delta=True, fps=30, formats=None,
+              cache=None) -> int:
+    """Chaque vidéo de la bibliothèque, dans chaque format essayé (voir
+    bench_variants), pendant `seconds`, en temps réel, puis un tableau :
+    images/s, débit, images sautées, pertes, coût du décodage et de l'écran
+    par image. Les vidéos passent par la conversion à la demande, faite
+    d'avance. L'app Vidéo doit être ouverte (la liste suffit : le DÉBUT
+    lance chaque essai)."""
     items = library.scan()
     if not items:
         log("aucune vidéo à essayer")
         return 1
+    cache = cache if cache is not None else convert.Cache(log=log)
     video.wait_connected(link, session, log, timeout=None)
     rows = []
     try:
         for item in (i for i in items if i.playable):
-            for fmt_name in bench_variants(item):
+            for fmt_name in bench_variants(item, formats):
                 if not session.connected:
                     break
                 log(f"banc : {item.name} en {fmt_name}, {seconds:.0f} s")
                 try:
-                    tiles = video.open_tiles(item.path, None if item.path.lower().endswith(".numv") else fmt_name,
-                                             delta, log, library.dither)
+                    tiles, entry = _bench_tiles(cache, item, fmt_name, seconds, delta, fps, library.dither, log)
                 except (VideoError, OSError) as error:
                     log(f"  illisible : {error}")
                     continue
@@ -355,12 +403,15 @@ def run_bench(link, session, log, library: Library, seconds=10.0, delta=True, fp
                     if close is not None:
                         close()
                 result["source"] = item.name
+                if entry is not None:
+                    result["convert_ms"] = entry.convert_ms
                 video.print_result(result, log)
                 rows.append(result)
                 if result["interrupted"]:
                     raise KeyboardInterrupt
     except KeyboardInterrupt:
         pass
+    cache.close()
     video.print_bench_table(rows, link, log)
     return 0
 

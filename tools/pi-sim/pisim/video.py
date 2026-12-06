@@ -57,6 +57,10 @@ LIST, PLAY, PAUSE, RESUME, SEEK, STOP = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25
 ENTRY, LIST_END, POSITION, ERROR = 0xA0, 0xA1, 0xA2, 0xA3
 POSITION_PERIOD = 1.0           # POSITION toutes les secondes pendant la lecture
 PALETTE = 0x12                  # Pi -> calculatrice, canal 2, port 17 : couleurs de la palette
+PREPARATION = 0xA4              # Pi -> calculatrice, port 18 : conversion en cours, la lecture attend
+USAGE = 0xA5                    # Pi -> calculatrice, port 18 : charge de pi-sim (CONSO)
+PREPARE_BUFFER = 3.0            # s converties d'avance avant de lire (convert.BUFFER_SECONDS)
+PREPARATION_PERIOD = 0.25       # s entre deux PRÉPARATION
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
@@ -771,10 +775,18 @@ class FileSource:
     converties : les générateurs donnent (instant, fonction qui produit les
     octets)."""
 
-    def __init__(self, path: str, fmt: Format, log=print, dither=DEFAULT_DITHER, adaptive=True, raw=False):
+    def __init__(self, path: str, fmt: Format, log=print, dither=DEFAULT_DITHER, adaptive=True, raw=False,
+                 converter=None, ffmpeg_size=None):
+        """converter : autre conversion des images (convert.NativeConverter :
+        image Pillow à peine réduite, pour recadrer ensuite) ; ffmpeg_size :
+        taille des images que ffmpeg produit (par défaut celle du format)."""
         self.fmt = fmt
         self.name = display_name(path)[:32]
-        self._converter = PilConverter(fmt, dither, adaptive, raw) if _pil() is not None else None
+        if converter is not None:
+            self._converter = converter
+        else:
+            self._converter = PilConverter(fmt, dither, adaptive, raw) if _pil() is not None else None
+        self._ffmpeg_size = ffmpeg_size or (fmt.width, fmt.height)
         self._frames = None             # générateur de (instant, octets)
         self._path = path
         self._log = log
@@ -914,17 +926,17 @@ class FileSource:
         return self._converter.convert(image)
 
     def _ffmpeg(self, ffmpeg, path, start=0.0):
-        fmt = self.fmt
+        width, height = self._ffmpeg_size
         rate = 30
         self.frame_period = 1 / rate
         command = [ffmpeg, "-loglevel", "error"]
         if start > 0:
             command += ["-ss", f"{start:.3f}"]
         command += ["-i", path, "-r", str(rate),
-                    "-vf", f"scale={fmt.width}:{fmt.height}:force_original_aspect_ratio=decrease,"
-                           f"pad={fmt.width}:{fmt.height}:(ow-iw)/2:(oh-ih)/2",
+                    "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                           f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2",
                     "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-        size = fmt.width * fmt.height * 3
+        size = width * height * 3
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         try:
             index = 0
@@ -934,10 +946,10 @@ class FileSource:
                     return
                 t = start + index / rate
                 if self._converter is not None:
-                    image = self._converter.Image.frombytes("RGB", (fmt.width, fmt.height), data)
+                    image = self._converter.Image.frombytes("RGB", (width, height), data)
                     yield t, (lambda image=image: self._converter.convert(image))
                 else:
-                    yield t, (lambda data=data: _rgb24_to_format(data, fmt))
+                    yield t, (lambda data=data: _rgb24_to_format(data, self.fmt))
                 index += 1
         finally:
             if process.poll() is None:
@@ -1064,6 +1076,11 @@ def end_message(images: int, tiles: int, milliseconds: int, skipped: int = 0) ->
             + milliseconds.to_bytes(4, "little") + skipped.to_bytes(4, "little"))
 
 
+def preparation_message(percent: int, ahead_s: float) -> bytes:
+    ahead = 0xFFFF if ahead_s == math.inf else min(0xFFFF, int(ahead_s * 10))
+    return bytes([PREPARATION, max(0, min(100, int(percent)))]) + ahead.to_bytes(2, "little")
+
+
 def position_message(position_s: float, duration_s, paused: bool, skipped: int = 0) -> bytes:
     position = max(0, int(position_s * 1000))
     duration = max(0, int((duration_s or 0) * 1000))
@@ -1116,6 +1133,8 @@ class Streamer:
         self._calc_palette = None       # palette de la calculatrice (None : fixe, remise par le DÉBUT)
         self.palettes = 0               # palettes envoyées
         self.on_command = None          # autres messages du catalogue (LISTE…) : fonction(données)
+        self.prepare_seconds = 0.0      # temps passé à attendre la conversion (PRÉPARATION)
+        self.preparations = 0
 
     def pump(self):
         self.link.poll()
@@ -1227,6 +1246,12 @@ class Streamer:
         start = time.monotonic()
         media_base, media_start = 0.0, start          # temps de la vidéo = base + (maintenant - départ)
         paused_at = None
+        # Conversion à la demande (convert.MemoryTiles) : si les images ne
+        # sont pas encore prêtes, la vidéo s'arrête (PRÉPARATION) au lieu de
+        # sauter des images, et repart quand PREPARE_BUFFER s sont prêtes
+        prepares = hasattr(source, "ready")
+        preparing = False
+        prepare_began = last_prepare = 0.0
         last_report, images_at_report, bytes_at_report = start, 0, 0
         last_position = 0.0
         period = 1.0 / self.fps
@@ -1242,7 +1267,9 @@ class Streamer:
         target = None                   # instant (vidéo) de la prochaine image
 
         def media_time(now):
-            return media_base if paused_at is not None else media_base + (now - media_start)
+            if paused_at is not None or preparing:
+                return media_base
+            return media_base + (now - media_start)
         try:
             while self.session.connected and not self.stopped:
                 now = time.monotonic()
@@ -1268,6 +1295,24 @@ class Streamer:
                     if self.session.send_normal(PORT_CATALOG, message):
                         self._position_due = False
                         last_position = now
+                if preparing:
+                    ahead = source.ahead(media_base)
+                    if source.error is not None or ahead >= PREPARE_BUFFER:
+                        preparing = False
+                        self.prepare_seconds += now - prepare_began
+                        media_start = now
+                        if paused_at is not None:
+                            paused_at = now
+                        target = None
+                        source.request_keyframe()       # l'écran de préparation est à recouvrir
+                    else:
+                        if now - last_prepare >= PREPARATION_PERIOD:
+                            if self.session.send_normal(PORT_CATALOG, preparation_message(
+                                    source.prepare_percent(media_base), ahead)):
+                                last_prepare = now
+                        self.pump()
+                        time.sleep(0.005)
+                        continue
                 media_now = media_time(now)
                 if regular:
                     base = max(period, source.frame_period or 0.0)    # précisée au fil de la lecture
@@ -1279,6 +1324,12 @@ class Streamer:
                     continue
                 if not regular or media_now - target > self.stride * base:
                     target = media_now   # mire, ou trop de retard (reprise, disque lent) : on repart d'ici
+                if prepares and source.error is None and (
+                        not source.ready(target) or (self.images == 0 and source.ahead(target) < PREPARE_BUFFER)):
+                    media_base, preparing = target, True
+                    prepare_began, last_prepare = now, 0.0
+                    self.preparations += 1
+                    continue
                 began = time.monotonic()
                 payloads = source.payloads_at(target)
                 if payloads is None:
@@ -1340,6 +1391,7 @@ class Streamer:
             "kbps": self.bytes / 1024 / max(sent_seconds, 1e-6),
             "summary": self.summary, "stopped": self.stopped, "interrupted": interrupted,
             "palettes": self.palettes, "skipped": self._skipped(source), "stride": self.stride,
+            "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
         }
         self.source = None
         return result

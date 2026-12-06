@@ -1161,8 +1161,10 @@ endpoint 0), 320x240-palette ~520 Ko/s, 320x240-16bits ~1,5 Mo/s (bulk).
 dossiers (par défaut `tools/pi-sim/samples` et `tools/pi-sim/videos`) :
 `.numv` (ci-dessous, sans décodeur), GIF, PNG animés, WebP (Pillow),
 vidéos (PyAV, sinon ffmpeg). Les fichiers sont vérifiés **avant** de
-chercher la calculatrice (les illisibles sont signalés et écartés), puis à
-chaque LISTE. Au plus 40 vidéos, noms uniques d'au plus 48 octets (UTF-8
+chercher la calculatrice (les illisibles sont signalés et grisés), puis à
+chaque LISTE. Une seule source par film suffit : la calculatrice envoie ses
+réglages dans LIRE, pi-sim convertit à la demande (ci-dessous,
+« Conversion à la demande ») ; un `.numv` part tel quel, dans son format. Au plus 40 vidéos, noms uniques d'au plus 48 octets (UTF-8
 NFKD).
 
 **Calculatrice → Pi** :
@@ -1184,7 +1186,7 @@ NFKD).
 | `0xA1` FIN DE LISTE | total u16, drapeaux u8 (facultatif ; bit 0 : réglages acceptés dans LIRE) |
 | `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
-| `0xA4` PRÉPARATION | pourcentage u8 @1, secondes prêtes ×10 u16 @2 (facultatif) : le Pi convertit encore, la lecture attend ; la calculatrice remplace l'image par « Préparation n % » jusqu'à la tuile suivante (envoyée par pi-sim depuis la partie 2) |
+| `0xA4` PRÉPARATION | pourcentage u8 @1, secondes prêtes ×10 u16 @2 (facultatif) : le Pi convertit encore, la lecture attend ; la calculatrice remplace l'image par « Préparation n % » jusqu'à la tuile suivante (~4 fois par seconde) |
 | `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3, cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (envoyée depuis la partie 3) |
 
 **Réglages** (LIRE, après le `0`), choisis sur la calculatrice (écran
@@ -1228,6 +1230,46 @@ réglages illisibles valent les valeurs par défaut.
   vidéo sur pi-sim ») au lieu d'échouer à la lecture.
 - Sans bibliothèque (ni ENTRÉE ni FIN DE LISTE), la calculatrice affiche
   l'écran d'attente ; des tuiles sans DÉBUT y démarrent un flux.
+
+**Conversion à la demande** (`pisim/convert.py`) : à LIRE avec réglages,
+pi-sim convertit la source selon ces réglages, dans un fil à part (l'envoi
+USB reste dans le fil principal) :
+
+- Décodage réduit tout de suite à au plus 2 fois la taille du format
+  (PyAV : `to_image(largeur, hauteur)` ; ffmpeg : `scale` + `pad`) ; un GIF
+  garde ses index.
+- Bandes noires : 8 images des 2 premières secondes, en niveaux de gris ;
+  la boîte qui contient tout ce qui dépasse 24/255 est gardée si elle
+  retire au moins 3 % de l'image. Puis agrandissement maximal sans
+  déformer (comme `scripts/make-videos.sh`), couleurs, tramage, et tuiles
+  comme `prepare` (image clé chaque seconde et à chaque palette, puis les
+  tuiles changées seulement ; sans delta, toutes les images sont clés).
+- Images/s : une image tous les 1/fps (instant arrondi à la milliseconde
+  inférieure) ; une image identique à la précédente n'est pas gardée.
+- **Progressive** : la lecture commence dès que 3 s sont prêtes (DÉBUT,
+  puis PRÉPARATION tant qu'il le faut). Si la conversion prend du retard,
+  la vidéo s'arrête (son horloge aussi) et PRÉPARATION repart jusqu'à 3 s
+  d'avance : pas d'images sautées pour cette raison. À la reprise, l'écran
+  entier est renvoyé (il était recouvert par « Préparation »).
+- **AVANCE** dans ce qui est converti (ou moins de 3 s au-delà) : repart de
+  l'image clé qui précède, les images jusqu'à l'instant demandé sont
+  appliquées sans être envoyées, puis l'écran entier part. Plus loin, la
+  conversion repart de là (recadrage gardé) ; cette version partielle
+  n'est pas gardée.
+- **Cache** en mémoire seulement (jamais sur le disque) : `--cache-mo`
+  (par défaut 200 Mo, ou le quart de la mémoire disponible si c'est moins :
+  ~100 Mo sur un Pi Zero 2 W à 512 Mo), la plus ancienne vidéo jetée
+  d'abord. Clé : fichier (chemin, taille, date), format, images/s, delta,
+  tramage (formats palette seulement). Relire avec les mêmes réglages part
+  tout de suite. Une conversion commencée continue après Retour (sauf si
+  une autre vidéo est demandée : une seule conversion à la fois). Une vidéo
+  plus grosse que tout le cache est lue en fenêtre glissante : 5 s gardées
+  derrière la lecture, au plus ~10 s devant, et elle n'est pas gardée.
+- `--limiter-cpu N` : la conversion dort N − 1 fois le temps qu'elle a
+  pris, pour voir sur un PC ce que ferait un processeur N fois plus lent
+  (Pi Zero 2 W : de l'ordre de 6 à 10).
+- Calculatrice d'avant les réglages (LIRE sans réglages) : conversion en
+  direct comme avant, dans le format écrit dans le nom du fichier.
 
 **Décodeurs** (`pi-sim`) : PyAV d'abord ; toute erreur à l'import (paquet
 absent, ou DLL refusée par une stratégie Windows : « DLL load failed while

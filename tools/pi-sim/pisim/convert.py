@@ -1,0 +1,542 @@
+"""Conversion à la demande pour la bibliothèque (§8.7) : une seule vidéo
+source par film, convertie au moment de LIRE selon les réglages de la
+calculatrice, pendant la lecture.
+
+- Un fil (thread) convertit : décodage, recadrage des bandes noires,
+  agrandissement maximal sans déformer (comme scripts/make-videos.sh),
+  taille, couleurs, images/s, delta, tramage ; il découpe en tuiles comme
+  `prepare` (image clé chaque seconde et à chaque palette, puis seulement
+  ce qui change). L'envoi USB reste dans le fil principal (et le fil
+  d'écriture de link_usb) : la conversion ne le bloque pas, sinon à
+  chaque prise du GIL (5 ms au plus) ; le gros du travail (décodage,
+  Pillow, LZ4) se fait en C, GIL relâché.
+- La lecture commence dès que ~3 s sont prêtes ; si la conversion prend du
+  retard, le Streamer suspend la vidéo et envoie PRÉPARATION au lieu de
+  sauter des images.
+- Les vidéos converties restent en mémoire seulement (jamais sur le
+  disque), dans un cache de taille limitée (--cache-mo ; par défaut 200 Mo
+  ou le quart de la mémoire disponible) : la plus ancienne est jetée
+  d'abord. Relire avec les mêmes réglages part tout de suite. Une vidéo
+  plus grosse que tout le cache est lue en fenêtre glissante (les images
+  déjà vues sont jetées) et n'est pas gardée.
+- --limiter-cpu N : la conversion dort N-1 fois le temps qu'elle a pris,
+  pour voir sur un PC ce que ferait un processeur N fois plus lent (Pi Zero
+  2 W : 4 cœurs A53 à 1 GHz, de l'ordre de 6 à 10 fois plus lent qu'un PC
+  récent par cœur).
+"""
+
+import math
+import os
+import threading
+import time
+from collections import OrderedDict
+
+from . import meter
+from .numv import NumvTiles
+from .video import (FORMATS, LAST_OF_IMAGE, FileSource, PilConverter, Tiler, VideoError, _pil, display_name)
+
+BUFFER_SECONDS = 3.0            # avance de la conversion avant de lire (et de reprendre)
+KEEP_BEHIND_SECONDS = 5.0       # fenêtre glissante : ce qui reste derrière la lecture
+AHEAD_WHEN_FULL_SECONDS = 10.0  # vidéo plus grosse que le cache : avance gardée au plus
+CROP_SAMPLE_SECONDS = 2.0       # bandes noires cherchées sur ce début
+CROP_THRESHOLD = 24             # en dessous (luminance 0-255) : noir
+PALETTE_BYTES = 512
+
+
+class NativeConverter:
+    """Images de la source à peine réduites (au plus 2 fois la taille du
+    format), sans bandes ajoutées : le recadrage se fait ensuite. Une image
+    en palette (GIF) le reste."""
+
+    def __init__(self, fmt):
+        self.Image = _pil()
+        if self.Image is None:
+            raise VideoError("Pillow manque : python -m pip install pillow")
+        self.max_size = (2 * fmt.width, 2 * fmt.height)
+
+    def prescale(self, width, height):
+        """PyAV : taille demandée au décodeur (swscale, en C)."""
+        scale = min(1.0, self.max_size[0] / width, self.max_size[1] / height)
+        return max(2, int(width * scale) // 2 * 2), max(2, int(height * scale) // 2 * 2)
+
+    def convert(self, image):
+        if image.mode == "P":
+            return image.copy()
+        image = image.convert("RGB")
+        if image.width > self.max_size[0] or image.height > self.max_size[1]:
+            image = image.copy()
+            image.thumbnail(self.max_size, self.Image.BILINEAR)
+        return image
+
+
+def crop_box(images):
+    """Bandes noires incrustées : la plus petite boîte qui contient tout ce
+    qui n'est pas noir sur ces images (None : rien à retirer)."""
+    if not images:
+        return None
+    width, height = images[0].size
+    box = None
+    for image in images:
+        if image.size != (width, height):
+            return None
+        mask = image.convert("L").point(lambda v: 255 if v > CROP_THRESHOLD else 0)
+        found = mask.getbbox()
+        if found is None:
+            continue
+        box = found if box is None else (min(box[0], found[0]), min(box[1], found[1]),
+                                         max(box[2], found[2]), max(box[3], found[3]))
+    if box is None:
+        return None
+    left, top, right, bottom = box[0] // 2 * 2, box[1] // 2 * 2, min(width, (box[2] + 1) // 2 * 2), \
+        min(height, (box[3] + 1) // 2 * 2)
+    kept = (right - left) * (bottom - top)
+    if kept >= 0.97 * width * height or right - left < width // 4 or bottom - top < height // 4:
+        return None
+    return left, top, right, bottom
+
+
+class Converted:
+    """Une vidéo convertie (ou en cours) : les images en tuiles, comme dans
+    un .numv, mais en mémoire. records[i] = (instant ms, drapeaux, corps des
+    tuiles, palette ou None) ; base : n° absolu de records[0] (fenêtre
+    glissante) ; keys : (instant ms, n° absolu) des images clés."""
+
+    def __init__(self, key, path, fmt, fps, delta=True, dither="bayer"):
+        self.key, self.path, self.fmt, self.fps = key, path, fmt, fps
+        self.delta, self.dither = delta, dither
+        self.name = display_name(path)
+        self.lock = threading.Condition()
+        self.records = []
+        self.keys = []
+        self.base = 0
+        self.bytes = 0
+        self.start_ms = 0               # instant du premier enregistrement (reprise après une avance)
+        self.converted_ms = 0           # tout est prêt jusqu'ici
+        self.complete = False
+        self.duration = None            # s, connue de la source (ou à la fin)
+        self.error = None
+        self.partial = False            # fenêtre glissante, ou pas depuis le début : pas gardée
+        self.play_ms = 0                # où en est la lecture (fenêtre glissante, avance)
+        self.images = 0
+        self.convert_ms = 0.0           # décodage + conversion d'une image, moyenne glissante
+        self.crop = None
+        self.crop_decided = False
+        self.started = time.monotonic()
+        self.finished = None
+
+    def add(self, record, key_frame):
+        with self.lock:
+            if key_frame:
+                self.keys.append((record[0], self.base + len(self.records)))
+            self.records.append(record)
+            self.bytes += _record_bytes(record)
+            self.converted_ms = max(self.converted_ms, record[0] + int(1000 / self.fps))
+            self.images += 1
+            self.lock.notify_all()
+
+    def advance(self, ms):
+        """Images identiques à la précédente : rien à garder, mais c'est prêt."""
+        with self.lock:
+            if ms > self.converted_ms:
+                self.converted_ms = ms
+                self.lock.notify_all()
+
+    def trim(self, before_ms):
+        """Fenêtre glissante : jette ce qui précède la dernière image clé
+        d'avant before_ms."""
+        with self.lock:
+            cut = None
+            for time_ms, index in self.keys:
+                if time_ms <= before_ms and index > self.base:
+                    cut = index
+            if cut is None:
+                return
+            dropped = self.records[:cut - self.base]
+            self.records = self.records[cut - self.base:]
+            self.base = cut
+            self.keys = [k for k in self.keys if k[1] >= cut]
+            self.bytes -= sum(_record_bytes(r) for r in dropped)
+            self.start_ms = self.records[0][0] if self.records else self.start_ms
+            self.partial = True
+
+    def record(self, index):
+        with self.lock:
+            i = index - self.base
+            return self.records[i] if 0 <= i < len(self.records) else None
+
+    def end_ms(self):
+        if self.complete:
+            return self.converted_ms
+        return int(self.duration * 1000) if self.duration else None
+
+    def available(self, ms) -> bool:
+        """Les images jusqu'à ms sont-elles prêtes ?"""
+        return self.complete or self.error is not None or self.converted_ms > ms
+
+    def ahead_seconds(self, ms) -> float:
+        if self.complete:
+            return math.inf
+        return max(0.0, (self.converted_ms - ms) / 1000)
+
+    def describe(self) -> str:
+        state = "complète" if self.complete else ("partielle" if self.partial else "en cours")
+        return f"{self.name} ({self.fmt.name}, {self.fps} images/s) : {self.images} images, " \
+               f"{self.bytes / meter.MB:.1f} Mo, {state}"
+
+
+def _record_bytes(record) -> int:
+    return sum(len(body) for body in record[2]) + 8 + (PALETTE_BYTES if record[3] else 0)
+
+
+class Converter(threading.Thread):
+    """Le fil qui remplit un Converted, à partir de start_s."""
+
+    def __init__(self, entry: Converted, cache=None, start_s=0.0, limit_cpu=1.0, log=print):
+        super().__init__(daemon=True, name=f"conversion {entry.name}")
+        self.entry, self.cache = entry, cache
+        self.start_s, self.limit_cpu, self.log = start_s, max(1.0, limit_cpu), log
+        self.stop_event = threading.Event()
+        self._last_key_ms = None
+
+    def stop(self):
+        self.stop_event.set()
+        with self.entry.lock:
+            self.entry.lock.notify_all()
+
+    def run(self):
+        entry = self.entry
+        try:
+            self._convert()
+        except Exception as error:      # fichier abîmé, décodeur refusé : la lecture s'arrête proprement
+            entry.error = str(error) or type(error).__name__
+            self.log(f"conversion de {entry.name} : {entry.error}")
+        finally:
+            with entry.lock:
+                if entry.error is None and not self.stop_event.is_set():
+                    entry.complete = True
+                    if entry.duration:
+                        entry.converted_ms = min(entry.converted_ms, int(entry.duration * 1000))
+                    else:
+                        entry.duration = entry.converted_ms / 1000
+                entry.finished = time.monotonic()
+                entry.lock.notify_all()
+
+    def _wait_room(self):
+        """Vidéo plus grosse que le cache : on n'avance pas trop loin devant
+        la lecture (la fenêtre derrière est jetée)."""
+        entry, cache = self.entry, self.cache
+        if cache is None:
+            return
+        while not self.stop_event.is_set():
+            cache.make_room(entry)
+            if entry.bytes < cache.limit_bytes:
+                return
+            entry.trim(entry.play_ms - KEEP_BEHIND_SECONDS * 1000)
+            if entry.bytes < cache.limit_bytes or \
+                    entry.converted_ms - entry.play_ms < AHEAD_WHEN_FULL_SECONDS * 1000:
+                return
+            with entry.lock:
+                entry.lock.wait(0.1)
+
+    def _source(self, native):
+        fmt = self.entry.fmt
+        return FileSource(self.entry.path, fmt, self.log, converter=native,
+                          ffmpeg_size=(2 * fmt.width, 2 * fmt.height))
+
+    def _decide_crop(self, source, start):
+        """Bandes noires : quelques images des 2 premières secondes,
+        regardées en niveaux de gris (rien de gros n'est gardé)."""
+        samples = []
+        step = CROP_SAMPLE_SECONDS / 8
+        for k in range(8):
+            if self.stop_event.is_set():
+                return
+            image = source.frame_at(start + k * step)
+            if image is None:
+                break
+            if not samples or image is not samples[-1][0]:
+                samples.append((image, image.convert("L")))
+        self.entry.crop = crop_box([gray for _, gray in samples])
+        self.entry.crop_decided = True
+        if self.entry.crop:
+            self.log(f"{self.entry.name} : bandes noires retirées, image gardée {self.entry.crop}")
+
+    def _convert(self):
+        entry, fmt, fps = self.entry, self.entry.fmt, self.entry.fps
+        native = NativeConverter(fmt)
+        source = self._source(native)
+        if source.duration and not entry.duration:
+            entry.duration = source.duration
+        start = self.start_s
+        if not entry.crop_decided:
+            if start > 0:
+                source.seek(start)
+            self._decide_crop(source, start)
+            source.seek(start) if start > 0 else source.restart()
+        elif start > 0:
+            source.seek(start)
+        converter = PilConverter(fmt, entry.dither)
+        tiler = Tiler(fmt, delta=entry.delta, refresh=False)
+        number = int(round(start * fps))
+        with entry.lock:
+            entry.start_ms = entry.converted_ms = int(number * 1000 / fps)
+        last_frame = None
+        palette = None
+        while not self.stop_event.is_set():
+            began = time.perf_counter()
+            cpu_began = time.thread_time()
+            t = number / fps
+            image = source.frame_at(t + 0.5 / fps)
+            if image is None:
+                break
+            number += 1
+            if image is last_frame:
+                entry.advance(int(number * 1000 / fps))     # même image (source plus lente)
+                continue
+            last_frame = image
+            if entry.crop is not None:
+                image = image.crop(entry.crop)
+            palette = self._emit(tiler, converter, t, image, palette)
+            self._account(began, cpu_began)
+            self._wait_room()
+        if source.duration and not entry.duration:
+            entry.duration = source.duration
+
+    def _emit(self, tiler, converter, t, image, palette):
+        entry = self.entry
+        frame = converter.convert(image)
+        colors = getattr(frame, "palette", None)
+        ms = int(t * 1000 + 1e-6)       # par défaut : 66 ms, pas 67, pour qu'elle parte à 1/15 s
+        key = not entry.delta or self._last_key_ms is None or ms - self._last_key_ms >= 1000
+        if colors is not palette:
+            key = True                  # autres couleurs : tout l'écran
+            palette = colors
+        if key:
+            tiler.request_keyframe()
+            self._last_key_ms = ms
+        bodies = []
+        for payload in tiler.tiles(frame):
+            body = bytearray(payload[5:])
+            body[6] &= ~LAST_OF_IMAGE & 0xFF
+            bodies.append(bytes(body))
+        entry.add((ms, 1 if key else 0, bodies, palette if key else None), key)
+        return palette
+
+    def _account(self, began, cpu_began):
+        entry = self.entry
+        if self.limit_cpu > 1.0:
+            # Processeur plus lent : la conversion dure limit_cpu fois plus
+            spent = time.perf_counter() - began
+            cpu = time.thread_time() - cpu_began
+            self.stop_event.wait(max(cpu, spent) * (self.limit_cpu - 1.0))
+        per_image = (time.perf_counter() - began) * 1000
+        entry.convert_ms = per_image if entry.images <= 1 else 0.9 * entry.convert_ms + 0.1 * per_image
+
+
+class Cache:
+    """Vidéos converties, en mémoire, de la plus ancienne à la plus récente
+    (lecture = la plus récente). Une seule conversion à la fois."""
+
+    def __init__(self, limit_mb=None, limit_cpu=1.0, log=print):
+        self.limit_mb = limit_mb or meter.default_cache_mb()
+        self.limit_bytes = self.limit_mb * meter.MB
+        self.limit_cpu = limit_cpu
+        self.log = log
+        self.lock = threading.RLock()
+        self.entries = OrderedDict()    # clé -> Converted
+        self.converter = None
+
+    @property
+    def bytes(self):
+        with self.lock:
+            return sum(entry.bytes for entry in self.entries.values())
+
+    @property
+    def convert_ms(self):
+        converter = self.converter
+        return converter.entry.convert_ms if converter is not None else 0.0
+
+    def make_room(self, keep):
+        """Jette les plus anciennes jusqu'à tenir dans la limite (sauf keep)."""
+        with self.lock:
+            for key in list(self.entries):
+                if self.bytes <= self.limit_bytes:
+                    return
+                if self.entries[key] is not keep:
+                    dropped = self.entries.pop(key)
+                    self.log(f"cache : {dropped.name} ({dropped.fmt.name}) jetée")
+
+    def _stop_converter(self):
+        converter = self.converter
+        if converter is None:
+            return
+        converter.stop()
+        converter.join(5.0)
+        entry = converter.entry
+        with self.lock:
+            if not entry.complete and self.entries.get(entry.key) is entry:
+                del self.entries[entry.key]       # inachevée : pas gardée
+            self.converter = None
+
+    @staticmethod
+    def key(path, fmt_name, fps, delta, dither):
+        stat = os.stat(path)
+        return (os.path.abspath(path), stat.st_size, stat.st_mtime, fmt_name, fps, bool(delta),
+                dither if FORMATS[fmt_name].bpp == 1 and not FORMATS[fmt_name].yuv else None)
+
+    def open(self, path, fmt_name, fps, delta, dither, duration=None):
+        """(vidéo convertie selon ces réglages, True si sa conversion
+        commence) : du cache s'il l'a, sinon une nouvelle conversion."""
+        key = self.key(path, fmt_name, fps, delta, dither)
+        with self.lock:
+            entry = self.entries.get(key)
+            converting = self.converter is not None and self.converter.entry is entry
+            if entry is not None and entry.error is None and not entry.partial and (entry.complete or converting):
+                self.entries.move_to_end(key)
+                return entry, False
+        entry = Converted(key, path, FORMATS[fmt_name], fps, delta, dither)
+        entry.duration = duration       # connue de la liste : POSITION la donne dès le début
+        return self._start(entry), True
+
+    def _start(self, entry, start_s=0.0):
+        self._stop_converter()
+        with self.lock:
+            self.entries[entry.key] = entry
+            self.entries.move_to_end(entry.key)
+            self.converter = Converter(entry, self, start_s, self.limit_cpu, self.log)
+        self.converter.start()
+        return entry
+
+    def restart(self, entry, start_s):
+        """Avance hors de ce qui est converti : on reconvertit à partir de
+        start_s (l'ancienne conversion est abandonnée, le recadrage gardé)."""
+        new = Converted(entry.key, entry.path, entry.fmt, entry.fps, entry.delta, entry.dither)
+        new.partial = start_s > 0       # ne commence pas au début : pas gardée telle quelle
+        new.duration = entry.duration
+        new.crop, new.crop_decided = entry.crop, entry.crop_decided
+        new.play_ms = int(start_s * 1000)
+        new.start_ms = new.converted_ms = int(int(round(start_s * entry.fps)) * 1000 / entry.fps)
+        with self.lock:
+            if self.entries.get(entry.key) is entry:
+                del self.entries[entry.key]
+        return self._start(new, start_s)
+
+    def release(self, entry):
+        """Fin de lecture. Une conversion commencée au début continue (la
+        relire ensuite part tout de suite) ; une vidéo partielle (fenêtre
+        glissante, reprise après une avance) ou en erreur n'est pas gardée."""
+        if entry.partial or entry.error is not None:
+            if self.converter is not None and self.converter.entry is entry:
+                self._stop_converter()
+            with self.lock:
+                if self.entries.get(entry.key) is entry:
+                    del self.entries[entry.key]
+        self.make_room(entry if not entry.complete else None)
+
+    def describe(self) -> str:
+        with self.lock:
+            count = len(self.entries)
+        return f"cache : {count} vidéo{'s' if count > 1 else ''}, {self.bytes / meter.MB:.1f} Mo " \
+               f"sur {self.limit_mb} Mo"
+
+    def close(self):
+        self._stop_converter()
+
+
+class MemoryTiles(NumvTiles):
+    """Lecture d'une vidéo convertie (même interface que numv.NumvTiles,
+    plus ready/ahead/prepare_percent pour le Streamer)."""
+
+    def __init__(self, cache: Cache, entry: Converted):
+        self.cache = cache
+        self.entry = entry
+        self.fmt = entry.fmt
+        self.name = entry.name
+        self.frame_period = 1 / entry.fps
+        self.skipped = 0
+        self._image = 0
+        self._serial = 0
+        self._screen = OrderedDict()
+        self._pending = OrderedDict()
+        self._next = None
+        self.palette = None
+        self._position = entry.base
+        self._last_ms = 0
+
+    @property
+    def duration(self):
+        return self.entry.duration
+
+    def close(self):
+        self.cache.release(self.entry)
+
+    def __del__(self):
+        pass
+
+    def _read_image(self):
+        record = self.entry.record(self._position)
+        if record is None:
+            return None
+        self._position += 1
+        self._last_ms = record[0]
+        self.entry.play_ms = record[0]
+        return record
+
+    def _seek_to(self, index):
+        self._position = index
+        self._screen.clear()
+        self._pending.clear()
+        self._next = self._read_image()
+
+    def _at_end(self, ms):
+        if self.entry.error is not None:
+            return True
+        end = self.entry.end_ms()
+        return self.entry.complete and end is not None and ms >= end
+
+    # --- Pour le Streamer ---
+
+    def ready(self, t) -> bool:
+        return self.entry.available(t * 1000)
+
+    def ahead(self, t) -> float:
+        return self.entry.ahead_seconds(t * 1000)
+
+    def prepare_percent(self, t) -> int:
+        return min(100, int(100 * self.ahead(t) / BUFFER_SECONDS))
+
+    @property
+    def error(self):
+        return self.entry.error
+
+    def seek(self, t: float) -> float:
+        """Repart de t si c'est converti (depuis l'image clé qui précède) ;
+        au-delà (ou avant la fenêtre glissante), la conversion repart de t."""
+        entry = self.entry
+        duration = entry.duration
+        if duration:
+            t = max(0.0, min(t, duration - 0.5))
+        ms = max(0, int(t * 1000))
+        with entry.lock:
+            in_window = entry.keys and entry.keys[0][0] <= ms and \
+                (entry.complete or ms <= entry.converted_ms + BUFFER_SECONDS * 1000)
+            target = None
+            if in_window:
+                for time_ms, index in entry.keys:
+                    if time_ms <= ms:
+                        target = (time_ms, index)
+        if target is None:
+            # La lecture attend (PRÉPARATION) que la conversion reparte d'ici
+            self.entry = entry = self.cache.restart(entry, t)
+            self._seek_to(entry.base)
+            return entry.start_ms / 1000
+        # De l'image clé jusqu'à t : appliquées sans être envoyées (l'écran
+        # entier part ensuite, tel qu'il est à t)
+        self._seek_to(target[1])
+        while self._next is not None and self._next[0] <= ms:
+            self._apply(self._next)
+            self._next = self._read_image()
+        return ms / 1000
+
+    def restart(self):
+        self.seek(0.0)

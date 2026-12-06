@@ -263,6 +263,8 @@ class NumvTiles:
         [] si rien de nouveau, None à la fin."""
         ms = t * 1000
         advanced = 0
+        if self._next is None:
+            self._next = self._read_image()      # en mémoire : convertie depuis (convert.MemoryTiles)
         while self._next is not None and self._next[0] <= ms:
             self._apply(self._next)
             self._next = self._read_image()
@@ -270,10 +272,13 @@ class NumvTiles:
         if advanced > 1:
             self.skipped += advanced - 1
         if not advanced and not self._pending:
-            if self._next is None and ms >= self.header.duration_ms:
+            if self._next is None and self._at_end(ms):
                 return None
             return []
         return self._flush()
+
+    def _at_end(self, ms) -> bool:
+        return ms >= self.header.duration_ms
 
     def _flush(self):
         bodies = list(self._pending.values())
