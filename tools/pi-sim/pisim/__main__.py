@@ -225,10 +225,12 @@ def run_library(args) -> int:
     # Fichiers vérifiés avant de chercher la calculatrice
     if library.check_library(books, _log) != 0:
         return 1
-    cache = convert.Cache(args.cache_mo, args.limiter_cpu, _log, workers=args.workers)
+    cache = convert.Cache(args.cache_mo, args.limiter_cpu, _log, workers=args.workers,
+                          tolerance=args.tolerance, smooth=args.lisser, hc=args.lz4 == "hc")
     cache.start_workers()
     _log(f"conversion à la demande : {cache.describe()}, {cache.workers} processus de conversion"
          + (f", processeur {args.limiter_cpu:g} fois plus lent (--limiter-cpu)" if args.limiter_cpu > 1 else ""))
+    _log(f"  tolérance {args.tolerance:g}, lissage {args.lisser}, LZ4 {args.lz4}")
     link, session = _open(args.link, args.host, args.port)
     try:
         if args.bench:
@@ -248,7 +250,8 @@ def run_prepare(args) -> int:
     _log(f"décodeurs : {video.decoders().describe()}")
     _log(f"{args.file} -> {out} ({fmt_name}, {args.fps} images/s au plus)")
     try:
-        numv.prepare(args.file, out, fmt_name, args.fps, name=args.name, log=_log, dither=args.dither)
+        numv.prepare(args.file, out, fmt_name, args.fps, name=args.name, log=_log, dither=args.dither,
+                     tolerance=args.tolerance, hc=args.lz4 == "hc")
     except (video.VideoError, OSError) as error:
         _log(f"échec : {error}")
         return 1
@@ -417,7 +420,15 @@ def main(argv=None) -> int:
     playing.add_argument("--capture", metavar="IMAGE.png",
                          help="avec --check : source, avant (palette fixe) et après, côte à côte")
     playing.add_argument("--at", type=float, default=0.0, help="instant de la capture, en s (0)")
-    books = sub.add_parser("library", parents=[link_options, video_options, dither_options],
+    tile_options = argparse.ArgumentParser(add_help=False)
+    tile_options.add_argument("--tolerance", type=float, default=convert.DEFAULT_OPTIONS["tolerance"], metavar="N",
+                              help="delta : une tuile changée n'est pas renvoyée si l'écart avec ce que montre la "
+                                   "calculatrice reste sous N (moyenne 0-255 par bloc de 8 × 5 pixels ; "
+                                   "par défaut 3, invisible ; 0 : au moindre changement)")
+    tile_options.add_argument("--lz4", choices=("hc", "rapide"), default="hc",
+                              help="compression des tuiles : hc (LZ4 HC, plus lent ici, blocs plus petits, "
+                                   "même vitesse sur la calculatrice ; par défaut) ou rapide")
+    books = sub.add_parser("library", parents=[link_options, video_options, dither_options, tile_options],
                            help="bibliothèque de vidéos pour l'app Vidéo")
     books.add_argument("folders", nargs="*", metavar="DOSSIER",
                        help="dossiers servis (par défaut : tools/pi-sim/samples et tools/pi-sim/videos)")
@@ -433,6 +444,9 @@ def main(argv=None) -> int:
     books.add_argument("--workers", type=int, default=None, metavar="N",
                        help="processus de conversion des vidéos (par défaut : cœurs - 1, 4 au plus ; "
                             "0 : un seul fil)")
+    books.add_argument("--lisser", choices=("auto", "oui", "non"), default="auto",
+                       help="flou léger avant conversion, pour les sources tramées (GIF bayer) que ni LZ4 "
+                            "ni le delta ne compriment : auto (si la trame est détectée, par défaut), oui, non")
     books.add_argument("--limiter-cpu", type=float, default=1.0, metavar="N",
                        help="conversion N fois plus lente, pour simuler un Pi Zero 2 W sur un PC (6 à 10)")
     profiling = sub.add_parser("profile", help="où part le temps de conversion d'une vidéo, avant/après, "
@@ -444,7 +458,7 @@ def main(argv=None) -> int:
     profiling.add_argument("--seconds", type=float, default=10.0, help="durée convertie par mesure (10)")
     profiling.add_argument("--workers", type=int, default=None, metavar="N",
                            help="processus de conversion (par défaut : cœurs - 1, 4 au plus)")
-    preparing = sub.add_parser("prepare", parents=[dither_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
+    preparing = sub.add_parser("prepare", parents=[dither_options, tile_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
     preparing.add_argument("file", metavar="VIDÉO")
     preparing.add_argument("-o", "--output", metavar="FICHIER.numv",
                            help="fichier produit (par défaut : VIDÉO avec l'extension .numv)")

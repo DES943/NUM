@@ -5,21 +5,24 @@
 #                                                        pi-sim convertit en 16 bits)
 #
 # Usage : ./scripts/make-videos.sh <vidéo> <nom> [--start 0:30] [--duree 10] [--fps 15] [--rotation 90|-90|180]
-#                                   [--remplir] [--sans-recadrage]
+#                                   [--remplir] [--sans-recadrage] [--sans-tramage]
 # Par défaut, les bandes noires incrustées dans la vidéo sont détectées et retirées,
 # puis l'image est agrandie au maximum sans être déformée.
 #   --remplir        : remplit tout l'écran (coupe un peu les bords si les formes diffèrent)
 #   --sans-recadrage : garde la vidéo telle quelle, bandes noires comprises
+#   --sans-tramage   : GIF sans tramage (aplats de couleurs) : plus de bandes dans les dégradés,
+#                      mais les tuiles qui ne changent pas restent identiques (delta) et LZ4 comprime
+#                      bien ; avec le tramage bayer, chaque image diffère partout et pèse ~100 Ko en 320x240
 # Exemple : ./scripts/make-videos.sh ~/Downloads/film.mov test --duree 12
 set -e
 
 if [ $# -lt 2 ]; then
-  echo "Usage : $0 <vidéo> <nom> [--start 0:30] [--duree 10] [--fps 15] [--rotation 90|-90|180]"
+  echo "Usage : $0 <vidéo> <nom> [--start 0:30] [--duree 10] [--fps 15] [--rotation 90|-90|180] [--remplir] [--sans-recadrage] [--sans-tramage]"
   exit 1
 fi
 
 INPUT="$1"; NAME="$2"; shift 2
-START=""; DUREE=""; FPS=15; ROT=""; REMPLIR=0; AUTOCROP=1
+START=""; DUREE=""; FPS=15; ROT=""; REMPLIR=0; AUTOCROP=1; DITHER="bayer:bayer_scale=3"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -29,6 +32,7 @@ while [ $# -gt 0 ]; do
     --rotation) ROT="$2"; shift 2 ;;
     --remplir)  REMPLIR=1; shift ;;
     --sans-recadrage) AUTOCROP=0; shift ;;
+    --sans-tramage) DITHER="none"; shift ;;
     *) echo "Option inconnue : $1"; exit 1 ;;
   esac
 done
@@ -81,7 +85,7 @@ for SIZE in 160x120 320x240; do
 
   echo "==> $NAME-$SIZE-256c.gif"
   ffmpeg -loglevel error -y "${CUT[@]}" -i "$INPUT" "${TCUT[@]}" -an \
-    -vf "$(base "$W" "$H"),split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle" \
+    -vf "$(base "$W" "$H"),split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=${DITHER}:diff_mode=rectangle" \
     "$OUT/$NAME-$SIZE-256c.gif"
 
   echo "==> $NAME-$SIZE-16bits.png (PNG animé)"

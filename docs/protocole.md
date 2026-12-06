@@ -1042,6 +1042,20 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   au plus. Les images jamais montrées sont comptées (« images sautées »),
   annoncées dans POSITION et FIN, et affichées dans le Bilan. La mire de
   `stream` part toujours au plus vite.
+- **Adaptation au débit** (vidéos converties à la demande, `library`) :
+  d'abord moins d'images par seconde, régulièrement, jusqu'à 7,5 i/s
+  (une sur 2 à 15 i/s, une sur 4 à 30 i/s) ; si ça ne suffit pas, la
+  **qualité** baisse d'un cran par seconde (5 crans) : les tuiles qui
+  ont changé de moins de 4, 8, 16, 32 puis 64 (écart 0-255 mesuré à la
+  conversion, voir « tolérance » au §8.7) attendent, 2 s au plus, avant
+  de partir. Quand la liaison a de nouveau de la marge, la qualité
+  remonte d'abord, les images/s ensuite. Le bilan de pi-sim donne le
+  niveau atteint et les tuiles laissées de côté.
+- **Tuiles déjà à l'écran** : pi-sim retient ce qu'il a envoyé à chaque
+  place ; une tuile identique ne repart pas (les images clés d'une vidéo
+  convertie ont toutes leurs tuiles, pour l'avance, mais seules celles
+  qui diffèrent de l'écran partent). Une nouvelle palette, une
+  préparation ou une avance remettent tout à zéro (l'écran entier part).
 
 **Messages de contrôle** (canal 2, port 17) :
 
@@ -1276,6 +1290,43 @@ fil USB :
   déformer (comme `scripts/make-videos.sh`), couleurs, tramage, et tuiles
   comme `prepare` (image clé chaque seconde et à chaque palette, puis les
   tuiles changées seulement ; sans delta, toutes les images sont clés).
+- **Sources tramées** (GIF « bayer » de `make-videos.sh`, par exemple) :
+  la trame change d'une image à l'autre et partout ; ni LZ4 ni le delta
+  n'y trouvent rien (~30 à 100 Ko par image en 320x240). Détection sur
+  les images du recadrage (`dither_score` : ce qu'enlève un flou 3 × 3
+  rapporté à ce qu'enlève ensuite un flou 7 × 7 ; ~0,6 pour une vraie
+  vidéo, 2 à 3 pour une trame ordonnée ; seuil 1,3 ; une trame
+  Floyd-Steinberg n'est pas reconnue). `--lisser auto|oui|non` (auto par
+  défaut : si la trame est détectée) : flou gaussien léger (σ = 0,8) par
+  ffmpeg (`gblur`, le GIF passe alors par les filtres, PyAV le lit), ou
+  par Pillow sans PyAV. Pas de débruitage dans le temps par ffmpeg
+  (`hqdn3d` est GPL, absent de PyAV ; `atadenoise` et `tmedian`
+  retiennent des images) : la tolérance s'en charge.
+- **Tolérance du delta** (`--tolerance N`, 3 par défaut, 0 : au moindre
+  changement) : une tuile changée n'est pas renvoyée si l'écart avec ce
+  que montre la calculatrice reste sous N. Écart : différence avec la
+  dernière version envoyée de la tuile (pas avec l'image d'avant, donc
+  pas d'écart qui s'accumule), moyenne par bloc de 8 × 5 pixels (un
+  petit objet qui bouge ne se noie pas dans la tuile), le plus fort des
+  blocs ; canaux RGB 0-255 (luminance en YUV, couleurs de la palette
+  pour les formats palette). L'écart de chaque tuile envoyée est gardé
+  avec elle (adaptation au débit, §8.6).
+- **LZ4 HC** (`--lz4 hc|rapide`, hc par défaut, aussi pour `prepare`) :
+  même format de bloc, même décompression sur la calculatrice, blocs plus
+  petits ; ~1,5 fois plus lent à compresser.
+- Mesures (GIF 320x240 tramé bayer, dégradés qui bougent lentement et un
+  carré, 15 i/s ; Ko par image, images clés comprises) :
+
+| Réglages | 320x240-16bits | 320x240-yuv420 |
+|---|---|---|
+| sans lissage, tolérance 0, LZ4 rapide (avant) | 31,4 | 20,1 |
+| + LZ4 HC | 26,0 | 19,2 |
+| + tolérance 3 | 8,4 | 5,1 |
+| + lissage (réglages par défaut) | 4,6 | 4,9 |
+
+  Bout en bout (simulateur, `library --bench`) : 457 → 64 Ko/s en
+  16 bits, 293 → 70 Ko/s en YUV, à 15 i/s, rien de sauté. Vraies vidéos
+  (non tramées) : 10 à 20 % de moins (tolérance et HC).
 - Images/s : une image tous les 1/fps (instant arrondi à la milliseconde
   inférieure) ; une image identique à la précédente n'est pas gardée.
 - **Progressive** : la lecture commence dès que 3 s sont prêtes (DÉBUT,

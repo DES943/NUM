@@ -109,14 +109,14 @@ def pack_palette(colors) -> bytes:
 
 
 def prepare(source_path: str, out_path: str, fmt_name: str, fps: int = 15, name=None,
-            log=print, progress=True, dither=DEFAULT_DITHER) -> Header:
+            log=print, progress=True, dither=DEFAULT_DITHER, tolerance=0.0, hc=True) -> Header:
     """Convertit une vidéo (ou GIF, PNG animé, dossier d'images) en .numv.
     Image clé chaque seconde, et à chaque palette ; entre deux, les tuiles
     qui ont changé."""
     fmt = FORMATS[fmt_name]
     fps = max(1, min(int(fps), 60))
     source = FileSource(source_path, fmt, log, dither)
-    tiler = Tiler(fmt, delta=True, refresh=False)
+    tiler = Tiler(fmt, delta=True, refresh=False, tolerance=tolerance, hc=hc)
     index = []
     images = 0
     started = time.monotonic()
@@ -211,7 +211,26 @@ class NumvTiles:
         self._next = None               # (instant, drapeaux, tuiles, palette ou None) lue d'avance
         self.palette = None             # palette des index (tuple RGB565), None : palette fixe
         self._palettes = {}             # octets -> tuple (le même objet tant qu'elle ne change pas)
+        self._init_sending()
         self._seek_to(HEADER_SIZE)
+
+    # --- Ce qui part vraiment ---
+    # La calculatrice garde chaque tuile reçue : une tuile identique à la
+    # dernière envoyée à cette place ne repart pas (images clés d'une vidéo
+    # convertie, qui ont toutes les tuiles pour l'avance). min_change : les
+    # tuiles qui ont changé de moins que ça (écart mesuré à la conversion,
+    # Tiler.scores) restent de côté, au plus STALE_MS ; le Streamer le monte
+    # quand la liaison ne suit pas (qualité plus basse plutôt qu'images
+    # sautées).
+    STALE_MS = 2000
+    adaptive = False                    # des écarts mesurés : min_change a un effet
+
+    def _init_sending(self):
+        self.min_change = 0
+        self.held = 0                   # tuiles laissées de côté (min_change)
+        self._shown = {}                # (x, y) -> corps envoyé à cette place
+        self._waiting = {}              # (x, y) -> instant (ms) depuis lequel elle attend
+        self._now_ms = 0
 
     def close(self):
         self._file.close()
@@ -244,18 +263,52 @@ class NumvTiles:
 
     def _apply(self, image):
         if image[3] is not None:
+            if image[3] is not self.palette and image[3] != self.palette:
+                self._shown.clear()     # autres couleurs : mêmes index, autre image
             self.palette = image[3]
         tiles = image[2]
-        for body in tiles:
+        scores = image[4] if len(image) > 4 else None
+        for i, body in enumerate(tiles):
             key = (body[0] | body[1] << 8, body[2] | body[3] << 8)
-            for table in (self._screen, self._pending):
-                table[key] = body
-                table.move_to_end(key)
+            self._screen[key] = body
+            self._screen.move_to_end(key)
+            if self._shown.get(key) == body:
+                self._pending.pop(key, None)       # la calculatrice l'a déjà
+                self._waiting.pop(key, None)
+                continue
+            if scores is not None and scores[i] < self.min_change and key in self._shown:
+                self._pending.pop(key, None)       # petit changement : attendra
+                self._waiting.setdefault(key, image[0])
+                self.held += 1
+                continue
+            self._waiting.pop(key, None)
+            self._pending[key] = body
+            self._pending.move_to_end(key)
+
+    def _release_waiting(self, ms):
+        """Les tuiles laissées de côté depuis STALE_MS partent quand même."""
+        for key, since in list(self._waiting.items()):
+            if ms - since >= self.STALE_MS:
+                del self._waiting[key]
+                self._pending[key] = self._screen[key]
+                self._pending.move_to_end(key)
+
+    def _forget_overlaps(self, body):
+        """Une tuile envoyée recouvre les moitiés (ou la tuile entière) de
+        la même case : elles ne sont plus à l'écran telles quelles."""
+        x, y = body[0] | body[1] << 8, body[2] | body[3] << 8
+        tw, th = self.fmt.tile
+        x0, y0 = x - x % tw, y - y % th
+        for key in ((x0, y0), (x0 + tw // 2, y0), (x0, y0 + th // 2)):
+            if key != (x, y):
+                self._shown.pop(key, None)
 
     def _seek_to(self, offset):
         self._file.seek(offset)
         self._screen.clear()
         self._pending.clear()
+        self._shown.clear()
+        self._waiting.clear()
         self._next = self._read_image()
 
     def payloads_at(self, t: float):
@@ -271,6 +324,8 @@ class NumvTiles:
             advanced += 1
         if advanced > 1:
             self.skipped += advanced - 1
+        if self._waiting:
+            self._release_waiting(ms)
         if not advanced and not self._pending:
             if self._next is None and self._at_end(ms):
                 return None
@@ -283,6 +338,17 @@ class NumvTiles:
     def _flush(self):
         bodies = list(self._pending.values())
         self._pending.clear()
+        if not bodies:
+            # Rien de nouveau à montrer (tout est déjà à l'écran) : une tuile
+            # quand même, pour que l'image compte
+            if not self._screen:
+                return []
+            key = next(reversed(self._screen))
+            bodies = [self._screen[key]]
+        for body in bodies:
+            key = (body[0] | body[1] << 8, body[2] | body[3] << 8)
+            self._forget_overlaps(body)
+            self._shown[key] = body
         payloads = []
         for i, body in enumerate(bodies):
             body = bytearray(body)
@@ -298,6 +364,8 @@ class NumvTiles:
         # Tout l'écran, du plus ancien au plus récent (une moitié de tuile
         # plus récente passe après la tuile entière qu'elle recouvre)
         self._pending = OrderedDict(self._screen)
+        self._shown.clear()             # écran recouvert (préparation) ou à refaire
+        self._waiting.clear()
 
     def seek(self, t: float) -> float:
         """Repart de l'image clé qui précède t ; renvoie son instant."""

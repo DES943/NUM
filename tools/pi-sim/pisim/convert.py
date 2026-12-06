@@ -46,6 +46,12 @@ LEAD_EASY_SECONDS = 10.0
 LEAD_MAX_SECONDS = 30.0
 CROP_SAMPLE_SECONDS = 2.0       # bandes noires cherchées sur ce début
 CROP_THRESHOLD = 24             # en dessous (luminance 0-255) : noir
+DITHER_RATIO = 1.3              # au-dessus : source tramée (voir dither_score)
+# Réglages de conversion communs à toute la bibliothèque (Cache) :
+# tolerance : écart (0-255) sous lequel une tuile changée n'est pas renvoyée
+# (Tiler) ; smooth : lissage des sources tramées, "auto" (si détectée),
+# "oui", "non" ; hc : LZ4 HC
+DEFAULT_OPTIONS = {"tolerance": 3.0, "smooth": "auto", "hc": True}
 PALETTE_BYTES = 512
 
 
@@ -101,6 +107,19 @@ def crop_box(images):
     return left, top, right, bottom
 
 
+def dither_score(gray) -> float:
+    """Trame (GIF « bayer », Floyd-Steinberg) : beaucoup d'énergie aux plus
+    hautes fréquences. Rapport entre ce qu'enlève un flou 3 × 3 et ce
+    qu'enlève ensuite un flou plus large : ~0,6 pour une vraie vidéo,
+    2 à 3 pour un GIF tramé."""
+    from PIL import ImageChops, ImageFilter, ImageStat
+    near = gray.filter(ImageFilter.BoxBlur(1))
+    far = gray.filter(ImageFilter.BoxBlur(3))
+    high = ImageStat.Stat(ImageChops.difference(gray, near)).mean[0]
+    low = ImageStat.Stat(ImageChops.difference(near, far)).mean[0]
+    return high / max(low, 0.3)
+
+
 class Converted:
     """Une vidéo convertie (ou en cours) : les images en tuiles, comme dans
     un .numv, mais en mémoire. records[i] = (instant ms, drapeaux, corps des
@@ -129,6 +148,8 @@ class Converted:
         self.crop = None                # sur les images réduites (NativeConverter)
         self.crop_source = None         # en pixels de la source (filtres ffmpeg)
         self.crop_decided = False
+        self.dithered = False           # source tramée (détectée avec le recadrage)
+        self.smooth = False             # lissée avant conversion
         self.stage_s = dict.fromkeys(fastconv.STAGES, 0.0)   # temps par étape (s, tous processus)
         self.stage_images = 0
         self.workers = 0                # processus de conversion (0 : ce fil)
@@ -200,6 +221,11 @@ def _record_bytes(record) -> int:
     return sum(len(body) for body in record[2]) + 8 + (PALETTE_BYTES if record[3] else 0)
 
 
+def _smooth_filter():
+    from PIL import ImageFilter
+    return ImageFilter.GaussianBlur(0.8)
+
+
 class Converter(threading.Thread):
     """Le fil qui remplit un Converted, à partir de start_s."""
 
@@ -209,6 +235,7 @@ class Converter(threading.Thread):
         self.start_s, self.limit_cpu, self.log = start_s, max(1.0, limit_cpu), log
         self.stop_event = threading.Event()
         self._last_key_ms = None
+        self.options = dict(DEFAULT_OPTIONS, **(cache.options if cache is not None else {}))
 
     def stop(self):
         self.stop_event.set()
@@ -288,6 +315,11 @@ class Converter(threading.Thread):
             if not samples or image is not samples[-1][0]:
                 samples.append((image, image.convert("L")))
         self.entry.crop = crop_box([gray for _, gray in samples])
+        if samples:
+            scores = sorted(dither_score(gray) for _, gray in samples)
+            self.entry.dithered = scores[len(scores) // 2] >= DITHER_RATIO
+        smooth = self.options["smooth"]
+        self.entry.smooth = smooth == "oui" or (smooth == "auto" and self.entry.dithered)
         if self.entry.crop is not None and samples:
             try:
                 self.entry.crop_source = fastconv.scale_crop(self.entry.crop, samples[0][0].size,
@@ -297,10 +329,22 @@ class Converter(threading.Thread):
         self.entry.crop_decided = True
         if self.entry.crop:
             self.log(f"{self.entry.name} : bandes noires retirées, image gardée {self.entry.crop}")
+        if self.entry.smooth:
+            self.log(f"{self.entry.name} : " + ("source tramée, " if self.entry.dithered else "")
+                     + "lissée avant conversion")
 
     def _convert(self):
         entry = self.entry
-        if fastconv.usable(entry.path):
+        if not entry.crop_decided:
+            # Bandes noires et trame, avant de choisir le chemin (une source
+            # tramée lissée passe par les filtres ffmpeg, GIF compris)
+            source = self._source(NativeConverter(entry.fmt))
+            if source.duration and not entry.duration:
+                entry.duration = source.duration
+            if self.start_s > 0:
+                source.seek(self.start_s)
+            self._decide_crop(source, self.start_s)
+        if fastconv.usable(entry.path, entry.smooth):
             try:
                 self._convert_chunks()
                 return
@@ -317,13 +361,6 @@ class Converter(threading.Thread):
         par les processus de conversion, remis dans l'ordre."""
         entry, fps = self.entry, self.entry.fps
         start = self.start_s
-        if not entry.crop_decided:
-            source = self._source(NativeConverter(entry.fmt))
-            if source.duration and not entry.duration:
-                entry.duration = source.duration
-            if start > 0:
-                source.seek(start)
-            self._decide_crop(source, start)
         executor = self.cache.executor() if self.cache is not None else None
         workers = self.cache.workers if executor is not None else 0
         entry.workers = workers
@@ -344,7 +381,8 @@ class Converter(threading.Thread):
         def job(n0, n1, threads):
             return {"path": entry.path, "format": entry.fmt.name, "fps": fps, "delta": entry.delta,
                     "dither": entry.dither, "crop": entry.crop_source, "n0": n0, "n1": n1,
-                    "threads": threads, "limit_cpu": self.limit_cpu}
+                    "threads": threads, "limit_cpu": self.limit_cpu, "smooth": entry.smooth,
+                    "tolerance": self.options["tolerance"], "hc": self.options["hc"]}
 
         def account(result):
             for stage, seconds in result["times"].items():
@@ -431,15 +469,11 @@ class Converter(threading.Thread):
         if source.duration and not entry.duration:
             entry.duration = source.duration
         start = self.start_s
-        if not entry.crop_decided:
-            if start > 0:
-                source.seek(start)
-            self._decide_crop(source, start)
-            source.seek(start) if start > 0 else source.restart()
-        elif start > 0:
+        if start > 0:
             source.seek(start)
         converter = PilConverter(fmt, entry.dither)
-        tiler = Tiler(fmt, delta=entry.delta, refresh=False)
+        tiler = Tiler(fmt, delta=entry.delta, refresh=False, tolerance=self.options["tolerance"],
+                      measure=True, hc=self.options["hc"])
         number = int(round(start * fps))
         with entry.lock:
             entry.start_ms = entry.converted_ms = int(number * 1000 / fps)
@@ -459,6 +493,9 @@ class Converter(threading.Thread):
             last_frame = image
             if entry.crop is not None:
                 image = image.crop(entry.crop)
+            if entry.smooth:
+                # Sans PyAV : flou léger par Pillow (pas de débruitage dans le temps)
+                image = image.convert("RGB").filter(_smooth_filter())
             palette = self._emit(tiler, converter, t, image, palette)
             self._account(began, cpu_began)
             self._wait_room()
@@ -483,7 +520,7 @@ class Converter(threading.Thread):
             body = bytearray(payload[5:])
             body[6] &= ~LAST_OF_IMAGE & 0xFF
             bodies.append(bytes(body))
-        entry.add((ms, 1 if key else 0, bodies, palette if key else None), key)
+        entry.add((ms, 1 if key else 0, bodies, palette if key else None, bytes(tiler.scores)), key)
         return palette
 
     def _account(self, began, cpu_began):
@@ -501,7 +538,7 @@ class Cache:
     """Vidéos converties, en mémoire, de la plus ancienne à la plus récente
     (lecture = la plus récente). Une seule conversion à la fois."""
 
-    def __init__(self, limit_mb=None, limit_cpu=1.0, log=print, workers=None):
+    def __init__(self, limit_mb=None, limit_cpu=1.0, log=print, workers=None, **options):
         self.limit_mb = limit_mb or meter.default_cache_mb()
         self.limit_bytes = self.limit_mb * meter.MB
         self.limit_cpu = limit_cpu
@@ -512,6 +549,10 @@ class Cache:
         # Processus de conversion (vraies vidéos) ; 0 : tout dans le fil de conversion
         self.workers = fastconv.default_workers() if workers is None else max(0, workers)
         self._executor = None
+        unknown = set(options) - set(DEFAULT_OPTIONS)
+        if unknown:
+            raise TypeError(f"réglages inconnus : {sorted(unknown)}")
+        self.options = dict(DEFAULT_OPTIONS, **options)
 
     def executor(self):
         """Les processus de conversion, démarrés à la première vidéo (ou par
@@ -627,6 +668,7 @@ class Cache:
         new.partial = start_s > 0       # ne commence pas au début : pas gardée telle quelle
         new.duration = entry.duration
         new.crop, new.crop_decided, new.crop_source = entry.crop, entry.crop_decided, entry.crop_source
+        new.dithered, new.smooth = entry.dithered, entry.smooth
         new.play_ms = int(start_s * 1000)
         new.start_ms = new.converted_ms = int(int(round(start_s * entry.fps)) * 1000 / entry.fps)
         with self.lock:
@@ -661,6 +703,8 @@ class MemoryTiles(NumvTiles):
     """Lecture d'une vidéo convertie (même interface que numv.NumvTiles,
     plus ready/ahead/prepare_percent pour le Streamer)."""
 
+    adaptive = True                     # écarts mesurés à la conversion (Tiler.scores)
+
     def __init__(self, cache: Cache, entry: Converted):
         self.cache = cache
         self.entry = entry
@@ -674,6 +718,7 @@ class MemoryTiles(NumvTiles):
         self._pending = OrderedDict()
         self._next = None
         self.palette = None
+        self._init_sending()
         self._position = entry.base
         self._last_ms = 0
         with entry.lock:
@@ -705,6 +750,8 @@ class MemoryTiles(NumvTiles):
         self._position = index
         self._screen.clear()
         self._pending.clear()
+        self._shown.clear()
+        self._waiting.clear()
         self._next = self._read_image()
 
     def _at_end(self, ms):

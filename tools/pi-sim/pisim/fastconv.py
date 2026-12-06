@@ -43,9 +43,24 @@ def default_workers() -> int:
     return max(1, min(4, (os.cpu_count() or 1) - 1))
 
 
-def usable(path: str) -> bool:
-    """Vraie vidéo, et PyAV marche ici."""
-    if os.path.isdir(path) or path.lower().endswith(IMAGE_EXTENSIONS + (".numv",)):
+# Lissage d'une source tramée (GIF « bayer » ou Floyd-Steinberg) : la trame
+# est un motif de 2 à 8 pixels qui change d'une image à l'autre ; ni LZ4 ni
+# le delta n'y trouvent rien. Un flou gaussien léger la fond dans l'image
+# (sans flou visible à l'écran de la calculatrice). Pas de débruitage
+# dans le temps par ffmpeg : hqdn3d n'est pas dans PyAV (GPL), atadenoise
+# et tmedian retiennent des images ; c'est la tolérance du delta (Tiler)
+# qui ignore ce qui scintille encore d'une image à l'autre.
+SMOOTH_FILTERS = (("gblur", "sigma=0.8"),)
+ANIMATED_EXTENSIONS = (".gif", ".png", ".apng", ".webp")
+
+
+def usable(path: str, smooth: bool = False) -> bool:
+    """Vraie vidéo, et PyAV marche ici. Avec lissage, aussi les GIF et PNG
+    animés (lus par ffmpeg : les filtres de lissage s'appliquent)."""
+    lower = path.lower()
+    if os.path.isdir(path) or lower.endswith(".numv"):
+        return False
+    if lower.endswith(IMAGE_EXTENSIONS) and not (smooth and lower.endswith(ANIMATED_EXTENSIONS)):
         return False
     return decoders().av is not None
 
@@ -66,8 +81,9 @@ def scale_crop(box, sample_size, source_size):
     return left, top, right, bottom
 
 
-def build_graph(av, stream, fmt, crop):
-    """Graphe crop -> scale -> pad -> format, au format de la calculatrice."""
+def build_graph(av, stream, fmt, crop, smooth=False):
+    """Graphe crop -> [lissage] -> scale -> pad -> format, au format de la
+    calculatrice."""
     from av.filter import Graph
     width, height = fmt.width, fmt.height
     graph = Graph()
@@ -75,6 +91,9 @@ def build_graph(av, stream, fmt, crop):
     if crop is not None:
         left, top, right, bottom = crop
         nodes.append(graph.add("crop", f"{right - left}:{bottom - top}:{left}:{top}"))
+    if smooth:
+        for name, args in SMOOTH_FILTERS:
+            nodes.append(graph.add(name, args))
     full = ":out_range=full" if fmt.yuv else ""
     # « area » : moyenne des pixels source (une vidéo HD réduite 4 ou 8 fois
     # crénelée par « bilinear » donne du bruit, qui coûte en LZ4 et en delta)
@@ -217,8 +236,9 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
     try:
         if n0 > 0:
             container.seek(int(n0 / fps * 1_000_000))    # image clé qui précède
-        graph = build_graph(av, stream, fmt, job["crop"])
-        tiler = Tiler(fmt, delta=job["delta"], refresh=False)
+        graph = build_graph(av, stream, fmt, job["crop"], job.get("smooth", False))
+        tiler = Tiler(fmt, delta=job["delta"], refresh=False, tolerance=job.get("tolerance", 0.0),
+                      measure=True, hc=job.get("hc", False))
         if tiler._lz4 is not None:
             tiler._lz4 = _TimedLz4(tiler._lz4, times)
         converter = PilConverter(fmt, job["dither"]) if _kind(fmt) == "palette" else None
@@ -263,7 +283,7 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
                 body[6] &= ~LAST_OF_IMAGE & 0xFF
                 bodies.append(bytes(body))
             times["tuiles"] += time.perf_counter() - tiled - (times["lz4"] - lz4_before)
-            record = (ms, 1 if key else 0, bodies, palette if key else None)
+            record = (ms, 1 if key else 0, bodies, palette if key else None, bytes(tiler.scores))
             if emit is not None:
                 emit(record)
             else:

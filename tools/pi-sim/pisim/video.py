@@ -64,6 +64,12 @@ PREPARATION_PERIOD = 0.25       # s entre deux PRÉPARATION
 USAGE_PERIOD = 0.5              # s entre deux CONSO
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
+# Adaptation au débit : d'abord moins d'images par seconde, régulièrement
+# (une sur N), jusqu'à ADAPT_MIN_FPS ; ensuite la qualité baisse : les
+# tuiles qui ont changé de moins que QUALITY_STEPS[niveau] (écart 0-255
+# mesuré à la conversion) attendent, 2 s au plus (NumvTiles.min_change).
+ADAPT_MIN_FPS = 7.5
+QUALITY_STEPS = (0, 4, 8, 16, 32, 64)
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
 
 
@@ -166,22 +172,91 @@ def _lz4():
         return None
 
 
-class Tiler:
-    """Découpe des images (octets, ligne par ligne) en tuiles numérotées."""
+LZ4_HC_LEVEL = 12                       # LZ4 HC au plus fort : même décompression, blocs plus petits
 
-    def __init__(self, fmt: Format, delta=False, refresh=True):
+
+class Tiler:
+    """Découpe des images (octets, ligne par ligne) en tuiles numérotées.
+
+    tolerance : avec delta, une tuile changée dont l'écart moyen (0-255 par
+    canal ; luminance en YUV) avec ce que montre la calculatrice reste sous
+    ce seuil n'est pas renvoyée. La référence est la dernière version
+    envoyée de chaque tuile, pas l'image d'avant : l'écart ne s'accumule
+    pas. measure : calcule cet écart pour chaque tuile envoyée (scores),
+    pour que la lecture puisse laisser de côté les petits changements si
+    la liaison ne suit pas. hc : LZ4 HC (plus lent ici, même vitesse sur la
+    calculatrice)."""
+
+    def __init__(self, fmt: Format, delta=False, refresh=True, tolerance=0.0, measure=False, hc=False):
         self.fmt = fmt
         self.delta = delta
         self.refresh = refresh          # renouvellement tournant (--delta en direct)
+        self.tolerance = max(0.0, tolerance)
+        self.measure = bool(delta and (measure or self.tolerance > 0))
+        self.hc = hc
         self.image = 0
         self.serial = 0
+        self.scores = []                # écart de chaque tuile de la dernière image (0-255, entier)
         self._sent = {}                 # (x, y) -> données de la dernière tuile envoyée
         self._refresh = 0
         self._keyframe = True
         self._lz4 = _lz4() if fmt.lz4 else None
+        self._reference = None          # image Pillow : ce que montre la calculatrice
+        self._palette_rgb = (None, None)
 
     def request_keyframe(self) -> None:
         self._keyframe = True
+
+    def _compress(self, raw):
+        if self.hc:
+            return self._lz4.compress(raw, store_size=False, mode="high_compression", compression=LZ4_HC_LEVEL)
+        return self._lz4.compress(raw, store_size=False)
+
+    def _picture(self, frame):
+        """L'image à comparer, pour Pillow : RGB, ou la luminance en YUV."""
+        Image = _pil()
+        size = (self.fmt.width, self.fmt.height)
+        if self.fmt.yuv:
+            return Image.frombytes("L", size, bytes(frame[:size[0] * size[1]]))
+        if self.fmt.bpp == 2:
+            return Image.frombytes("RGB", size, bytes(frame), "raw", "BGR;16")
+        colors = getattr(frame, "palette", None) or fixed_palette565()
+        if self._palette_rgb[0] is not colors:
+            self._palette_rgb = (colors, b"".join(bytes(rgb_from_565(c)) for c in colors))
+        image = Image.frombytes("P", size, bytes(frame))
+        image.putpalette(self._palette_rgb[1])
+        return image.convert("RGB")
+
+    def _differences(self, picture):
+        """Écart de chaque tuile avec la référence, ligne par ligne : le plus
+        fort des écarts moyens de ses blocs (8 × 5 pixels en 32 × 15), pour
+        qu'un petit objet qui change ne se noie pas dans la tuile (Pillow :
+        différence, puis réduction d'un bloc à un pixel)."""
+        from PIL import ImageChops
+        tw, th = self.fmt.tile
+        cw = max(1, tw // 4)
+        rows = next((d for d in (3, 4, 5, 2) if th % d == 0), 1)
+        ch = th // rows
+        grid = ImageChops.difference(picture, self._reference).reduce((cw, ch))
+        bands = len(grid.getbands())
+        data = grid.tobytes()
+        width = grid.width
+        cells = list(data) if bands == 1 else \
+            [sum(data[i:i + bands]) / bands for i in range(0, len(data), bands)]
+        per_row, per_column = tw // cw, rows
+        columns = -(-self.fmt.width // tw)
+        lines = -(-self.fmt.height // th)
+        scores = []
+        for ty in range(lines):
+            for tx in range(columns):
+                best = 0
+                for cy in range(ty * per_column, min((ty + 1) * per_column, grid.height)):
+                    start = cy * width + tx * per_row
+                    row = cells[start:min(start + per_row, (cy + 1) * width)]
+                    if row:
+                        best = max(best, max(row))
+                scores.append(best)
+        return scores, columns
 
     def _raw(self, frame, x, y, w, h) -> bytes:
         if self.fmt.yuv:
@@ -201,7 +276,7 @@ class Tiler:
         scale = SCALE2 if self.fmt.scale == 2 else 0
         if self.fmt.yuv:
             if self._lz4 is not None:
-                packed = self._lz4.compress(raw, store_size=False)
+                packed = self._compress(raw)
                 if len(packed) <= MAX_TILE_DATA and len(packed) < len(raw):
                     return [(x, y, w, h, YUV420_LZ4 | scale, packed)]
             if len(raw) <= MAX_TILE_DATA:
@@ -212,7 +287,7 @@ class Tiler:
                     + self._encode(x + half, y, w - half, h, self._raw(self._frame, x + half, y, w - half, h)))
         if self.fmt.bpp == 2:
             if self._lz4 is not None:
-                packed = self._lz4.compress(raw, store_size=False)
+                packed = self._compress(raw)
                 if len(packed) <= MAX_TILE_DATA and len(packed) < len(raw):
                     return [(x, y, w, h, RGB565_LZ4 | scale, packed)]
             if len(raw) <= MAX_TILE_DATA:
@@ -223,7 +298,7 @@ class Tiler:
             right = b"".join(raw[r * w * 2 + half * 2:(r + 1) * w * 2] for r in range(h))
             return [(x, y, half, h, RGB565 | scale, left), (x + half, y, w - half, h, RGB565 | scale, right)]
         if self._lz4 is not None:
-            packed = self._lz4.compress(raw, store_size=False)
+            packed = self._compress(raw)
             if len(packed) <= MAX_TILE_DATA and len(packed) < len(raw):
                 return [(x, y, w, h, INDEXED_LZ4 | scale, packed)]
         if len(raw) <= MAX_TILE_DATA:
@@ -240,24 +315,44 @@ class Tiler:
         positions = [(x, y) for y in range(0, self.fmt.height, th)
                      for x in range(0, self.fmt.width, tw)]
         refresh_count = max(1, len(positions) // REFRESH_SHARE)
+        picture = grid = None
+        if self.measure:
+            picture = self._picture(frame)
+            if self._reference is not None:
+                grid, columns = self._differences(picture)
         for index, (x, y) in enumerate(positions):
             w, h = min(tw, self.fmt.width - x), min(th, self.fmt.height - y)
             raw = self._raw(frame, x, y, w, h)
             changed = self._sent.get((x, y)) != raw
+            score = 255 if grid is None else grid[(y // th) * columns + x // tw]
+            if changed and grid is not None and score <= self.tolerance:
+                changed = False         # presque pareil : la calculatrice garde la sienne
             # Renouvellement tournant : répare peu à peu une tuile perdue
             rolling = self.refresh and (index - self._refresh) % len(positions) < refresh_count
             if not self.delta or self._keyframe or changed or rolling:
-                chosen.append((x, y, w, h, raw))
+                chosen.append((x, y, w, h, raw, score))
                 self._sent[(x, y)] = raw
+                if picture is not None and self._reference is not None:
+                    box = (x, y, x + w, y + h)
+                    self._reference.paste(picture.crop(box), box)
+        if picture is not None and self._reference is None:
+            self._reference = picture
         self._refresh = (self._refresh + refresh_count) % len(positions)
         self._keyframe = False
         if not chosen:                  # rien n'a changé : une tuile quand même
             x, y = positions[0]
             w, h = min(tw, self.fmt.width), min(th, self.fmt.height)
-            chosen.append((x, y, w, h, self._raw(frame, x, y, w, h)))
+            raw = self._raw(frame, x, y, w, h)
+            chosen.append((x, y, w, h, raw, 0))
+            self._sent[(x, y)] = raw
+            if picture is not None and self._reference is not picture:
+                self._reference.paste(picture.crop((x, y, x + w, y + h)), (x, y))
         encoded = []
-        for x, y, w, h, raw in chosen:
-            encoded.extend(self._encode(x, y, w, h, raw))
+        self.scores = []
+        for x, y, w, h, raw, score in chosen:
+            pieces = self._encode(x, y, w, h, raw)
+            encoded.extend(pieces)
+            self.scores.extend([min(255, int(math.ceil(score)))] * len(pieces))
         payloads = []
         for i, (x, y, w, h, coding, data) in enumerate(encoded):
             if i == len(encoded) - 1:
@@ -1330,6 +1425,11 @@ class Streamer:
         regular = getattr(source, "frame_period", None) is not None
         base = period
         self.stride = 1
+        adaptive = regular and getattr(source, "adaptive", False)
+        self.quality = self.quality_max = 0
+        quality_changed = start
+        if adaptive:
+            source.min_change = 0
         cost = None                     # durée moyenne de préparation + envoi d'une image (s)
         target = None                   # instant (vidéo) de la prochaine image
 
@@ -1424,9 +1524,24 @@ class Streamer:
                 cost = spent if cost is None else 0.8 * cost + 0.2 * spent
                 if regular:
                     wanted = max(1, min(MAX_STRIDE, math.ceil(cost / base - 0.1)))
+                    floor = max(1, round(1 / (base * ADAPT_MIN_FPS)))     # une sur floor : ADAPT_MIN_FPS
                     if wanted > self.stride:
-                        self.stride = wanted
-                    elif wanted < self.stride and cost < (self.stride - 1) * base * 0.85:
+                        if adaptive and wanted > floor and self.quality < len(QUALITY_STEPS) - 1:
+                            # Assez d'images/s retirées : la qualité baisse d'un cran par seconde
+                            self.stride = max(self.stride, floor)
+                            if now - quality_changed >= 1.0:
+                                self.quality += 1
+                                self.quality_max = max(self.quality_max, self.quality)
+                                source.min_change = QUALITY_STEPS[self.quality]
+                                quality_changed = now
+                        else:
+                            self.stride = wanted
+                    elif self.quality > 0 and cost < self.stride * base * 0.6 and now - quality_changed >= 2.0:
+                        # De la marge : la qualité remonte d'abord, les images/s ensuite
+                        self.quality -= 1
+                        source.min_change = QUALITY_STEPS[self.quality]
+                        quality_changed = now
+                    elif self.quality == 0 and wanted < self.stride and cost < (self.stride - 1) * base * 0.85:
                         self.stride -= 1
                 target += self.stride * base
                 if report and now - last_report >= 1.0:
@@ -1441,6 +1556,8 @@ class Streamer:
                             load += f"  conv {u['convert_ms']:4.1f} ms/im"
                         if hasattr(source, "ahead"):
                             load += f"  avance {u['ahead_s']:4.1f} s"
+                    if self.quality:
+                        load += f"  qualité -{self.quality}"
                     print(f"\r  {(self.images - images_at_report) / span:5.1f} images/s  "
                           f"{(self.bytes - bytes_at_report) / 1024 / span:6.1f} Ko/s  "
                           f"{self.tiles} tuiles{load}   ", end="", flush=True)
@@ -1475,6 +1592,7 @@ class Streamer:
             "kbps": self.bytes / 1024 / max(sent_seconds, 1e-6),
             "summary": self.summary, "stopped": self.stopped, "interrupted": interrupted,
             "palettes": self.palettes, "skipped": self._skipped(source), "stride": self.stride,
+            "quality_max": getattr(self, "quality_max", 0), "held": getattr(source, "held", 0),
             "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
             "usage": self.usage_summary(),
         }
@@ -1487,6 +1605,10 @@ def print_result(result: dict, log) -> None:
     log(f"pi-sim : {result['images']} images, {result['tiles']} tuiles en {result['seconds']:.1f} s "
         f"({result['fps']:.1f} images/s, {result['kbps']:.1f} Ko/s)"
         + (f", {skipped} images sautées (une sur {result.get('stride', 1)} à la fin)" if skipped else ""))
+    if result.get("quality_max"):
+        log(f"         qualité baissée pour suivre la liaison : niveau {result['quality_max']} sur "
+            f"{len(QUALITY_STEPS) - 1} au plus (écart < {QUALITY_STEPS[result['quality_max']]}), "
+            f"{result.get('held', 0)} tuiles laissées de côté un moment")
     u = result.get("usage")
     if u:
         parts = [f"CPU {u['cpu_mean']:.0f} % en moyenne (max {u['cpu_max']:.0f} %)"]
