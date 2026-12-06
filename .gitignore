@@ -13,3 +13,8 @@ compile_commands.json
 .venv/
 .venv/
 .build-marker
+
+# pi-sim
+__pycache__/
+.pytest_cache/
+builds/simulator/
