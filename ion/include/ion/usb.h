@@ -31,6 +31,9 @@ bool isActive();
  * que le lien est actif. Renvoie true si des octets sont arrivés ou partis
  * (la boucle d'événements émet alors Ion::Events::LinkData). */
 bool service();
+/* true si un service() a vu de l'activité depuis le dernier appel (y compris
+ * ceux faits pendant l'attente de l'écran, Ion::Display::waitForVBlank). */
+bool takeActivity();
 /* Compteurs cumulés depuis start(), pour le banc de mesure : requêtes
  * ÉCRIRE/LIRE/ÉTAT reçues, passages de service() qui ont trouvé des
  * requêtes, et temps passé dans ces passages (ms). */

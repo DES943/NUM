@@ -8,6 +8,12 @@ void Window::redraw(bool force) {
   if (force) {
     markRectAsDirty(bounds());
   }
+  /* NUM : rien à dessiner, donc pas d'attente de l'écran. Sinon chaque
+   * événement (Ion::Events::LinkData toutes les quelques ms avec NUM Link)
+   * coûtait une image entière (16 à 25 ms) et la boucle tombait à ~40 Hz. */
+  if (!needsRedraw()) {
+    return;
+  }
   Ion::Display::waitForVBlank();
   View::redraw(bounds());
 }

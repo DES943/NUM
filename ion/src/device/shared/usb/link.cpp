@@ -24,6 +24,7 @@ static constexpr uint64_t k_hostTimeoutMs = 2000;
  * l'application (un jeu garde sa cadence ; l'hôte attend son tour). */
 static constexpr uint64_t k_serviceQuietMs = 1;
 static constexpr uint64_t k_serviceMaxMs = 4;
+static bool s_activity = false;   // pour takeActivity
 static unsigned int s_busyServices = 0;
 static unsigned int s_busyMs = 0;
 /* Énumération : Windows abandonne si le périphérique répond trop lentement
@@ -96,15 +97,16 @@ bool service() {
   }
   /* Câble branché mais pas encore configuré par le PC (câble rebranché,
    * pilote qui s'installe) : l'énumération demande des réponses rapides,
-   * on écoute donc plus longtemps (au prix d'un clavier un peu lent tant
-   * que le câble est branché sur un simple chargeur). */
+   * on écoute donc par tranches de 20 ms (la boucle d'événements revient
+   * entre deux tranches : le clavier reste utilisable, même sur un simple
+   * chargeur). */
   size_t received = s_device->fromHost()->length();
   size_t pending = s_device->toHost()->length();
   uint64_t start = Ion::Timing::millis();
   if (!s_device->isConfigured()) {
     do {
       s_device->poll();
-    } while (Ion::Timing::millis() - start < 100);
+    } while (Ion::Timing::millis() - start < 20);
   } else {
     uint32_t requests = s_device->requestCount();
     s_device->poll();
@@ -130,7 +132,15 @@ bool service() {
     }
   }
   // Activité : des octets sont arrivés, ou le PC a lu ce qui attendait
-  return s_device->fromHost()->length() > received || s_device->toHost()->length() < pending;
+  bool activity = s_device->fromHost()->length() > received || s_device->toHost()->length() < pending;
+  s_activity = s_activity || activity;
+  return activity;
+}
+
+bool takeActivity() {
+  bool activity = s_activity;
+  s_activity = false;
+  return activity;
 }
 
 void statistics(unsigned int * requests, unsigned int * busyServices, unsigned int * busyMs) {

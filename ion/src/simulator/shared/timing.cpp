@@ -20,5 +20,10 @@ void msleep(uint32_t ms) {
   SDL_Delay(ms);
 }
 
+void usleep(uint32_t us) {
+  // Résolution de SDL : la milliseconde (NUM : utilisé par getEvent)
+  msleep((us + 999) / 1000);
+}
+
 }
 }

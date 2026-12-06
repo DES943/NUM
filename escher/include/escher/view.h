@@ -80,6 +80,8 @@ private:
   virtual void layoutSubviews(bool force = false) {}
   virtual const Window * window() const;
   KDRect redraw(KDRect rect, KDRect forceRedrawRect = KDRectZero);
+  // Cette vue ou une de ses sous-vues a-t-elle quelque chose à redessiner ?
+  bool needsRedraw();
   KDPoint absoluteOrigin() const;
   KDRect absoluteVisibleFrame() const;
 

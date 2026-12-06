@@ -1,3 +1,4 @@
+#include <ion/usb.h>
 #include "display.h"
 #include <ion/display.h>
 #include <ion/timing.h>
@@ -80,8 +81,13 @@ bool waitForVBlank() {
         return true;
       }
     }
+    /* NUM Link : on sert la pile USB pendant l'attente (un jeu qui
+     * redessine à chaque image passe l'essentiel de son temps ici). Sans
+     * requête, service() ne fait qu'un passage. */
+    if (USB::Link::isActive()) {
+      USB::Link::service();
+    }
     currentTime = Timing::millis();
-    // TODO: sleep?
   }
   return false;
 }

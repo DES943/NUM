@@ -25,7 +25,8 @@ Event getPlatformEvent() {
   if (USB::Link::isActive()) {
     static bool sLinkActivity = false;
     static uint64_t sLastLinkData = 0;
-    sLinkActivity = USB::Link::service() || sLinkActivity;
+    USB::Link::service();
+    sLinkActivity = USB::Link::takeActivity() || sLinkActivity;
     uint64_t now = Timing::millis();
     uint64_t since = now - sLastLinkData;
     if ((sLinkActivity && since >= k_linkDataMinMs) || since >= k_linkDataTickMs) {

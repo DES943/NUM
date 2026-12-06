@@ -83,6 +83,22 @@ KDRect View::redraw(KDRect rect, KDRect forceRedrawRect) {
   return redrawnArea;
 }
 
+bool View::needsRedraw() {
+  if (window() == nullptr) {
+    return false;             // hors écran : redraw ne dessinerait rien
+  }
+  if (!m_dirtyRect.isEmpty()) {
+    return true;
+  }
+  for (uint8_t i = 0; i < numberOfSubviews(); i++) {
+    View * subview = this->subview(i);
+    if (subview != nullptr && subview->needsRedraw()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 View * View::subview(int index) {
   assert(index >= 0 && index < numberOfSubviews());
   View * subview = subviewAtIndex(index);

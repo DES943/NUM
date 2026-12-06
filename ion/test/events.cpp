@@ -24,3 +24,29 @@ QUIZ_CASE(ion_events_from_keyboard) {
   quiz_assert(Event(Key::EXE, false, true, true) == EXE);
   quiz_assert(Event(Key::EXE, true, true, true) == EXE);
 }
+
+#include "../src/shared/key_transitions.h"
+
+QUIZ_CASE(ion_events_key_press_survives_platform_events) {
+  /* NUM : avec la liaison ouverte, getEvent revient sans cesse sur
+   * LinkData. Une touche relevée à un appel et enfoncée au suivant doit
+   * quand même être vue (sinon Retour, Home et On/Off sont perdus). */
+  KeyTransitions transitions;
+  uint64_t home = static_cast<uint64_t>(State(Key::Home));
+  uint64_t back = static_cast<uint64_t>(State(Key::Back));
+  quiz_assert(transitions.observe(0) == 0);          // appel n : rien d'enfoncé
+  // getEvent rend LinkData ; appel n+1 : Home est déjà enfoncée
+  quiz_assert(transitions.observe(home) == home);
+  transitions.keyReported();
+  // Tenue enfoncée : pas répétée par cette voie (la répétition est à part)
+  quiz_assert(transitions.observe(home) == 0);
+  quiz_assert(transitions.observe(home) == 0);
+  // Relâchée, puis Retour enfoncée plusieurs appels plus tard
+  quiz_assert(transitions.observe(0) == 0);
+  quiz_assert(transitions.observe(0) == 0);
+  quiz_assert(transitions.observe(back) == back);
+  transitions.keyReported();
+  // Une touche tenue avant le tout premier appel n'est pas une pression
+  KeyTransitions fresh;
+  quiz_assert(fresh.observe(home) == 0);
+}

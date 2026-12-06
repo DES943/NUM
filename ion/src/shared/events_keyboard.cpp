@@ -3,17 +3,29 @@
 #include <ion/timing.h>
 #include <ion/usb.h>
 #include <assert.h>
+#include "key_transitions.h"
 
 namespace Ion {
 namespace Events {
 
-static bool sleepWithTimeout(int duration, int * timeout) {
-  if (*timeout >= duration) {
+static void sleep(int duration, bool busy) {
+  /* NUM : pendant la liaison, on attend sans changer la fréquence d'horloge
+   * (msleep la baisse puis la remonte à chaque appel : inutile pour des
+   * pauses de 1 ms). */
+  if (busy) {
+    Timing::usleep(duration * 1000);
+  } else {
     Timing::msleep(duration);
+  }
+}
+
+static bool sleepWithTimeout(int duration, int * timeout, bool busy = false) {
+  if (*timeout >= duration) {
+    sleep(duration, busy);
     *timeout -= duration;
     return false;
   } else {
-    Timing::msleep(*timeout);
+    sleep(*timeout, busy);
     *timeout = 0;
     return true;
   }
@@ -56,7 +68,8 @@ static inline Event innerGetEvent(int * timeout) {
   assert(*timeout > delayBeforeRepeat);
   assert(*timeout > delayBetweenRepeat);
   int time = 0;
-  uint64_t keysSeenUp = 0;
+  // Gardé d'un appel à l'autre : voir key_transitions.h
+  static KeyTransitions sKeyTransitions;
   uint64_t keysSeenTransitioningFromUpToDown = 0;
   /* NUM : le temps passé ici doit être décompté de timeout, sinon les
    * minuteurs de la RunLoop s'arrêtent quand des événements de plate-forme
@@ -72,12 +85,12 @@ static inline Event innerGetEvent(int * timeout) {
     }
 
     Keyboard::State state = Keyboard::scan();
-    keysSeenUp |= ~state;
-    keysSeenTransitioningFromUpToDown = keysSeenUp & state;
+    keysSeenTransitioningFromUpToDown = sKeyTransitions.observe(state);
 
     bool lock = isLockActive();
 
     if (keysSeenTransitioningFromUpToDown != 0) {
+      sKeyTransitions.keyReported();
       sEventIsRepeating = false;
       resetLongRepetition();
       didPressNewKey();
@@ -125,8 +138,9 @@ static inline Event innerGetEvent(int * timeout) {
     /* NUM Link : tant que la liaison est ouverte, on revient toutes les
      * millisecondes pour servir la pile USB (getPlatformEvent) ; une requête
      * du PC n'attend donc pas 10 ms. */
-    int step = USB::Link::isActive() ? 1 : 10;
-    if (sleepWithTimeout(step, timeout)) {
+    bool linkActive = USB::Link::isActive();
+    int step = linkActive ? 1 : 10;
+    if (sleepWithTimeout(step, timeout, linkActive)) {
       // Timeout occurred
       resetLongRepetition();
       return Events::None;

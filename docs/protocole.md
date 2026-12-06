@@ -425,7 +425,8 @@ service. Le protocole demande donc :
 - un appel de service **à chaque tour de la boucle d'événements** tant que le
   lien est ouvert (fait : quand la liaison est active, la boucle qui attend
   une touche tourne toutes les **1 ms** au lieu de 10, et sert la pile à
-  chaque tour) ;
+  chaque tour ; elle la sert aussi pendant l'attente de l'écran, et ne
+  l'attend plus quand il n'y a rien à dessiner) ;
 - un service **non bloquant** : sans requête, un seul passage dans la pile ;
   si une requête arrive, on continue tant que l'hôte en enchaîne ou qu'un
   transfert est en cours, et on s'arrête après 1 ms de calme, **4 ms au
@@ -502,6 +503,33 @@ chaque mesure en USB, les échanges par seconde, les requêtes et leur durée
 vues de `pi-sim`, les trames par requête, et le temps que la calculatrice
 passe à servir l'USB (§8.5) : de quoi confirmer le diagnostic sur la vraie
 calculatrice.
+
+**Boucle à 40 Hz et touches perdues (décembre 2026).** Mesuré ensuite sur la
+vraie calculatrice : le service USB ne tournait que ~40 fois par seconde
+(requêtes de 8 à 16 ms vues de `pi-sim`, PING 8 ms, canal 3 à 52 ms), et on
+ne pouvait plus quitter Discussion après le banc. Deux causes :
+
+1. **Attente de l'écran à chaque événement.** Escher redessine la fenêtre
+   après chaque événement traité, et `Window::redraw` attendait le VBlank
+   (16 à 25 ms) **même sans rien à dessiner**. Chaque `LinkData` coûtait
+   donc une image : la boucle tombait à ~40 Hz. Corrections : pas d'attente
+   ni de dessin quand aucune vue n'a de zone à redessiner
+   (`View::needsRedraw`) ; pendant l'attente du VBlank (quand il y a
+   vraiment à dessiner, Pong à chaque image), Ion sert la pile USB
+   (`Ion::USB::Link::takeActivity` remonte l'activité vue pendant cette
+   attente). Les pauses de 1 ms de la boucle d'événements sont des attentes
+   actives (`msleep` baisse puis remonte la fréquence d'horloge à chaque
+   appel).
+2. **Touches perdues.** La boucle d'événements ne voyait une touche que si
+   elle la trouvait relevée puis enfoncée **dans le même appel** de
+   `getEvent` ; sa mémoire repartait de zéro à chaque appel. Avec un
+   `LinkData` toutes les quelques ms (et le battement de 16 ms même liaison
+   perdue), une touche enfoncée entre deux appels n'était jamais vue :
+   Retour, Home et On/Off restaient sans effet. Correction : cette mémoire
+   (`Ion::Events::KeyTransitions`) survit d'un appel à l'autre jusqu'à ce
+   qu'une touche soit rapportée (test `ion_events_key_press_survives_platform_events`).
+   Le service en attente d'énumération (câble sur un chargeur) écoute par
+   tranches de 20 ms au lieu de 100.
 
 **Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
 64 octets en Full Speed) pour plus de débit. Le format des trames ne change
