@@ -29,9 +29,10 @@ import math
 import os
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from concurrent.futures import TimeoutError as FutureTimeout
 
-from . import meter
+from . import fastconv, meter
 from .numv import NumvTiles
 from .video import (FORMATS, LAST_OF_IMAGE, FileSource, PilConverter, Tiler, VideoError, _pil, display_name)
 
@@ -119,8 +120,13 @@ class Converted:
         self.play_ms = 0                # où en est la lecture (fenêtre glissante, avance)
         self.images = 0
         self.convert_ms = 0.0           # décodage + conversion d'une image, moyenne glissante
-        self.crop = None
+        self.crop = None                # sur les images réduites (NativeConverter)
+        self.crop_source = None         # en pixels de la source (filtres ffmpeg)
         self.crop_decided = False
+        self.stage_s = dict.fromkeys(fastconv.STAGES, 0.0)   # temps par étape (s, tous processus)
+        self.stage_images = 0
+        self.workers = 0                # processus de conversion (0 : ce fil)
+        self.throughput = 0.0           # images converties par seconde, tous processus
         self.started = time.monotonic()
         self.finished = None
 
@@ -257,11 +263,136 @@ class Converter(threading.Thread):
             if not samples or image is not samples[-1][0]:
                 samples.append((image, image.convert("L")))
         self.entry.crop = crop_box([gray for _, gray in samples])
+        if self.entry.crop is not None and samples:
+            try:
+                self.entry.crop_source = fastconv.scale_crop(self.entry.crop, samples[0][0].size,
+                                                             fastconv.source_size(self.entry.path))
+            except Exception:           # pas PyAV : recadrage par Pillow seulement
+                self.entry.crop_source = None
         self.entry.crop_decided = True
         if self.entry.crop:
             self.log(f"{self.entry.name} : bandes noires retirées, image gardée {self.entry.crop}")
 
     def _convert(self):
+        entry = self.entry
+        if fastconv.usable(entry.path):
+            try:
+                self._convert_chunks()
+                return
+            except Exception as error:      # filtre refusé, DLL… : l'ancien chemin
+                if self.stop_event.is_set() or entry.images > 0:
+                    raise
+                self.log(f"conversion rapide impossible ({error}) : conversion par Pillow")
+        self._convert_frames()
+
+    def _convert_chunks(self):
+        """Vraie vidéo : filtres ffmpeg (fastconv), morceaux d'une image clé
+        de la source à une autre (2 s au moins). Le premier est converti ici,
+        image par image (la lecture part vite) ; les suivants en même temps
+        par les processus de conversion, remis dans l'ordre."""
+        entry, fps = self.entry, self.entry.fps
+        start = self.start_s
+        if not entry.crop_decided:
+            source = self._source(NativeConverter(entry.fmt))
+            if source.duration and not entry.duration:
+                entry.duration = source.duration
+            if start > 0:
+                source.seek(start)
+            self._decide_crop(source, start)
+        executor = self.cache.executor() if self.cache is not None else None
+        workers = self.cache.workers if executor is not None else 0
+        entry.workers = workers
+        number = int(round(start * fps))
+        with entry.lock:
+            entry.start_ms = entry.converted_ms = int(number * 1000 / fps)
+        last_n = int(math.ceil((entry.duration + 1.0) * fps)) if entry.duration else 1 << 30
+        probe = fastconv.KeyframeProbe(entry.path)
+        began = time.perf_counter()
+
+        def plan(n0):
+            """Fin du morceau qui commence à n0 : la première image clé à
+            2 s au moins (toute la fin s'il n'y en a plus)."""
+            key = probe.next_after(n0 / fps + fastconv.CHUNK_SECONDS)
+            n1 = fastconv.first_frame_at(key, fps) if key is not None else last_n
+            return max(n1, n0 + 1)
+
+        def job(n0, n1, threads):
+            return {"path": entry.path, "format": entry.fmt.name, "fps": fps, "delta": entry.delta,
+                    "dither": entry.dither, "crop": entry.crop_source, "n0": n0, "n1": n1,
+                    "threads": threads, "limit_cpu": self.limit_cpu}
+
+        def account(result):
+            for stage, seconds in result["times"].items():
+                entry.stage_s[stage] += seconds
+            entry.stage_images += result.get("images", len(result["records"]))
+            if entry.stage_images:
+                # Coût d'une image sur un cœur (CONSO), et débit réel de tous les processus
+                entry.convert_ms = sum(entry.stage_s.values()) * 1000 / entry.stage_images
+                entry.throughput = entry.stage_images / max(1e-6, time.perf_counter() - began)
+
+        inflight = deque()              # (futur, n1)
+        try:
+            n1 = plan(number)
+            first = (number, n1)
+            number = n1
+            # Les processus commencent les morceaux suivants pendant que ce fil fait le premier
+            while executor is not None and number < last_n and len(inflight) < workers:
+                n1 = plan(number)
+                inflight.append((executor.submit(fastconv.convert_chunk, job(number, n1, 1)), n1))
+                number = n1
+            emitted = [0]
+
+            def emit(record):
+                entry.add(record, bool(record[1] & 1))
+                emitted[0] += 1
+                self._wait_room()
+            result = fastconv.convert_chunk(job(*first, 0 if executor is None else 2), emit=emit,
+                                            stop=self.stop_event.is_set)
+            result["images"] = emitted[0]
+            entry.advance(int(first[1] * 1000 / fps))
+            account(result)
+            ended = result["ended"]
+            while not self.stop_event.is_set() and not ended:
+                if executor is None:
+                    if number >= last_n:
+                        break
+                    n1 = plan(number)
+                    mark = emitted[0]
+                    result = fastconv.convert_chunk(job(number, n1, 0), emit=emit, stop=self.stop_event.is_set)
+                    result["images"] = emitted[0] - mark
+                    number = n1
+                else:
+                    if not inflight:
+                        break
+                    future, n1 = inflight.popleft()
+                    while True:
+                        try:
+                            result = future.result(timeout=0.1)
+                            break
+                        except FutureTimeout:
+                            if self.stop_event.is_set():
+                                return
+                    for record in result["records"]:
+                        entry.add(record, bool(record[1] & 1))
+                    # Le suivant part dès qu'une place se libère
+                    if number < last_n:
+                        self._wait_room()
+                        n_next = plan(number)
+                        inflight.append((executor.submit(fastconv.convert_chunk, job(number, n_next, 1)), n_next))
+                        number = n_next
+                entry.advance(int(n1 * 1000 / fps))
+                account(result)
+                ended = result["ended"]
+        finally:
+            probe.close()
+            for future, _ in inflight:
+                future.cancel()
+        if self.stop_event.is_set():
+            return
+        if entry.duration and entry.converted_ms > entry.duration * 1000:
+            entry.converted_ms = int(entry.duration * 1000)
+
+    def _convert_frames(self):
         entry, fmt, fps = self.entry, self.entry.fmt, self.entry.fps
         native = NativeConverter(fmt)
         source = self._source(native)
@@ -337,7 +468,7 @@ class Cache:
     """Vidéos converties, en mémoire, de la plus ancienne à la plus récente
     (lecture = la plus récente). Une seule conversion à la fois."""
 
-    def __init__(self, limit_mb=None, limit_cpu=1.0, log=print):
+    def __init__(self, limit_mb=None, limit_cpu=1.0, log=print, workers=None):
         self.limit_mb = limit_mb or meter.default_cache_mb()
         self.limit_bytes = self.limit_mb * meter.MB
         self.limit_cpu = limit_cpu
@@ -345,6 +476,54 @@ class Cache:
         self.lock = threading.RLock()
         self.entries = OrderedDict()    # clé -> Converted
         self.converter = None
+        # Processus de conversion (vraies vidéos) ; 0 : tout dans le fil de conversion
+        self.workers = fastconv.default_workers() if workers is None else max(0, workers)
+        self._executor = None
+
+    def executor(self):
+        """Les processus de conversion, démarrés à la première vidéo (ou par
+        start_workers) ; None s'il n'en faut pas ou s'ils ne démarrent pas."""
+        if self.workers < 1:
+            return None
+        if self._executor is None:
+            try:
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                self._executor = ProcessPoolExecutor(max_workers=self.workers,
+                                                     mp_context=multiprocessing.get_context("spawn"))
+            except (OSError, ImportError, ValueError) as error:
+                self.log(f"processus de conversion impossibles ({error}) : un seul fil")
+                self.workers = 0
+                return None
+        return self._executor
+
+    def start_workers(self):
+        """Démarre les processus tout de suite (Python, PyAV : ~0,5 s chacun
+        sur un Pi), pour que la première vidéo n'attende pas."""
+        executor = self.executor()
+        if executor is None:
+            return
+        try:
+            for future in [executor.submit(fastconv.ping) for _ in range(self.workers)]:
+                future.result(timeout=60)
+        except Exception as error:
+            self.log(f"processus de conversion indisponibles ({error}) : un seul fil")
+            self._shutdown()
+            self.workers = 0
+
+    def worker_pids(self):
+        """Pid des processus de conversion (pour la charge : CPU, mémoire)."""
+        executor = self._executor
+        processes = getattr(executor, "_processes", None) if executor is not None else None
+        try:
+            return list(processes.keys()) if processes else []
+        except RuntimeError:
+            return []
+
+    def _shutdown(self):
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self._executor = None
 
     @property
     def bytes(self):
@@ -413,7 +592,7 @@ class Cache:
         new = Converted(entry.key, entry.path, entry.fmt, entry.fps, entry.delta, entry.dither)
         new.partial = start_s > 0       # ne commence pas au début : pas gardée telle quelle
         new.duration = entry.duration
-        new.crop, new.crop_decided = entry.crop, entry.crop_decided
+        new.crop, new.crop_decided, new.crop_source = entry.crop, entry.crop_decided, entry.crop_source
         new.play_ms = int(start_s * 1000)
         new.start_ms = new.converted_ms = int(int(round(start_s * entry.fps)) * 1000 / entry.fps)
         with self.lock:
@@ -441,6 +620,7 @@ class Cache:
 
     def close(self):
         self._stop_converter()
+        self._shutdown()
 
 
 class MemoryTiles(NumvTiles):

@@ -1,0 +1,160 @@
+"""Conversion rapide (fastconv) : filtres ffmpeg, morceaux sur plusieurs
+processus, images clés de la source, charge des processus."""
+
+import os
+import time
+
+import pytest
+
+from pisim import convert, fastconv, meter, video
+from pisim.video import FORMATS
+
+Image = pytest.importorskip("PIL.Image")
+av = pytest.importorskip("av")
+pytest.importorskip("lz4")
+
+
+def make_video(path, seconds=4, fps=30, gop=30, size=(320, 180), band=30):
+    """Vidéo MPEG-4 : bandes noires en haut et en bas, carré qui bouge,
+    fond qui change de teinte ; une image clé toutes les gop images."""
+    try:
+        container = av.open(path, "w")
+        stream = container.add_stream("mpeg4", rate=fps)
+    except Exception as error:      # encodeur absent de ce PyAV
+        pytest.skip(f"encodeur mpeg4 indisponible : {error}")
+    stream.width, stream.height, stream.pix_fmt = size[0], size[1], "yuv420p"
+    stream.codec_context.gop_size = gop
+    stream.codec_context.bit_rate = 2_000_000
+    for i in range(seconds * fps):
+        image = Image.new("RGB", size, (0, 0, 0))
+        image.paste(Image.new("RGB", (size[0], size[1] - 2 * band), (40 + i * 3 % 150, 90, 160)), (0, band))
+        image.paste(Image.new("RGB", (24, 24), (250, 250, 250)), (10 + 4 * i % (size[0] - 40), size[1] // 2 - 12))
+        for packet in stream.encode(av.VideoFrame.from_image(image)):
+            container.mux(packet)
+    for packet in stream.encode():
+        container.mux(packet)
+    container.close()
+    return path
+
+
+@pytest.fixture(scope="module")
+def clip(tmp_path_factory):
+    return make_video(str(tmp_path_factory.mktemp("fast") / "clip.mp4"))
+
+
+def wait(entry, condition, timeout=60.0):
+    end = time.monotonic() + timeout
+    while not condition() and time.monotonic() < end:
+        with entry.lock:
+            entry.lock.wait(0.05)
+    assert condition()
+
+
+def test_usable_and_keyframes(clip, tmp_path):
+    assert fastconv.usable(clip)
+    gif = tmp_path / "a.gif"
+    Image.new("RGB", (8, 8)).save(gif)
+    assert not fastconv.usable(str(gif))
+    probe = fastconv.KeyframeProbe(clip)
+    try:
+        assert probe.next_after(0.0) == pytest.approx(0.0)
+        assert probe.next_after(0.5) == pytest.approx(1.0)
+        assert probe.next_after(2.1) == pytest.approx(3.0)
+        assert probe.next_after(3.5) is None
+    finally:
+        probe.close()
+    assert fastconv.first_frame_at(1.0, 15) == 15 and fastconv.first_frame_at(0.0, 15) == 0
+    assert fastconv.scale_crop((0, 15, 160, 75), (160, 90), (320, 180)) == (0, 30, 320, 150)
+
+
+@pytest.mark.parametrize("name", ["320x240-16bits", "160x120-yuv420"])
+def test_filter_matches_pillow(clip, name):
+    """Même image que l'ancien chemin (Pillow), aux arrondis près."""
+    fmt = FORMATS[name]
+    container = av.open(clip)
+    stream = container.streams.video[0]
+    frame = next(container.decode(stream))
+    graph = fastconv.build_graph(av, stream, fmt, (0, 30, 320, 150))
+    graph.push(frame)
+    fast = fastconv.frame_bytes(graph.pull(), fmt)
+    container.close()
+    assert len(fast) == fmt.frame_size
+    image = video._fit(frame.to_image().crop((0, 30, 320, 150)), fmt.width, fmt.height, Image)
+    slow = video.PilConverter(fmt).convert(image)
+    if fmt.yuv:
+        diffs = [abs(a - b) for a, b in zip(fast[:fmt.width * fmt.height], slow[:fmt.width * fmt.height])]
+    else:
+        def channels(data):
+            values = [data[i] | data[i + 1] << 8 for i in range(0, len(data), 2)]
+            return [v >> 11 for v in values] + [(v >> 5) & 63 for v in values] + [v & 31 for v in values]
+        diffs = [abs(a - b) for a, b in zip(channels(fast), channels(slow))]
+    assert sum(diffs) / len(diffs) < 3
+    # Bandes noires retirées : agrandie à 320 de large sans déformer (16:9 recadré à 320 × 120 -> 320 × 120)
+    if not fmt.yuv:
+        first_row = fast[:fmt.width * 2]
+        middle_row = fast[fmt.width * 2 * (fmt.height // 2):fmt.width * 2 * (fmt.height // 2 + 1)]
+        assert first_row == bytes(len(first_row))           # bande noire ajoutée (pad)
+        assert middle_row != bytes(len(middle_row))
+
+
+def test_chunks_join_like_one_run(clip):
+    job = {"path": clip, "format": "160x120-16bits", "fps": 15, "delta": True, "dither": "bayer",
+           "crop": (0, 30, 320, 150), "threads": 1}
+    whole = fastconv.convert_chunk(dict(job, n0=0, n1=60))
+    assert whole["ended"] and len(whole["records"]) == 60
+    assert whole["records"][0][1] & 1 and whole["records"][15][1] & 1
+    a = fastconv.convert_chunk(dict(job, n0=0, n1=30))
+    b = fastconv.convert_chunk(dict(job, n0=30, n1=60))
+    assert not a["ended"]
+    joined = a["records"] + b["records"]
+    assert [r[0] for r in joined] == [r[0] for r in whole["records"]]
+    assert b["records"][0][1] & 1                           # chaque morceau commence par une image clé
+    # Image clé : mêmes tuiles qu'en une seule fois
+    assert b["records"][0][2] == whole["records"][30][2]
+    stages = whole["times"]
+    assert set(stages) == set(fastconv.STAGES) and stages["décodage"] > 0 and stages["filtre"] > 0
+    # Émis au fur et à mesure, et interrompu
+    seen = []
+    result = fastconv.convert_chunk(dict(job, n0=0, n1=60), emit=seen.append, stop=lambda: len(seen) >= 10)
+    assert len(seen) == 10 and result["records"] == []
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_cache_converts_with_processes(clip, workers):
+    cache = convert.Cache(50, log=lambda _: None, workers=workers)
+    cache.start_workers()
+    try:
+        entry, _ = cache.open(clip, "320x240-palette", 15, True, "bayer", 4.0)
+        wait(entry, lambda: entry.complete or entry.error is not None)
+        assert entry.error is None
+        assert entry.images == 60 and entry.crop_source == (0, 30, 320, 150)
+        assert entry.workers == workers and entry.convert_ms > 0
+        assert sum(entry.stage_s.values()) > 0
+        times = [r[0] for r in entry.records]
+        assert times == sorted(times) and times[0] == 0
+        assert all(r[3] is not None for r in entry.records if r[1] & 1)    # palette sur chaque image clé
+        if workers:
+            pids = cache.worker_pids()
+            assert pids
+            m = meter.ProcessMeter(children=cache.worker_pids)
+            m.sample()
+            usage = meter.child_usage(pids[0])
+            assert usage is None or usage[0] >= 0
+        # Lecture : comme une conversion d'un seul fil
+        tiles = convert.MemoryTiles(cache, entry)
+        count = 0
+        t = 0.0
+        while (payloads := tiles.payloads_at(t)) is not None:
+            count += bool(payloads)
+            t = round(t + 1 / 15, 4)
+        assert count == 60
+        tiles.close()
+    finally:
+        cache.close()
+
+
+def test_profile_runs(clip):
+    lines = []
+    assert fastconv.profile(clip, ["160x120-16bits"], fps=15, seconds=2, workers=1, log=lines.append) == 0
+    text = "\n".join(lines)
+    assert "avant :" in text and "après :" in text and "jouable" in text

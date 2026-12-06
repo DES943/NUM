@@ -123,13 +123,98 @@ def _mach_resident_size():
     return info.resident_size
 
 
+def _mach_timebase():
+    import ctypes
+    import ctypes.util
+
+    class Timebase(ctypes.Structure):
+        _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    info = Timebase()
+    libc.mach_timebase_info(ctypes.byref(info))
+    return info.numer / info.denom if info.denom else 1.0
+
+
+_TIMEBASE = None
+
+
+def child_usage(pid):
+    """(secondes de CPU, mémoire résidente en octets) d'un autre processus
+    (les processus de conversion), ou None."""
+    global _TIMEBASE
+    try:
+        if os.path.exists(f"/proc/{pid}/stat"):
+            with open(f"/proc/{pid}/stat") as f:
+                fields = f.read().rsplit(")", 1)[1].split()
+            ticks = os.sysconf("SC_CLK_TCK")
+            cpu = (int(fields[11]) + int(fields[12])) / ticks          # utime, stime
+            with open(f"/proc/{pid}/statm") as f:
+                rss = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+            return cpu, rss
+        import ctypes
+        if sys.platform == "win32":
+            from ctypes import wintypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000 | 0x0010, False, pid)  # QUERY_LIMITED_INFORMATION, VM_READ
+            if not handle:
+                return None
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                    return None
+                cpu = sum((t.dwHighDateTime << 32 | t.dwLowDateTime) for t in times[2:]) / 1e7
+                counters = (ctypes.c_size_t * 10)()
+                size = ctypes.sizeof(counters) + 8
+                buffer = ctypes.create_string_buffer(size)
+                ctypes.memmove(buffer, ctypes.byref(ctypes.c_uint32(size)), 4)
+                rss = None
+                if ctypes.windll.psapi.GetProcessMemoryInfo(handle, buffer, size):
+                    rss = ctypes.c_size_t.from_buffer(buffer, 8 + ctypes.sizeof(ctypes.c_size_t)).value
+                return cpu, rss
+            finally:
+                kernel32.CloseHandle(handle)
+        if sys.platform == "darwin":
+            import ctypes.util
+
+            class TaskInfo(ctypes.Structure):
+                _fields_ = [("virtual_size", ctypes.c_uint64), ("resident_size", ctypes.c_uint64),
+                            ("total_user", ctypes.c_uint64), ("total_system", ctypes.c_uint64),
+                            ("threads_user", ctypes.c_uint64), ("threads_system", ctypes.c_uint64),
+                            ("policy", ctypes.c_int32), ("faults", ctypes.c_int32),
+                            ("pageins", ctypes.c_int32), ("cow_faults", ctypes.c_int32),
+                            ("messages_sent", ctypes.c_int32), ("messages_received", ctypes.c_int32),
+                            ("syscalls_mach", ctypes.c_int32), ("syscalls_unix", ctypes.c_int32),
+                            ("csw", ctypes.c_int32), ("threadnum", ctypes.c_int32),
+                            ("numrunning", ctypes.c_int32), ("priority", ctypes.c_int32)]
+            libproc = ctypes.CDLL(ctypes.util.find_library("proc"))
+            info = TaskInfo()
+            PROC_PIDTASKINFO = 4
+            if libproc.proc_pidinfo(pid, PROC_PIDTASKINFO, ctypes.c_uint64(0), ctypes.byref(info),
+                                    ctypes.sizeof(info)) != ctypes.sizeof(info):
+                return None
+            if _TIMEBASE is None:
+                _TIMEBASE = _mach_timebase()
+            return (info.total_user + info.total_system) * _TIMEBASE / 1e9, info.resident_size
+    except (OSError, ValueError, AttributeError, IndexError):
+        return None
+    return None
+
+
 class ProcessMeter:
     """CPU et mémoire de pi-sim, mesurés à chaque sample() depuis le
     précédent ; garde moyenne et maximums pour le bilan."""
 
-    def __init__(self, clock=time.monotonic, cpu=time.process_time, memory=None):
-        self._clock, self._cpu = clock, cpu
+    def __init__(self, clock=time.monotonic, cpu=time.process_time, memory=None, children=None):
+        """children : fonction qui donne les pid des processus de conversion,
+        comptés avec pi-sim (CPU et mémoire)."""
+        self._clock = clock
+        self._own_cpu = cpu
         self._memory = memory or process_memory
+        self._children = children
+        self._child_cpu = {}            # pid -> dernières secondes de CPU vues
+        self._child_total = 0.0         # CPU cumulé des processus de conversion
+        self._child_rss = 0
+        self._cpu = lambda: self._own_cpu() + self._child_total
         self._wall0 = self._last_wall = clock()
         self._cpu0 = self._last_cpu = cpu()
         self.cpu_percent = 0.0          # dernier échantillon
@@ -137,8 +222,26 @@ class ProcessMeter:
         self.memory = None              # octets, dernier échantillon
         self.memory_max = 0
 
+    def _poll_children(self):
+        if self._children is None:
+            return
+        rss = 0
+        for pid in self._children() or ():
+            usage = child_usage(pid)
+            if usage is None:
+                continue
+            cpu, memory = usage
+            previous = self._child_cpu.get(pid)
+            if previous is not None and cpu >= previous:
+                self._child_total += cpu - previous
+            self._child_cpu[pid] = cpu
+            rss += memory or 0
+        self._child_rss = rss
+
     def sample(self):
-        """(CPU % depuis l'échantillon précédent, mémoire en octets ou None)."""
+        """(CPU % depuis l'échantillon précédent, mémoire en octets ou None) ;
+        processus de conversion compris."""
+        self._poll_children()
         wall, cpu = self._clock(), self._cpu()
         span = wall - self._last_wall
         if span > 0:
@@ -146,6 +249,8 @@ class ProcessMeter:
             self.cpu_max = max(self.cpu_max, self.cpu_percent)
         self._last_wall, self._last_cpu = wall, cpu
         self.memory = self._memory()
+        if self.memory and self._child_rss:
+            self.memory += self._child_rss
         if self.memory:
             self.memory_max = max(self.memory_max, self.memory)
         return self.cpu_percent, self.memory

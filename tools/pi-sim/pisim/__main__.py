@@ -21,6 +21,8 @@ video FICHIER [--loop] : envoyer une vidéo, un GIF, un PNG animé, un .numv
   --fps, --dither none|bayer|fs (formats palette).
 prepare VIDÉO -o FICHIER.numv [--format] [--fps] : convertir une fois en
   tuiles (.numv), lisible ensuite sans décodeur.
+profile VIDÉO [--formats …] [--fps 15] [--seconds 10] [--workers N] : temps
+  de conversion par étape, avant/après, et images/s atteintes ici.
 
 Console de chat : chaque ligne tapée part sur le canal 2 (port chat). Les
 messages reçus s'affichent. Commandes : /ls [ext], /send FICHIER [NOM],
@@ -223,8 +225,9 @@ def run_library(args) -> int:
     # Fichiers vérifiés avant de chercher la calculatrice
     if library.check_library(books, _log) != 0:
         return 1
-    cache = convert.Cache(args.cache_mo, args.limiter_cpu, _log)
-    _log(f"conversion à la demande : {cache.describe()}"
+    cache = convert.Cache(args.cache_mo, args.limiter_cpu, _log, workers=args.workers)
+    cache.start_workers()
+    _log(f"conversion à la demande : {cache.describe()}, {cache.workers} processus de conversion"
          + (f", processeur {args.limiter_cpu:g} fois plus lent (--limiter-cpu)" if args.limiter_cpu > 1 else ""))
     link, session = _open(args.link, args.host, args.port)
     try:
@@ -427,8 +430,20 @@ def main(argv=None) -> int:
     books.add_argument("--cache-mo", type=int, default=None,
                        help="mémoire des vidéos converties, en Mo (par défaut 200, ou le quart de la "
                             "mémoire disponible si c'est moins)")
+    books.add_argument("--workers", type=int, default=None, metavar="N",
+                       help="processus de conversion des vidéos (par défaut : cœurs - 1, 4 au plus ; "
+                            "0 : un seul fil)")
     books.add_argument("--limiter-cpu", type=float, default=1.0, metavar="N",
                        help="conversion N fois plus lente, pour simuler un Pi Zero 2 W sur un PC (6 à 10)")
+    profiling = sub.add_parser("profile", help="où part le temps de conversion d'une vidéo, avant/après, "
+                                               "et ce qui est jouable ici")
+    profiling.add_argument("file", metavar="VIDÉO")
+    profiling.add_argument("--formats", default="160x120-16bits,320x240-16bits,320x240-yuv420,160x120-palette",
+                           help="formats mesurés, séparés par des virgules, ou « all »")
+    profiling.add_argument("--fps", type=int, default=15, help="images par seconde visées (15)")
+    profiling.add_argument("--seconds", type=float, default=10.0, help="durée convertie par mesure (10)")
+    profiling.add_argument("--workers", type=int, default=None, metavar="N",
+                           help="processus de conversion (par défaut : cœurs - 1, 4 au plus)")
     preparing = sub.add_parser("prepare", parents=[dither_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
     preparing.add_argument("file", metavar="VIDÉO")
     preparing.add_argument("-o", "--output", metavar="FICHIER.numv",
@@ -453,6 +468,14 @@ def main(argv=None) -> int:
 def _dispatch(args) -> int:
     if args.command == "library":
         return run_library(args)
+    if args.command == "profile":
+        from . import fastconv
+        formats = list(video.FORMATS) if args.formats == "all" else [f.strip() for f in args.formats.split(",")]
+        unknown = [f for f in formats if f not in video.FORMATS]
+        if unknown:
+            _log(f"formats inconnus : {', '.join(unknown)} ({', '.join(video.FORMATS)})")
+            return 2
+        return fastconv.profile(args.file, formats, args.fps, args.seconds, args.workers, _log)
     if args.command == "prepare":
         return run_prepare(args)
     if args.command in ("video", "stream"):

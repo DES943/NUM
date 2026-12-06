@@ -1232,13 +1232,31 @@ réglages illisibles valent les valeurs par défaut.
 - Sans bibliothèque (ni ENTRÉE ni FIN DE LISTE), la calculatrice affiche
   l'écran d'attente ; des tuiles sans DÉBUT y démarrent un flux.
 
-**Conversion à la demande** (`pisim/convert.py`) : à LIRE avec réglages,
-pi-sim convertit la source selon ces réglages, dans un fil à part (l'envoi
-USB reste dans le fil principal) :
+**Conversion à la demande** (`pisim/convert.py`, `pisim/fastconv.py`) : à
+LIRE avec réglages, pi-sim convertit la source selon ces réglages, hors du
+fil USB :
 
-- Décodage réduit tout de suite à au plus 2 fois la taille du format
-  (PyAV : `to_image(largeur, hauteur)` ; ffmpeg : `scale` + `pad`) ; un GIF
-  garde ses index.
+- **Vraie vidéo lisible par PyAV** (`fastconv`) : recadrage, mise à
+  l'échelle et couleurs en une passe par le moteur C de ffmpeg (graphe de
+  filtres libavfilter/libswscale : `crop`, `scale` bilinéaire aux
+  proportions gardées, plage complète pour le YUV comme JPEG, `pad` noir,
+  puis `format` `rgb565le`, `yuv420p` ou `rgb24` ; ce dernier pour les
+  formats palette, quantifiés ensuite par Pillow). Les octets sortent au
+  format de la calculatrice ; restent en Python la découpe en tuiles et la
+  comparaison delta (LZ4 en C).
+- **Plusieurs processus** (`--workers N`, par défaut le nombre de cœurs
+  moins un, 4 au plus : 3 sur un Pi Zero 2 W ; `0` : un seul fil) : la
+  vidéo est coupée en morceaux qui commencent sur une image clé de la
+  source (première image clé à 2 s au moins de la précédente, trouvée par
+  un seek sans décoder ; sinon chaque processus décoderait aussi tout ce
+  qui précède son morceau dans le GOP). Le premier morceau est converti
+  dans le fil de conversion, image par image (la lecture part vite), les
+  suivants en même temps par les processus (« spawn », démarrés au
+  lancement de `library`), remis dans l'ordre. Une source avec très peu
+  d'images clés (une toutes les 8 s ou plus) se parallélise mal.
+- Autres sources (GIF, PNG animés, PyAV absent : ffmpeg en ligne de
+  commande) : l'ancien chemin, un seul fil (décodage réduit à au plus
+  2 fois la taille du format, Pillow ensuite) ; un GIF garde ses index.
 - Bandes noires : 8 images des 2 premières secondes, en niveaux de gris ;
   la boîte qui contient tout ce qui dépasse 24/255 est gardée si elle
   retire au moins 3 % de l'image. Puis agrandissement maximal sans
@@ -1267,8 +1285,14 @@ USB reste dans le fil principal) :
   plus grosse que tout le cache est lue en fenêtre glissante : 5 s gardées
   derrière la lecture, au plus ~10 s devant, et elle n'est pas gardée.
 - `--limiter-cpu N` : la conversion dort N − 1 fois le temps qu'elle a
-  pris, pour voir sur un PC ce que ferait un processeur N fois plus lent
-  (Pi Zero 2 W : de l'ordre de 6 à 10).
+  pris (dans chaque processus), pour voir sur un PC ce que ferait un
+  processeur N fois plus lent (Pi Zero 2 W : de l'ordre de 6 à 10).
+- `python -m pisim profile VIDÉO [--formats …] [--fps 15] [--seconds 10]
+  [--workers N]` : ms par image et par étape sur un cœur, ancien chemin
+  (décodage, vers RGB, recadrage, échelle, couleurs, tuiles, LZ4) et
+  nouveau (décodage, filtre, palette, tuiles, LZ4), puis images/s
+  atteintes sur un cœur et avec tous les processus, et « jouable ? »
+  (au moins 1,2 fois les images/s visées).
 - Calculatrice d'avant les réglages (LIRE sans réglages) : conversion en
   direct comme avant, dans le format écrit dans le nom du fichier.
 
@@ -1278,12 +1302,44 @@ fils du processus, donc plus de 100 % sur plusieurs cœurs) ; mémoire du
 processus sans psutil (Windows : `GetProcessMemoryInfo` par ctypes ;
 Linux : `VmRSS` de `/proc/self/status` ; macOS : `task_info` par ctypes,
 sinon le pic `ru_maxrss`) ; taille du cache ; décodage + conversion par
-image (conversion à la demande : celle du fil de conversion ; conversion
-en direct : `payloads_at`) ; avance de la conversion sur la lecture
+image sur un cœur (conversion à la demande : somme des étapes, tous
+processus ; conversion en direct : `payloads_at`) ; CPU et mémoire
+comptent les processus de conversion (`/proc/PID` sous Linux,
+`GetProcessTimes` sous Windows, `proc_pidinfo` sous macOS) ; avance de la conversion sur la lecture
 (ce qui reste à lire quand tout est converti). pi-sim l'affiche sur sa
 ligne de progression et dans son bilan ; `stream --bench` et
 `library --bench` l'ajoutent au tableau (CPU Pi, mém, conv) ; `bench`
 donne CPU et mémoire après chaque mesure.
+
+**Mesures** (calculatrice réelle, Windows, liaison bulk, avant
+`fastconv` : conversion dans un seul fil ; `library --bench`, 15 i/s visés
+sauf sources à 30 i/s) :
+
+| Source | Format | i/s | Sautées | Ko/s | Décodage calc. (ms/image) | Conv. pi-sim (ms/image) | CPU pi-sim |
+|---|---|---|---|---|---|---|---|
+| Enregistrement d'écran (peu de mouvement, 30 i/s) | 160x120-16bits | 29,9 | | | | 5,5 | 225 % |
+| | 320x240-16bits | 22,8 | 71 | | | 21,7 | |
+| | 320x240-yuv420 | 21,0 | | | | 23,7 | |
+| Film (beaucoup de mouvement, 30 i/s) | 160x120-16bits | 18,4 | 114 | 320 | | 10,2 | |
+| | 320x240-16bits | 5,2 | 246 | 308 | 16,6 | 32,7 | 111 % |
+| | 320x240-yuv420 | 6,0 | | | 29,8 | 31,1 | |
+| Échantillons 160x120 agrandis en 320x240 | 16 bits | 4–7 | | | 15–19 | | |
+| | YUV | 4–7 | | | 37–40 | | |
+
+`--limiter-cpu 8` (Pi simulé) : 320x240-16bits à 297 ms/image, 2,7 i/s,
+26 s de préparation ; 160x120 pas jouable non plus. Conclusion : la
+liaison (473 Ko/s au plus) n'est pas le goulot principal ; c'est la
+conversion dans pi-sim, puis le décodage sur la calculatrice.
+
+`pisim profile` sur Mac (Apple Silicon, H.264 1280x720 à 30 i/s, 15 i/s
+visés, un cœur, ms par image) : le décodage H.264 domine (~4 ms, deux
+images de la source décodées par image montrée) ; « vers RGB + échelle +
+couleurs » par Pillow (1,1 à 1,7 ms) devient un filtre ffmpeg de 0,1 à
+0,2 ms ; restent les tuiles (0,5 ms en 16 bits, 1,1 ms en YUV) et LZ4
+(0,2 ms). 320x240-16bits : 5,9 → 4,8 ms/image sur un cœur ; avec
+4 processus et une image clé toutes les 3 s, 205 → 460 images/s. Sur le
+Pi, mesurer avec `pisim profile` (le décodage H.264 logiciel y sera
+encore plus prépondérant).
 
 **Décodeurs** (`pi-sim`) : PyAV d'abord ; toute erreur à l'import (paquet
 absent, ou DLL refusée par une stratégie Windows : « DLL load failed while

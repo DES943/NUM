@@ -1,0 +1,402 @@
+"""Conversion rapide des vraies vidéos (PyAV), sur plusieurs processus.
+
+Avant (convert.Converter, un fil) : décodage PyAV, `to_image` (swscale vers
+RGB24 à 2 fois la taille), recadrage et agrandissement par Pillow, couleurs
+par Pillow (RGB565 par `point` et `merge`, YUV par `convert("YCbCr")`), puis
+tuiles, delta et LZ4 en Python, le tout dans un seul fil (le GIL : un cœur
+au plus).
+
+Maintenant :
+- Recadrage, mise à l'échelle et conversion de couleurs en une passe par
+  le moteur C de ffmpeg (graphe de filtres libavfilter/libswscale via
+  PyAV) : `crop`, `scale` (proportions gardées, bilinéaire ; plage
+  complète pour le YUV, comme JPEG), `pad` (bandes noires), puis `format`
+  (`rgb565le`, `yuv420p`, ou `rgb24` pour les formats palette, quantifiés
+  ensuite par Pillow en C). Les octets sortent tels que la calculatrice
+  les attend.
+- La vidéo est découpée en morceaux de 2 s convertis par plusieurs
+  processus (concurrent.futures, « spawn » : même comportement sous
+  Windows, macOS et Linux) ; chaque morceau commence par une image clé, le
+  processus principal les remet dans l'ordre. Le fil USB reste dans le
+  processus principal.
+
+`python -m pisim profile FICHIER` mesure chaque étape, avant et après.
+"""
+
+import math
+import os
+import time
+
+from .video import (FORMATS, LAST_OF_IMAGE, IMAGE_EXTENSIONS, PilConverter, Tiler, VideoError, _fit, _pil,
+                    decoders)
+
+CHUNK_SECONDS = 2.0
+STAGES = ("décodage", "filtre", "palette", "tuiles", "lz4")
+OLD_STAGES = ("décodage", "vers RGB", "recadrage", "échelle", "couleurs", "tuiles", "lz4")
+
+_OUT_FORMATS = {"16bits": ("rgb565le", (2,)), "yuv420": ("yuv420p", (1, 1, 1)), "palette": ("rgb24", (3,))}
+
+
+def default_workers() -> int:
+    """Processus de conversion : un cœur reste au fil USB (Pi Zero 2 W :
+    3 sur 4), 4 au plus."""
+    return max(1, min(4, (os.cpu_count() or 1) - 1))
+
+
+def usable(path: str) -> bool:
+    """Vraie vidéo, et PyAV marche ici."""
+    if os.path.isdir(path) or path.lower().endswith(IMAGE_EXTENSIONS + (".numv",)):
+        return False
+    return decoders().av is not None
+
+
+def _kind(fmt) -> str:
+    return "yuv420" if fmt.yuv else ("16bits" if fmt.bpp == 2 else "palette")
+
+
+def scale_crop(box, sample_size, source_size):
+    """Boîte trouvée sur une image réduite -> pixels de la source (pairs)."""
+    if box is None:
+        return None
+    sx = source_size[0] / sample_size[0]
+    sy = source_size[1] / sample_size[1]
+    left, top = int(box[0] * sx) // 2 * 2, int(box[1] * sy) // 2 * 2
+    right = min(source_size[0], int(math.ceil(box[2] * sx / 2)) * 2)
+    bottom = min(source_size[1], int(math.ceil(box[3] * sy / 2)) * 2)
+    return left, top, right, bottom
+
+
+def build_graph(av, stream, fmt, crop):
+    """Graphe crop -> scale -> pad -> format, au format de la calculatrice."""
+    from av.filter import Graph
+    width, height = fmt.width, fmt.height
+    graph = Graph()
+    nodes = [graph.add_buffer(template=stream)]
+    if crop is not None:
+        left, top, right, bottom = crop
+        nodes.append(graph.add("crop", f"{right - left}:{bottom - top}:{left}:{top}"))
+    full = ":out_range=full" if fmt.yuv else ""
+    nodes.append(graph.add("scale", f"{width}:{height}:force_original_aspect_ratio=decrease:"
+                                    f"force_divisible_by=2:flags=bilinear{full}"))
+    nodes.append(graph.add("pad", f"{width}:{height}:trunc((ow-iw)/4)*2:trunc((oh-ih)/4)*2:color=black"))
+    nodes.append(graph.add("format", _OUT_FORMATS[_kind(fmt)][0]))
+    nodes.append(graph.add("buffersink"))
+    graph.link_nodes(*nodes).configure()
+    return graph
+
+
+def frame_bytes(frame, fmt) -> bytes:
+    """Plans de l'image filtrée, sans le bourrage de fin de ligne."""
+    sizes = _OUT_FORMATS[_kind(fmt)][1]
+    parts = []
+    for plane, bpp in zip(frame.planes, sizes):
+        row = plane.width * bpp
+        data = memoryview(plane)
+        if plane.line_size == row:
+            parts.append(bytes(data[:row * plane.height]))
+        else:
+            step = plane.line_size
+            parts.append(b"".join(data[r * step:r * step + row] for r in range(plane.height)))
+    return b"".join(parts)
+
+
+class _TimedLz4:
+    """Compte le temps passé dans LZ4 (à part des tuiles)."""
+
+    def __init__(self, lz4, times):
+        self._lz4, self._times = lz4, times
+
+    def compress(self, data, **options):
+        began = time.perf_counter()
+        try:
+            return self._lz4.compress(data, **options)
+        finally:
+            self._times["lz4"] += time.perf_counter() - began
+
+
+class FrameSelector:
+    """Images du flux aux instants n / fps (n de n0 à n1 - 1) : la dernière
+    image décodée qui commence au plus une demi-période après (comme
+    FileSource.frame_at). Une image déjà donnée n'est pas redonnée
+    (source plus lente que les images/s demandées)."""
+
+    def __init__(self, container, stream, fps, times):
+        self.frames = container.decode(stream)
+        self.fps, self.times = fps, times
+        self.decoded = 0
+        self.current = None
+        self.pending = self._next()
+        self.ended = False
+
+    def _next(self):
+        began = time.perf_counter()
+        frame = next(self.frames, None)
+        self.times["décodage"] += time.perf_counter() - began
+        if frame is not None:
+            self.decoded += 1
+        return frame
+
+    def at(self, n):
+        """Image à montrer pour n, None si c'est la même qu'avant ou s'il
+        n'y en a pas encore ; self.ended à la fin de la vidéo."""
+        t = n / self.fps
+        limit = t + 0.5 / self.fps + 1e-6     # une image pile à la limite est prise (arrondis)
+        while self.pending is not None and (self.pending.time is None or self.pending.time <= limit):
+            if self.pending.time is not None:
+                self.current = self.pending
+            self.pending = self._next()
+        if self.current is None:
+            return None
+        if self.pending is None and t > self.current.time + 0.5:
+            self.ended = True
+            return None
+        return self.current
+
+
+def _open(path, threads):
+    av = decoders().av
+    if av is None:
+        raise VideoError("PyAV n'est pas utilisable ici")
+    container = av.open(path)
+    stream = container.streams.video[0]
+    stream.thread_type = "AUTO"
+    stream.codec_context.thread_count = threads      # 0 : automatique (un seul processus)
+    return av, container, stream
+
+
+class KeyframeProbe:
+    """Images clés de la source, sans rien décoder (un seek, un paquet) :
+    les morceaux commencent sur une image clé, sinon chaque processus
+    décoderait aussi tout ce qui la sépare du début de son morceau."""
+
+    def __init__(self, path):
+        av, self.container, self.stream = _open(path, 1)
+
+    def next_after(self, t):
+        """Instant de la première image clé à partir de t (s), None après la
+        dernière."""
+        try:
+            self.container.seek(int(t * 1_000_000), backward=False)
+            for packet in self.container.demux(self.stream):
+                if packet.pts is None:
+                    continue
+                time_s = float(packet.pts * self.stream.time_base)
+                return time_s if packet.is_keyframe and time_s >= t - 1e-3 else None
+        except Exception:               # au-delà de la fin
+            return None
+        return None
+
+    def close(self):
+        self.container.close()
+
+
+def first_frame_at(time_s, fps) -> int:
+    """Premier n (n / fps) qui montre l'image de l'instant time_s."""
+    return max(0, int(math.ceil(time_s * fps - 0.5 - 1e-6)))
+
+
+def convert_chunk(job: dict, emit=None, stop=None) -> dict:
+    """Images n0 à n1 - 1 (n / fps) d'une vidéo, en tuiles (comme un
+    .numv) ; la première est une image clé. Tourne dans un processus de
+    conversion (ou dans le fil de conversion : emit reçoit alors chaque
+    image dès qu'elle est prête, stop() l'interrompt)."""
+    fmt = FORMATS[job["format"]]
+    fps, n0, n1 = job["fps"], job["n0"], job["n1"]
+    times = dict.fromkeys(STAGES, 0.0)
+    av, container, stream = _open(job["path"], job.get("threads", 1))
+    records = []
+    selector = None
+    try:
+        if n0 > 0:
+            container.seek(int(n0 / fps * 1_000_000))    # image clé qui précède
+        graph = build_graph(av, stream, fmt, job["crop"])
+        tiler = Tiler(fmt, delta=job["delta"], refresh=False)
+        if tiler._lz4 is not None:
+            tiler._lz4 = _TimedLz4(tiler._lz4, times)
+        converter = PilConverter(fmt, job["dither"]) if _kind(fmt) == "palette" else None
+        Image = _pil()
+        selector = FrameSelector(container, stream, fps, times)
+        last_frame = None
+        last_key = None
+        palette = None
+        limit_cpu = job.get("limit_cpu", 1.0)
+        for n in range(n0, n1):
+            if stop is not None and stop():
+                break
+            frame = selector.at(n)
+            if selector.ended:
+                break
+            if frame is None or frame is last_frame:
+                continue
+            began = time.perf_counter()
+            last_frame = frame
+            graph.push(frame)
+            data = frame_bytes(graph.pull(), fmt)
+            filtered = time.perf_counter()
+            times["filtre"] += filtered - began
+            colors = None
+            if converter is not None:
+                data = converter.convert(Image.frombuffer("RGB", (fmt.width, fmt.height), data, "raw", "RGB", 0, 1))
+                colors = data.palette
+                times["palette"] += time.perf_counter() - filtered
+            ms = int(n * 1000 / fps + 1e-6)
+            key = not job["delta"] or last_key is None or ms - last_key >= 1000
+            if colors is not palette:
+                key = True
+                palette = colors
+            if key:
+                tiler.request_keyframe()
+                last_key = ms
+            tiled = time.perf_counter()
+            lz4_before = times["lz4"]
+            bodies = []
+            for payload in tiler.tiles(data):
+                body = bytearray(payload[5:])
+                body[6] &= ~LAST_OF_IMAGE & 0xFF
+                bodies.append(bytes(body))
+            times["tuiles"] += time.perf_counter() - tiled - (times["lz4"] - lz4_before)
+            record = (ms, 1 if key else 0, bodies, palette if key else None)
+            if emit is not None:
+                emit(record)
+            else:
+                records.append(record)
+            if limit_cpu > 1.0:
+                time.sleep((time.perf_counter() - began) * (limit_cpu - 1.0))
+    finally:
+        container.close()
+    # Fin : le décodeur n'a plus rien (les instants suivants montreraient la même image)
+    ended = selector is not None and (selector.ended or selector.pending is None)
+    return {"records": records, "ended": ended, "n1": n1, "times": times,
+            "decoded": selector.decoded if selector else 0, "pid": os.getpid()}
+
+
+def ping() -> int:
+    """Démarre un processus de conversion à l'avance (imports compris)."""
+    from . import video  # noqa: F401
+    import av  # noqa: F401
+    return os.getpid()
+
+
+def source_size(path):
+    av, container, stream = _open(path, 0)
+    try:
+        return stream.codec_context.width, stream.codec_context.height
+    finally:
+        container.close()
+
+
+# --- Profilage ---
+
+def profile_old(path, fmt, fps, seconds, crop_native, native_converter):
+    """Ancien chemin, étape par étape (un fil)."""
+    times = dict.fromkeys(OLD_STAGES, 0.0)
+    av, container, stream = _open(path, 1)         # un cœur, comme « après » (comparable)
+    Image = _pil()
+    converter = PilConverter(fmt, "bayer")
+    tiler = Tiler(fmt, delta=True, refresh=False)
+    if tiler._lz4 is not None:
+        tiler._lz4 = _TimedLz4(tiler._lz4, times)
+    images = 0
+    try:
+        selector = FrameSelector(container, stream, fps, times)
+        last = None
+        for n in range(int(seconds * fps)):
+            frame = selector.at(n)
+            if selector.ended:
+                break
+            if frame is None or frame is last:
+                continue
+            last = frame
+            t = time.perf_counter()
+            w, h = native_converter.prescale(frame.width, frame.height)
+            image = frame.to_image(width=w, height=h)
+            t1 = time.perf_counter()
+            times["vers RGB"] += t1 - t
+            if crop_native is not None:
+                image = image.crop(crop_native)
+            t2 = time.perf_counter()
+            times["recadrage"] += t2 - t1
+            image = _fit(image, fmt.width, fmt.height, Image)
+            t3 = time.perf_counter()
+            times["échelle"] += t3 - t2
+            data = converter.convert(image)
+            t4 = time.perf_counter()
+            times["couleurs"] += t4 - t3
+            lz4_before = times["lz4"]
+            tiler.tiles(data)
+            times["tuiles"] += time.perf_counter() - t4 - (times["lz4"] - lz4_before)
+            images += 1
+    finally:
+        container.close()
+    return times, images
+
+
+def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int:
+    """Où part le temps de conversion, par format : ancien chemin et
+    nouveau étape par étape (ms par image, un cœur), puis le débit réel du
+    nouveau sur plusieurs processus, comparé aux images/s visées."""
+    from . import convert, meter
+    if not usable(path):
+        log(f"{path} : pas une vidéo lisible par PyAV ici ({decoders().describe()})")
+        return 1
+    workers = default_workers() if workers is None else workers
+    log(f"{os.path.basename(path)} : {seconds:g} s à {fps} images/s ; {os.cpu_count()} cœurs, "
+        f"{workers} processus de conversion")
+    rows = []
+    for name in formats:
+        fmt = FORMATS[name]
+        native = convert.NativeConverter(fmt)
+        # Recadrage décidé comme pendant la lecture
+        entry = convert.Converted(("profil", name), path, fmt, fps)
+        probe = convert.Converter(entry, None, 0.0, 1.0, lambda _: None)
+        source = probe._source(native)
+        probe._decide_crop(source, 0.0)
+        sample = source.frame_at(0.0)
+        crop_native = entry.crop
+        crop_source = scale_crop(crop_native, sample.size, source_size(path)) if sample is not None else None
+        old, old_images = profile_old(path, fmt, fps, seconds, crop_native, native)
+        began = time.perf_counter()
+        result = convert_chunk({"path": path, "format": name, "fps": fps, "delta": True, "dither": "bayer",
+                                "crop": crop_source, "n0": 0, "n1": int(seconds * fps), "threads": 1})
+        one = time.perf_counter() - began
+        new_images = len(result["records"])
+        # Plusieurs processus : la vraie conversion à la demande
+        cache = convert.Cache(500, workers=workers, log=lambda _: None)
+        cache.start_workers()
+        began = time.perf_counter()
+        converted, _ = cache.open(path, name, fps, True, "bayer")
+        end_ms = seconds * 1000
+        while not converted.complete and converted.error is None and converted.converted_ms < end_ms:
+            with converted.lock:
+                converted.lock.wait(0.05)
+        wall = time.perf_counter() - began
+        parallel_images = sum(1 for r in converted.records if r[0] < end_ms)
+        cache.close()
+        rows.append((name, old, old_images, result["times"], new_images, one, wall, parallel_images,
+                     converted.error))
+        log(f"{name} : fait")
+    log("")
+    log("ms par image, sur un cœur (avant : un fil, Pillow ; après : filtres ffmpeg)")
+    for name, old, old_images, new, new_images, one, wall, parallel_images, error in rows:
+        log(f"  {name}")
+        log("    avant : " + ", ".join(f"{k} {old[k] * 1000 / max(1, old_images):.1f}" for k in OLD_STAGES)
+            + f"  = {sum(old.values()) * 1000 / max(1, old_images):.1f}")
+        log("    après : " + ", ".join(f"{k} {new[k] * 1000 / max(1, new_images):.1f}" for k in STAGES)
+            + f"  = {sum(new.values()) * 1000 / max(1, new_images):.1f}")
+    log("")
+    log(f"{'format':<17}{'avant':>7}{'après':>7}{'gain':>6}{'i/s 1 cœur':>12}{f'i/s {workers} proc.':>12}"
+        f"{'besoin':>8}  jouable ?")
+    for name, old, old_images, new, new_images, one, wall, parallel_images, error in rows:
+        before = sum(old.values()) * 1000 / max(1, old_images)
+        after = sum(new.values()) * 1000 / max(1, new_images)
+        single = new_images / one if one > 0 else 0.0
+        rate = parallel_images / wall if wall > 0 else 0.0
+        verdict = "erreur : " + error if error else (
+            "oui" if rate >= fps * 1.2 else ("juste" if rate >= fps else "non : préparation"))
+        log(f"{name:<17}{before:>7.1f}{after:>7.1f}{before / max(after, 1e-6):>5.1f}×{single:>12.1f}{rate:>12.1f}"
+            f"{fps:>8}  {verdict}")
+    log("avant/après : ms par image sur un cœur (décodage compris : chaque image montrée coûte aussi les "
+        "images de la source qu'elle saute) ; i/s : images converties par seconde, sur un cœur puis avec "
+        "tous les processus (démarrage compris) ; il faut dépasser « besoin » pour lire sans préparation")
+    log(f"mémoire de pi-sim : {(meter.process_memory() or 0) / meter.MB:.0f} Mo")
+    return 0
