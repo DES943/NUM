@@ -318,6 +318,24 @@ n'arrête pas le canal.
   seulement » : file d'une seule trame, chaque envoi écrase le précédent
   (position d'un joueur, état d'une manette).
 
+**Mise en œuvre** (calculatrice : `Link::Session`, `session.cpp` ; `pi-sim` :
+`pisim/fast.py`).
+- Une numérotation pour tout le canal, dans chaque sens. À la réception,
+  les trous comptent comme pertes ; une trame dont le `seq` n'est pas plus
+  récent (modulo 256, demi-fenêtre de 128) que la dernière livrée pour son
+  port est jetée (doublon ou retard). La calculatrice suit 8 ports à la
+  fois ; un port muet depuis 1 s est oublié (l'autre bout a pu redémarrer).
+- Files de 2 trames dans chaque sens, charge ≤ 64 octets
+  (`Session::k_fastMaxPayload`) ; pleine, la plus ancienne est écrasée.
+  Le mode « dernière valeur seulement » (`setFastLatestOnly(port)`) vaut
+  pour l'émission et la réception de ce port.
+- La file d'émission se vide dès que la liaison a de la place, en laissant
+  la réserve de §5.0 ; en USB, `pi-sim` ne confie une trame du canal 3 à la
+  `FrameQueue` que quand la précédente est partie, pour que l'écrasement
+  joue dans sa file à lui.
+- Compteurs (`fastStats()`) : envoyées, reçues, perdues (trous), en retard
+  (jetées), écrasées.
+
 ---
 
 ## 6. Liaison USB (calculatrice réelle ↔ Windows, puis Raspberry Pi)
@@ -575,6 +593,20 @@ Lignes de texte UTF-8 : `ping` → `pong`, `version` → version de NUM,
 Format libre, défini par chaque application. Recommandation : premier octet
 = type de message de l'application.
 
+**Pong** (app Pong, port 16, « dernière valeur seulement » des deux côtés).
+La calculatrice fait foi pour la balle et le score ; le Pi ne déplace que la
+raquette de droite. Petit-boutiste.
+
+| Message | Sens | Contenu |
+|---|---|---|
+| `0x01` ÉTAT (27 octets) | calculatrice → Pi, à chaque image (≤ 60/s) | n° d'image u16, heure calculatrice u32 (ms), écho de l'heure du Pi u32, balle x i16, y i16, raquette gauche i16, droite i16 (haut), score gauche u8, droit u8, largeur u16, hauteur u16 du terrain, hauteur de raquette u8, taille de balle u8 |
+| `0x02` RAQUETTE (11 octets) | Pi → calculatrice, à chaque ÉTAT (et au moins toutes les 50 ms) | raquette droite i16, heure du Pi u32 (ms), écho de l'heure de la calculatrice u32 |
+
+Chaque côté mesure l'aller-retour avec l'écho de sa propre heure (`0` = pas
+encore d'écho). La calculatrice affiche images/s, aller-retour, messages
+du Pi par seconde et pertes ; `python -m pisim pong [--auto]` affiche états/s,
+aller-retour et pertes.
+
 ---
 
 ### 8.5 Banc de mesure (port 4)
@@ -590,11 +622,20 @@ Commandes, du Pi vers la calculatrice, sur le canal 2 :
 | `01` | remet à zéro les compteurs |
 | `02` | demande un rapport de réception : réponse `82` |
 | `03` + durée u16 (ms, ≤ 60 000) | la calculatrice envoie des trames du canal 3, port 4, de taille MTU, aussi vite que la liaison les prend, pendant cette durée ; puis réponse `83` |
+| `04` + marche u8 (`1`/`0`) | mode écho : chaque trame reçue sur le canal 3, port 4, est renvoyée telle quelle (par la file du canal 3, donc écrasable) |
 
 Réponses, sur le canal 2, port 4 : code (1 octet), octets u32, trames u32,
 trous de numérotation u32. Pour `82` : ce que la calculatrice a reçu sur le
-canal 3, port 4, depuis la remise à zéro. Pour `83` : ce qu'elle a envoyé
-(trous = 0).
+canal 3, port 4, depuis la remise à zéro, suivi de trames écrasées u32
+(files du canal 3, tous ports ; 17 octets en tout). Pour `83` : ce qu'elle a
+envoyé (trous = 0).
+
+Le canal 3 se mesure en écho : `pi-sim` envoie 100 trames/s de 13 octets
+(marque `0xEC`, numéro u32, heure u64) et chronomètre leur retour, d'abord
+seul, puis pendant des envois et lectures de `numbench.py` enchaînés sur le
+canal 1. Il affiche trames/s revenues, pertes, aller-retour moyen et
+maximal, trames écrasées des deux côtés et le débit du fichier pendant la
+mesure.
 
 La latence se mesure avec `PING`/`PONG` (§5.1). Le débit du canal 1 se
 mesure avec le service fichiers (§8.2) : `pi-sim` envoie puis relit un
@@ -605,8 +646,8 @@ calculatrice répond REFUSE `3`), compare, puis le supprime (SUPPRIME).
 
 ## 9. Implémentation prévue
 
-> État (décembre 2026) : les canaux 0, 1 et 2, le banc de mesure et le
-> service fichiers sont codés et testés (calculatrice et `pi-sim`), ainsi
+> État (décembre 2026) : les quatre canaux, le banc de mesure, le service
+> fichiers et Pong sont codés et testés (calculatrice et `pi-sim`), ainsi
 > que les liaisons USB et TCP. Le reste de cette partie est le plan de
 > départ, gardé pour mémoire.
 

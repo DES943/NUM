@@ -5,10 +5,10 @@
 #include "frame.h"
 
 /* NUM Link, côté calculatrice : canal 0 (session), canal 1 (fiable,
- * fichiers) et canal 2 (normal, chat). docs/protocole.md, §5.1 à §5.3. Le
- * canal 3 ne sert pour l'instant qu'au banc de mesure.
+ * fichiers), canal 2 (normal, chat) et canal 3 (rapide, jeux).
+ * docs/protocole.md, §5.1 à §5.4.
  *
- * Aucune allocation : tout tient dans l'objet (environ 6 Ko). */
+ * Aucune allocation : tout tient dans l'objet (environ 7 Ko). */
 
 namespace Link {
 
@@ -53,6 +53,11 @@ public:
   /* Place laissée dans la liaison au contrôle et au canal 2 quand les canaux
    * 1 et 3 émettent (§5.0) : une trame du chat et quelques ACK. */
   static constexpr size_t k_priorityReserve = 320;
+  // Canal 3 (§5.4)
+  static constexpr int k_fastQueue = 2;               // trames par sens
+  static constexpr uint16_t k_fastMaxPayload = 64;    // en file (le banc envoie ses trames MTU directement)
+  static constexpr int k_fastPorts = 8;               // ports suivis en réception
+  static constexpr uint64_t k_fastForgetMs = 1000;    // port oublié après 1 s sans trame
 
   Session(ByteLink * link, const char * name);
   void update(uint64_t nowMs);
@@ -69,6 +74,25 @@ public:
   // Nombre de messages abandonnés depuis le dernier appel (remis à 0)
   int takeFailedCount();
 
+  // Canal 3
+  struct FastStats {
+    uint32_t sent;        // trames émises
+    uint32_t received;    // trames livrées dans la file de réception
+    uint32_t lost;        // trous de numérotation du canal
+    uint32_t stale;       // trames en retard (ou trop longues) jetées
+    uint32_t replaced;    // trames écrasées dans une file, avant d'être émises ou lues
+  };
+  /* Mode « dernière valeur seulement » pour un port (§5.4) : en émission
+   * comme en réception, une seule trame de ce port attend, chaque nouvelle
+   * écrase la précédente. */
+  void setFastLatestOnly(uint8_t port, bool latestOnly);
+  /* Confie une trame au canal 3. false si non connecté ou trop longue. File
+   * pleine : la plus ancienne est remplacée. */
+  bool sendFast(uint8_t port, const uint8_t * data, size_t length);
+  // Plus ancienne trame reçue (hors banc de mesure). false s'il n'y a rien.
+  bool receiveFast(uint8_t * port, uint8_t * buffer, size_t bufferSize, size_t * length);
+  const FastStats & fastStats() const { return m_fastStats; }
+
   // Canal 1
   void setReliableHandler(ReliableHandler * handler) { m_reliableHandler = handler; }
   uint16_t mtu() const { return m_mtu; }
@@ -82,6 +106,7 @@ public:
   static constexpr uint8_t k_benchReset = 0x01;
   static constexpr uint8_t k_benchReport = 0x02;
   static constexpr uint8_t k_benchSend = 0x03;
+  static constexpr uint8_t k_benchEcho = 0x04;
   static constexpr uint8_t k_benchReportReply = 0x82;
   static constexpr uint8_t k_benchSendDone = 0x83;
   static constexpr uint16_t k_benchMaxDurationMs = 60000;
@@ -125,6 +150,9 @@ private:
   void sendInFlight();
   void handleBenchCommand(const uint8_t * data, size_t length);
   void handleFast(const Frame & frame);
+  bool acceptFastSeq(uint8_t port, uint8_t seq);
+  bool fastLatestOnly(uint8_t port) const { return m_fastLatestOnly[port / 32] & (1u << (port % 32)); }
+  void pumpFast();
   void pumpBench();
   void resetBench();
 
@@ -175,6 +203,40 @@ private:
   uint8_t m_reliableAckPort;
   ReliableHandler * m_reliableHandler;
 
+  // Canal 3
+  struct FastMessage {
+    uint8_t port;
+    uint8_t length;
+    uint8_t data[k_fastMaxPayload];
+  };
+  class FastQueue {
+  public:
+    FastQueue() { clear(); }
+    void clear() { m_first = m_count = 0; }
+    FastMessage * front() { return m_count > 0 ? &m_messages[m_first] : nullptr; }
+    void popFront();
+    // Ajoute une trame ; true si une autre a été écrasée pour lui faire place
+    bool push(uint8_t port, const uint8_t * data, size_t length, bool latestOnly);
+  private:
+    FastMessage m_messages[k_fastQueue];
+    int m_first;
+    int m_count;
+  };
+  struct FastPort {
+    bool used;
+    uint8_t port;
+    uint8_t lastSeq;
+    uint64_t lastTime;
+  };
+  FastQueue m_fastTx;
+  FastQueue m_fastRx;
+  FastPort m_fastPorts[k_fastPorts];
+  uint32_t m_fastLatestOnly[8];   // un bit par port
+  uint8_t m_fastTxSeq;
+  bool m_fastHasRxSeq;
+  uint8_t m_fastRxSeq;
+  FastStats m_fastStats;
+
   uint8_t m_frameBuffer[k_maxFrameSize];
 
   // Banc de mesure
@@ -184,10 +246,10 @@ private:
   bool m_benchHasLastSeq;
   uint8_t m_benchLastSeq;
   bool m_benchSending;
+  bool m_benchEcho;               // renvoyer les trames du canal 3, port 4
   uint64_t m_benchSendUntil;
   uint32_t m_benchTxBytes;
   uint32_t m_benchTxFrames;
-  uint8_t m_benchTxSeq;
   uint8_t m_benchReplyPending;   // 0, ou le code de la réponse à envoyer
   uint8_t m_benchFrame[k_maxFrameSize];
 };

@@ -65,6 +65,9 @@ class FrameQueue:
     def __len__(self) -> int:
         return sum(len(queue) for queue in self._queues.values())
 
+    def count(self, channel: int) -> int:
+        return len(self._queues[channel])
+
     def clear(self) -> None:
         for queue in self._queues.values():
             queue.clear()
@@ -204,6 +207,9 @@ class UsbHostLink:
         self._warned_missing = False
         # Banc de mesure : interroger au rythme rapide même sans données
         self.always_active = False
+        # Canal 3 : une trame à la fois dans la file USB, le reste attend
+        # dans la file courte de la session (§5.4)
+        session.fast_ready = lambda: self._frames.count(3) == 0
         self.timeouts = 0          # requêtes expirées (calculatrice occupée)
 
     # Branchés sur la session

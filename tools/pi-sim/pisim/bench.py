@@ -8,6 +8,10 @@
 4. Transfert de fichier (canal 1, §8.2) : envoi puis lecture d'un script
    numbench.py (32 Ko par défaut, moins s'il n'y a pas la place), comparé
    octet par octet, puis supprimé.
+5. Canal 3 en charge : 100 petites trames par seconde (port 4, file courte du
+   §5.4), que la calculatrice renvoie en écho ; d'abord seules, puis pendant
+   un transfert de fichier sur le canal 1. On mesure les trames/s revenues,
+   les pertes et l'aller-retour.
 
 Les commandes passent par le canal 2, port 4 (confirmées) ; les données par le
 canal 3 (sans ACK). La calculatrice répond quelle que soit l'application qui a
@@ -25,6 +29,9 @@ BENCH_REPORT = 0x02
 BENCH_SEND = 0x03
 BENCH_REPORT_REPLY = 0x82
 BENCH_SEND_DONE = 0x83
+BENCH_ECHO = 0x04
+ECHO_MARK = 0xEC
+ECHO_PERIOD = 0.01         # 100 trames/s
 
 PING_TIMEOUT = 1.0
 UPLOAD_QUEUE = 8          # trames gardées en attente côté pi-sim
@@ -175,6 +182,83 @@ class Bench:
         }
 
 
+    def _on_echo(self, frame) -> None:
+        payload = frame.payload
+        if frame.port != PORT_BENCH or len(payload) < 13 or payload[0] != ECHO_MARK:
+            return
+        sent_at = int.from_bytes(payload[5:13], "little") / 1e9
+        self._echo_rtts.append((self._clock() - sent_at) * 1000)
+
+    def fast_echo(self, duration: float = 0.0, file_size: int = 0) -> dict:
+        """Canal 3 en écho pendant duration s : seul, ou pendant des envois et
+        lectures enchaînés d'un fichier de file_size octets."""
+        self._command(bytes([BENCH_ECHO, 1]))
+        self._command(bytes([BENCH_RESET]))
+        self._echo_rtts = []
+        self.session.on_fast = self._on_echo
+        counter = {"sent": 0}
+        replaced_before = self.session.fast.stats.replaced
+        start = self._clock()
+        next_at = [start]
+
+        def stream():
+            now = self._clock()
+            while now >= next_at[0]:
+                payload = (bytes([ECHO_MARK]) + counter["sent"].to_bytes(4, "little")
+                           + int(now * 1e9).to_bytes(8, "little"))
+                if self.session.queue_fast(PORT_BENCH, payload):
+                    counter["sent"] += 1
+                next_at[0] += ECHO_PERIOD
+
+        def pump():
+            self.pump()
+            stream()
+        result = {}
+        try:
+            if file_size:
+                # Envois et lectures enchaînés pendant au moins duration s
+                client = FileClient(self.session, pump, clock=self._clock, sleep=self._sleep)
+                data = bytes(10 if i % 64 == 63 else 97 + i * 7 % 26 for i in range(file_size))
+                result.update(up=0.0, down=0.0, transfers=0, size=file_size)
+                while True:
+                    begin = self._clock()
+                    client.send("numbench.py", data)
+                    result["up"] += self._clock() - begin
+                    begin = self._clock()
+                    back = client.get("numbench.py")
+                    result["down"] += self._clock() - begin
+                    if back != data:
+                        raise BenchError("le fichier relu ne correspond pas")
+                    result["transfers"] += 1
+                    if self._clock() - start >= duration:
+                        break
+                client.delete("numbench.py")
+            else:
+                while self._clock() - start < duration:
+                    pump()
+                    self._sleep(0.0005)
+            seconds = self._clock() - start
+            # Les derniers échos
+            end = self._clock() + 0.3
+            while self._clock() < end:
+                self.pump()
+        except FileError as error:
+            raise BenchError(f"transfert pendant la mesure : {error}")
+        finally:
+            self.session.on_fast = self._on_fast
+        self._command(bytes([BENCH_ECHO, 0]))
+        self._command(bytes([BENCH_REPORT]))
+        reply = self._reply(BENCH_REPORT_REPLY, 5.0)
+        rtts = self._echo_rtts
+        result.update({
+            "seconds": seconds, "sent": counter["sent"], "echoed": len(rtts),
+            "replaced_calc": _u32(reply, 13) if len(reply) >= 17 else None,
+            "replaced_pi": self.session.fast.stats.replaced - replaced_before,
+            "mean": statistics.mean(rtts) if rtts else None,
+            "max": max(rtts) if rtts else None,
+        })
+        return result
+
     def files(self, size: int) -> dict:
         """Envoi puis lecture d'un script de size octets (canal 1)."""
         client = FileClient(self.session, self.pump, clock=self._clock, sleep=self._sleep)
@@ -257,6 +341,34 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
                 f"({size} octets en {result['up']:.2f} s)")
             log(f"  lecture : {size / result['down'] / 1024:.1f} Ko/s "
                 f"({size} octets en {result['down']:.2f} s), contenu identique")
+            timeouts(before)
+
+        def echo_report(result):
+            sent, echoed = result["sent"], result["echoed"]
+            lost = sent - echoed
+            log(f"  {echoed / result['seconds']:.0f} trames/s revenues, "
+                f"pertes {lost}/{sent} ({100 * lost / max(sent, 1):.1f} %)")
+            if result["mean"] is not None:
+                log(f"  aller-retour moyen {result['mean']:.1f} ms, max {result['max']:.1f} ms")
+            if result["replaced_calc"] is not None:
+                log(f"  trames écrasées dans les files : calculatrice {result['replaced_calc']}, "
+                    f"pi-sim {result['replaced_pi']}")
+
+        log(f"canal 3 seul ({duration:g} s, 100 trames/s de 13 octets, en écho)…")
+        before = link.timeouts
+        echo_report(bench.fast_echo(duration=duration))
+        timeouts(before)
+        if file_size > 0:
+            size = result["size"]          # celui qui a tenu dans la calculatrice
+            log(f"canal 3 pendant des transferts de fichier ({duration:g} s, "
+                f"envois et lectures de {size} octets enchaînés)…")
+            before = link.timeouts
+            loaded = bench.fast_echo(duration=duration, file_size=size)
+            echo_report(loaded)
+            count = loaded["transfers"]
+            log(f"  fichier en même temps ({count} aller-retour) : "
+                f"envoi {count * size / loaded['up'] / 1024:.1f} Ko/s, "
+                f"lecture {count * size / loaded['down'] / 1024:.1f} Ko/s")
             timeouts(before)
     except BenchError as error:
         log(f"échec : {error}")

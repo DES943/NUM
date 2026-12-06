@@ -62,7 +62,10 @@ class TcpServerLink:
             self._client = client
             self._log(f"liaison TCP ouverte avec {address[0]}:{address[1]}")
             self.session.link_opened()
-        while self._client is not None:
+        # Lectures bornées : un simulateur trop bavard ne bloque pas la boucle
+        for _ in range(32):
+            if self._client is None:
+                return
             # select plutôt que MSG_DONTWAIT : marche aussi sous Windows
             readable, _, _ = select.select([self._client], [], [], 0)
             if not readable:

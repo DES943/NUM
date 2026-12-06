@@ -1,10 +1,11 @@
-"""pi-sim : python -m pisim {tcp,usb,bench,ls,send,get,rm} ...
+"""pi-sim : python -m pisim {tcp,usb,bench,ls,send,get,rm,pong} ...
 
 tcp : avec le simulateur (pi-sim écoute, le simulateur se connecte).
 usb : avec la vraie calculatrice branchée en USB (app Discussion ouverte).
 bench : mesure la latence et le débit de la liaison (USB par défaut).
 ls [extension], send FICHIER [--name NOM], get NOM [DESTINATION], rm NOM :
   fichiers de la calculatrice (USB par défaut, --link tcp pour le simulateur).
+pong [--auto] : jouer contre la calculatrice (app Pong), canal 3.
 
 Console de chat : chaque ligne tapée part sur le canal 2 (port chat). Les
 messages reçus s'affichent. Commandes : /ls [ext], /send FICHIER [NOM],
@@ -21,7 +22,7 @@ import time
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
-from . import bench
+from . import bench, pong
 from .files import FileClient, FileError, script_name_ok
 from .session import PORT_CHAT, Session
 
@@ -145,6 +146,15 @@ def run_files(args) -> int:
         return 1
     finally:
         link.always_active = False
+        session.close()
+        link.close()
+
+
+def run_pong(args) -> int:
+    link, session = _open(args.link, args.host, args.port)
+    try:
+        return pong.run(link, session, _log, auto=args.auto, duration=args.duration)
+    finally:
         session.close()
         link.close()
 
@@ -282,7 +292,12 @@ def main(argv=None) -> int:
                          help="fichier ou dossier (par défaut : NOM, dans le dossier courant)")
     removing = sub.add_parser("rm", parents=[link_options], help="supprimer un fichier")
     removing.add_argument("operands", nargs=1, metavar="NOM")
+    game = sub.add_parser("pong", parents=[link_options], help="jouer à Pong contre la calculatrice")
+    game.add_argument("--auto", action="store_true", help="la raquette suit la balle toute seule")
+    game.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     args = parser.parse_args(argv)
+    if args.command == "pong":
+        return run_pong(args)
     if args.command == "bench":
         return run_bench(args)
     if args.command in ("ls", "send", "get", "rm"):

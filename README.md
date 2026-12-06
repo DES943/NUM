@@ -185,6 +185,14 @@ Sans `--link tcp`, c'est l'USB (vraie calculatrice). Dans la console du chat : `
 - Un fichier n'apparaît sous son nom qu'une fois reçu en entier et vérifié (CRC-32) ; en cas d'échec, de câble arraché ou de sortie de Discussion, la copie partielle est supprimée et l'ancienne version reste.
 - `get` peut récupérer n'importe quel fichier ; pour un script, seul le texte est transmis.
 
+**Pong** (canal 3 rapide, `docs/protocole.md`, §5.4 et §8.4) : la calculatrice joue la raquette de gauche (orange, flèches haut/bas), pi-sim celle de droite (bleue).
+```bash
+cd tools/pi-sim
+.venv/bin/python -m pisim pong --link tcp          # flèches haut/bas (ou z/s) dans le terminal, q quitte
+.venv/bin/python -m pisim pong --link tcp --auto   # pi-sim joue seul
+```
+Dans le simulateur, ouvrir **Pong** (touche `0` deux fois depuis le menu ; c'est la 10ᵉ app, External n'a plus de chiffre). La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
+
 **Tests** :
 ```bash
 cd tools/pi-sim && .venv/bin/python -m pytest        # côté Pi
@@ -213,7 +221,7 @@ Sur l'écran de la calculatrice :
 ```bat
 py -m pisim bench
 ```
-pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets), puis un transfert de fichier (canal 1) : envoi et relecture d'un script `numbench.py` de 32 Ko (plus petit s'il n'y a pas la place), supprimé à la fin. Options : `--pings 200`, `--duration 5`, `--file-size 8192` (`0` : pas de mesure fichier), `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
+pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets), puis un transfert de fichier (canal 1) : envoi et relecture d'un script `numbench.py` de 32 Ko (plus petit s'il n'y a pas la place), supprimé à la fin. Enfin, le canal 3 en écho (100 trames/s) : seul, puis pendant des transferts de fichier enchaînés (trames/s revenues, pertes, aller-retour, trames écrasées, débit du fichier en même temps). Options : `--pings 200`, `--duration 5`, `--file-size 8192` (`0` : pas de mesure fichier), `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
 
 Résultats sur la vraie calculatrice (N0110, Windows, pi-sim en USB, MTU 512, fenêtre 4), avant et après la correction du service USB (`docs/protocole.md`, §6.4) :
 
@@ -236,6 +244,7 @@ py -m pisim ls py
 py -m pisim send C:\chemin\vers\mon_script.py
 py -m pisim get mon_script.py C:\chemin\vers\copie.py
 py -m pisim rm mon_script.py
+py -m pisim pong            # app Pong ouverte sur la calculatrice ; --auto : pi-sim joue seul
 ```
 - On n'utilise pas de venv : sur certains PC, Windows (Device Guard) bloque les exécutables du venv (`.venv\Scripts\pip.exe`, `python.exe`). `py -m pip install --user` installe pyusb et libusb dans le dossier de l'utilisateur, sans droits administrateur.
 - `py -m pisim …` doit être lancé depuis `tools\pi-sim` (c'est là que Python trouve le module `pisim`).
@@ -265,7 +274,8 @@ Ne jamais débrancher la calculatrice pendant un flash.
 |---|---|
 | `apps/` | les applications, une par dossier |
 | `apps/chat/` | **notre app Chat** |
-| `apps/shared/link/` | **protocole NUM Link côté calculatrice** (trames, session, client TCP du simulateur) |
+| `apps/pong/` | **app Pong** : démo du canal 3, calculatrice contre pi-sim |
+| `apps/shared/link/` | **protocole NUM Link côté calculatrice** (trames, session, service fichiers, client TCP du simulateur ; `Makefile` à inclure par toute app qui ouvre la liaison) |
 | `docs/protocole.md` | spécification du protocole calculatrice ↔ Pi |
 | `tools/pi-sim/` | **simulateur du module Pi** (Python) |
 | `build/config.mak` | liste des apps compilées (`EPSILON_APPS`) — une nouvelle app doit y être ajoutée |

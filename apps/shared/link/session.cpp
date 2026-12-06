@@ -21,6 +21,43 @@ void Session::MessageQueue::popFront() {
   }
 }
 
+/* ---------- File du canal 3 ---------- */
+
+void Session::FastQueue::popFront() {
+  if (m_count > 0) {
+    m_first = (m_first + 1) % k_fastQueue;
+    m_count--;
+  }
+}
+
+bool Session::FastQueue::push(uint8_t port, const uint8_t * data, size_t length, bool latestOnly) {
+  FastMessage * slot = nullptr;
+  bool replaced = false;
+  if (latestOnly) {
+    // Une seule trame par port : la nouvelle prend la place de l'ancienne
+    for (int i = 0; i < m_count; i++) {
+      FastMessage * candidate = &m_messages[(m_first + i) % k_fastQueue];
+      if (candidate->port == port) {
+        slot = candidate;
+        replaced = true;
+        break;
+      }
+    }
+  }
+  if (slot == nullptr) {
+    if (m_count == k_fastQueue) {
+      popFront();           // file pleine : la plus ancienne est remplacée
+      replaced = true;
+    }
+    slot = &m_messages[(m_first + m_count) % k_fastQueue];
+    m_count++;
+  }
+  slot->port = port;
+  slot->length = static_cast<uint8_t>(length);
+  memcpy(slot->data, data, length);
+  return replaced;
+}
+
 /* ---------- Session ---------- */
 
 Session::Session(ByteLink * link, const char * name) :
@@ -32,6 +69,7 @@ Session::Session(ByteLink * link, const char * name) :
   m_failed(0),
   m_reliableHandler(nullptr)
 {
+  memset(m_fastLatestOnly, 0, sizeof(m_fastLatestOnly));
   resetState();
 }
 
@@ -52,8 +90,16 @@ void Session::resetState() {
   m_lastDelivered = 0;
   m_reliableWindowSize = k_reliableWindow;
   resetReliable();
+  m_fastTx.clear();
+  m_fastRx.clear();
+  memset(m_fastPorts, 0, sizeof(m_fastPorts));
+  m_fastTxSeq = 0;
+  m_fastHasRxSeq = false;
+  m_fastRxSeq = 0;
+  memset(&m_fastStats, 0, sizeof(m_fastStats));
   resetBench();
   m_benchSending = false;
+  m_benchEcho = false;
   m_benchReplyPending = 0;
 }
 
@@ -62,7 +108,6 @@ void Session::resetBench() {
   m_benchHasLastSeq = false;
   m_benchLastSeq = 0;
   m_benchTxBytes = m_benchTxFrames = 0;
-  m_benchTxSeq = 0;
 }
 
 void Session::linkOpened() {
@@ -139,6 +184,7 @@ void Session::update(uint64_t nowMs) {
       m_reliableHandler->reliablePump();
     }
     pumpReliable();
+    pumpFast();
     pumpBench();
   }
 }
@@ -484,23 +530,128 @@ void Session::handleBenchCommand(const uint8_t * data, size_t length) {
       m_benchSendUntil = m_now + duration;
       return;
     }
+    case k_benchEcho:
+      m_benchEcho = length >= 2 && data[1] != 0;
+      return;
     default:
       return;
   }
 }
 
-// Canal 3 : sans ACK ; on ne fait que compter ce qui arrive sur le port 4
 void Session::handleFast(const Frame & frame) {
-  if (frame.type != Type::Data || frame.port != k_portBench) {
+  if (frame.type != Type::Data) {
     return;
   }
-  if (m_benchHasLastSeq) {
-    m_benchRxLost += static_cast<uint8_t>(frame.seq - m_benchLastSeq - 1);
+  // Trous de numérotation du canal (une seule numérotation pour tous les ports)
+  uint8_t gap = static_cast<uint8_t>(frame.seq - m_fastRxSeq);
+  if (m_fastHasRxSeq && gap >= 1 && gap < 128) {
+    m_fastStats.lost += gap - 1;
   }
-  m_benchHasLastSeq = true;
-  m_benchLastSeq = frame.seq;
-  m_benchRxFrames++;
-  m_benchRxBytes += frame.length;
+  if (!m_fastHasRxSeq || (gap >= 1 && gap < 128)) {
+    m_fastHasRxSeq = true;
+    m_fastRxSeq = frame.seq;
+  }
+  if (frame.port == k_portBench) {
+    // Banc de mesure (§8.5) : compté ici, renvoyé en mode écho
+    if (m_benchHasLastSeq) {
+      m_benchRxLost += static_cast<uint8_t>(frame.seq - m_benchLastSeq - 1);
+    }
+    m_benchHasLastSeq = true;
+    m_benchLastSeq = frame.seq;
+    m_benchRxFrames++;
+    m_benchRxBytes += frame.length;
+    if (m_benchEcho && frame.length <= k_fastMaxPayload) {
+      if (m_fastTx.push(k_portBench, frame.payload, frame.length, false)) {
+        m_fastStats.replaced++;
+      }
+    }
+    return;
+  }
+  if (!acceptFastSeq(frame.port, frame.seq) || frame.length > k_fastMaxPayload) {
+    m_fastStats.stale++;
+    return;
+  }
+  if (m_fastRx.push(frame.port, frame.payload, frame.length, fastLatestOnly(frame.port))) {
+    m_fastStats.replaced++;
+  }
+  m_fastStats.received++;
+}
+
+/* Une trame plus ancienne que la dernière livrée pour le même port est jetée
+ * (§5.4). Les numéros sont ceux du canal : un port qui se tait plus d'une
+ * seconde est oublié, pour ne pas comparer des numéros trop éloignés. */
+bool Session::acceptFastSeq(uint8_t port, uint8_t seq) {
+  FastPort * entry = nullptr;
+  FastPort * spare = &m_fastPorts[0];
+  for (int i = 0; i < k_fastPorts; i++) {
+    FastPort * candidate = &m_fastPorts[i];
+    if (candidate->used && candidate->port == port) {
+      entry = candidate;
+      break;
+    }
+    // Place libre, sinon le port le plus anciennement vu
+    if (spare->used && (!candidate->used || candidate->lastTime < spare->lastTime)) {
+      spare = candidate;
+    }
+  }
+  if (entry != nullptr && m_now - entry->lastTime < k_fastForgetMs) {
+    uint8_t diff = static_cast<uint8_t>(seq - entry->lastSeq);
+    if (diff == 0 || diff >= 128) {
+      return false;           // doublon ou trame en retard
+    }
+  } else if (entry == nullptr) {
+    entry = spare;
+  }
+  entry->used = true;
+  entry->port = port;
+  entry->lastSeq = seq;
+  entry->lastTime = m_now;
+  return true;
+}
+
+void Session::setFastLatestOnly(uint8_t port, bool latestOnly) {
+  uint32_t bit = 1u << (port % 32);
+  if (latestOnly) {
+    m_fastLatestOnly[port / 32] |= bit;
+  } else {
+    m_fastLatestOnly[port / 32] &= ~bit;
+  }
+}
+
+bool Session::sendFast(uint8_t port, const uint8_t * data, size_t length) {
+  if (!m_connected || length > k_fastMaxPayload) {
+    return false;
+  }
+  if (m_fastTx.push(port, data, length, fastLatestOnly(port))) {
+    m_fastStats.replaced++;
+  }
+  pumpFast();               // tout de suite si la liaison a la place
+  return true;
+}
+
+bool Session::receiveFast(uint8_t * port, uint8_t * buffer, size_t bufferSize, size_t * length) {
+  FastMessage * message = m_fastRx.front();
+  if (message == nullptr) {
+    return false;
+  }
+  size_t copy = message->length < bufferSize ? message->length : bufferSize;
+  memcpy(buffer, message->data, copy);
+  *port = message->port;
+  *length = copy;
+  m_fastRx.popFront();
+  return true;
+}
+
+void Session::pumpFast() {
+  while (FastMessage * message = m_fastTx.front()) {
+    // Priorités (§5.0) : la réserve reste au contrôle et au chat
+    if (m_link->writeSpace() < k_headerSize + message->length + k_crcSize + k_priorityReserve) {
+      return;
+    }
+    send(Channel::Fast, Type::Data, k_flagFirstLast, message->port, m_fastTxSeq++, message->data, message->length);
+    m_fastStats.sent++;
+    m_fastTx.popFront();
+  }
 }
 
 void Session::pumpBench() {
@@ -514,25 +665,27 @@ void Session::pumpBench() {
       static const uint8_t k_zeros[k_mtu] = {};
       // Réserve (§5.0) : le chat et les ACK passent pendant la mesure
       while (m_link->writeSpace() >= k_headerSize + m_mtu + k_crcSize + k_priorityReserve) {
-        Frame frame = {Channel::Fast, Type::Data, k_flagFirstLast, k_portBench, m_benchTxSeq, m_mtu, k_zeros};
+        Frame frame = {Channel::Fast, Type::Data, k_flagFirstLast, k_portBench, m_fastTxSeq, m_mtu, k_zeros};
         size_t size = Encode(frame, m_benchFrame, sizeof(m_benchFrame));
         if (size == 0 || !m_link->write(m_benchFrame, size)) {
           break;
         }
-        m_benchTxSeq++;
+        m_fastTxSeq++;
         m_benchTxFrames++;
         m_benchTxBytes += m_mtu;
       }
     }
   }
   if (m_benchReplyPending != 0) {
-    // Réponse : code, puis octets et trames (reçus ou envoyés), puis pertes
-    uint8_t reply[13];
+    /* Réponse : code, puis octets et trames (reçus ou envoyés), pertes, et
+     * trames du canal 3 écrasées dans une file de la calculatrice. */
+    uint8_t reply[17];
     bool sent = m_benchReplyPending == k_benchSendDone;
     reply[0] = m_benchReplyPending;
     putU32(reply + 1, sent ? m_benchTxBytes : m_benchRxBytes);
     putU32(reply + 5, sent ? m_benchTxFrames : m_benchRxFrames);
     putU32(reply + 9, sent ? 0 : m_benchRxLost);
+    putU32(reply + 13, m_fastStats.replaced);
     if (sendNormal(k_portBench, reply, sizeof(reply))) {
       m_benchReplyPending = 0;
     }

@@ -14,6 +14,7 @@ import time
 
 from .frame import (DEFAULT_MTU, FIRST_LAST, Channel, Decoder, Frame, Type,
                     encode)
+from .fast import FastChannel
 from .reliable import ReliableChannel
 
 PROTOCOL_VERSION = 1
@@ -179,7 +180,11 @@ class Session:
         self.link_open = False
         self.connected = False      # poignée de main faite
         self.pongs = 0              # PONG reçus (mesure de latence)
-        self.on_fast = None         # appelé pour chaque trame DATA du canal 3
+        self.on_fast = None         # appelé pour chaque trame DATA du canal 3 (banc)
+        self.fast = FastChannel(clock)
+        # Le lien peut-il prendre une trame du canal 3 tout de suite ? (USB :
+        # sa file est vide). Sinon elle attend dans la file courte du §5.4.
+        self.fast_ready = lambda: True
         self._reset_state()
 
     # --- Liaison ---
@@ -215,6 +220,7 @@ class Session:
         self._last_rx = self._clock()
         self._last_ping = None
         self._fast_seq = 0
+        self.fast.reset()
         self.normal.reset()
         self.reliable.set_window(self.local_hello.window)
         self.reliable.reset()
@@ -250,6 +256,9 @@ class Session:
         elif frame.channel == Channel.FAST and frame.type == Type.DATA:
             if self.on_fast is not None:
                 self.on_fast(frame)
+            # Les trames du banc sont comptées par on_fast, pas mises en file
+            if self.fast.accept(frame) and frame.port != PORT_BENCH:
+                self.fast.deliver(frame)
 
     def _handle_control(self, frame: Frame) -> None:
         kind = frame.type
@@ -335,8 +344,33 @@ class Session:
         """PING immédiat (la réponse incrémente pongs)."""
         self._send(Frame(Channel.CONTROL, Type.PING))
 
+    def queue_fast(self, port: int, data: bytes) -> bool:
+        """Canal 3 avec la file courte du §5.4 (pour les jeux). False si non
+        connecté ou trop long."""
+        if not self.connected or len(data) > self.mtu:
+            return False
+        self.fast.queue(port, data)
+        self._pump_fast()
+        return True
+
+    def set_fast_latest_only(self, port: int, latest_only: bool = True) -> None:
+        if latest_only:
+            self.fast.latest_only.add(port)
+        else:
+            self.fast.latest_only.discard(port)
+
+    def receive_fast(self):
+        """(port, données) de la plus ancienne trame du canal 3 reçue, ou None."""
+        return self.fast.rx.pop()
+
+    def _pump_fast(self) -> None:
+        while len(self.fast.tx) and self.fast_ready():
+            port, data = self.fast.tx.pop()
+            self.send_fast(port, data)
+            self.fast.stats.sent += 1
+
     def send_fast(self, port: int, data: bytes) -> bool:
-        """Canal 3 : une trame, sans ACK ni renvoi (§5.4)."""
+        """Canal 3 : une trame tout de suite, sans file (banc de mesure)."""
         if not self.connected or len(data) > self.mtu:
             return False
         self._send(Frame(Channel.FAST, Type.DATA, FIRST_LAST, port,
@@ -356,6 +390,7 @@ class Session:
         frames, reset = self.reliable.poll()
         for frame in frames:
             self._send(frame)
+        self._pump_fast()
         if reset:
             # 8 renvois sans progrès : on repart de zéro des deux côtés
             self._log("canal 1 : plus de réponse, réinitialisation")

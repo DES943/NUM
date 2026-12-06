@@ -4,11 +4,7 @@
 #include "transport.h"
 #include <apps/shared/link/file_service.h>
 #include <apps/shared/link/session.h>
-#if CHAT_LINK_USB
-#include <apps/shared/link/usb_link.h>
-#else
-#include <apps/shared/link/tcp_link.h>
-#endif
+#include <apps/shared/link/platform_link.h>
 #include <ion/timing.h>
 #include <string.h>
 
@@ -61,11 +57,7 @@ public:
   int takeFailedCount() override { return m_session.takeFailedCount(); }
 
 private:
-#if CHAT_LINK_USB
-  Link::UsbLink m_link;
-#else
-  Link::TcpLink m_link;
-#endif
+  Link::PlatformLink m_link;
   Link::Session m_session;
   Link::FileService m_files;
 };

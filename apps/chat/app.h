@@ -3,7 +3,7 @@
 
 #include <escher.h>
 #include "chat_controller.h"
-#if CHAT_USE_LINK
+#if NUM_LINK
 #include "link_transport.h"
 #else
 #include "loopback_transport.h"
@@ -26,7 +26,7 @@ public:
   };
 private:
   App(Snapshot * snapshot);
-#if CHAT_USE_LINK
+#if NUM_LINK
   LinkTransport m_transport;
 #else
   LoopbackTransport m_transport;
