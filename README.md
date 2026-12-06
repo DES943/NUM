@@ -212,7 +212,7 @@ Dans le simulateur, ouvrir **Vidéo** (touche `0`, puis flèche droite et OK : c
 - Fichiers acceptés : `.numv` (préparé par `prepare`, lu sans aucun décodeur), GIF, PNG animé, WebP, image, dossier d'images (`video` seulement), vidéo (paquet `av`, sinon ffmpeg s'il est installé). La ligne « décodeurs : … » au lancement dit lequel sert ; si PyAV est bloqué (Windows : « DLL load failed »), pi-sim passe à ffmpeg, sinon aux GIF/PNG/`.numv`. Les fichiers sont vérifiés avant de chercher la calculatrice.
 - `prepare` : convertit une fois en tuiles déjà compressées (image clé chaque seconde, puis seulement ce qui change) ; à faire sur le Mac ou le Pi, puis copier le `.numv` dans `videos/`.
 - `--delta` : n'envoie que les tuiles qui ont changé ; `--fps` : images par seconde au plus (30) ; `--loop` : en boucle ; `--duration N` (stream) : s'arrête après N secondes. Ctrl+C arrête proprement (bilan compris).
-- Les vidéos ne vont jamais dans Git (`.gitignore`) : `tools/pi-sim/videos/` est prévu pour elles ; dans `tools/pi-sim/samples/`, seul le petit `test.gif` est suivi.
+- Échantillons suivis dans `tools/pi-sim/samples/` : `test.gif` (mire, 11 Ko) et une version de la même vidéo par format et encodage (`test-160x120-256c.gif`, `test-320x240-256c.gif`, `test-160x120-16bits.png`, `test-320x240-16bits.png`, PNG animés pour les 16 bits). Les autres vidéos ne vont jamais dans Git (`.gitignore`) : `tools/pi-sim/videos/` est prévu pour elles.
 
 **Tests** :
 ```bash

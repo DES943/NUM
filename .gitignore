@@ -34,7 +34,7 @@ builds/simulator/
 *.gif
 *.numv
 tools/pi-sim/videos/
-# samples/ : seul le petit GIF de test est suivi (les autres échantillons,
-# produits par scripts/make-videos.sh, restent sur la machine)
-tools/pi-sim/samples/*
-!tools/pi-sim/samples/test.gif
+# samples/ : échantillons de test suivis (toutes les versions et tous les
+# encodages, produits par scripts/make-videos.sh)
+!tools/pi-sim/samples/*.gif
+tools/pi-sim/samples/.DS_Store
