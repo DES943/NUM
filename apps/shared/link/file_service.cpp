@@ -80,6 +80,49 @@ static void destroy(Record record) {
   storage->notifyChangeToDelegate();
 }
 
+static constexpr uint8_t k_bom[] = {0xEF, 0xBB, 0xBF};
+
+size_t LineEndings::feed(const uint8_t * in, size_t count, uint8_t * out) {
+  size_t written = 0;
+  for (size_t i = 0; i < count; i++) {
+    uint8_t c = in[i];
+    if (!m_bomDone) {
+      if (c == k_bom[m_bomMatched]) {
+        if (++m_bomMatched == sizeof(k_bom)) {
+          m_bomDone = true;   // BOM complet : jeté
+        }
+        continue;
+      }
+      // Pas un BOM : on rend ce qui avait été retenu
+      memcpy(out + written, k_bom, m_bomMatched);
+      written += m_bomMatched;
+      m_bomDone = true;
+    }
+    if (c == '\r') {
+      out[written++] = '\n';
+      m_afterCR = true;
+      continue;
+    }
+    if (c == '\n' && m_afterCR) {
+      m_afterCR = false;      // le LF d'un CRLF : déjà écrit
+      continue;
+    }
+    m_afterCR = false;
+    out[written++] = c;
+  }
+  return written;
+}
+
+size_t LineEndings::finish(uint8_t * out) {
+  size_t written = 0;
+  if (!m_bomDone) {
+    memcpy(out, k_bom, m_bomMatched);
+    written = m_bomMatched;
+    m_bomDone = true;
+  }
+  return written;
+}
+
 FileService::FileService(Session * session) :
   m_session(session),
   m_rxActive(false),
@@ -251,6 +294,8 @@ bool FileService::handleOffer(const uint8_t * data, size_t length) {
   m_rxCrc = crc;
   m_rxReceived = 0;
   m_rxRunningCrc = 0;
+  m_rxWritten = 0;
+  m_rxLineEndings.reset();
   strlcpy(m_rxName, name, sizeof(m_rxName));
   reply(k_accept, id, 0);
   return true;
@@ -274,9 +319,10 @@ bool FileService::handleBlock(const uint8_t * data, size_t length) {
     reply(k_result, id, k_resultWriteFailed);
     return true;
   }
-  // Écriture directe dans l'enregistrement, après l'octet d'état
+  /* Écriture directe dans l'enregistrement, après l'octet d'état, fins de
+   * ligne converties. Le CRC porte sur les octets reçus. */
   uint8_t * buffer = const_cast<uint8_t *>(static_cast<const uint8_t *>(record.value().buffer));
-  memcpy(buffer + 1 + position, data + k_blockHeader, count);
+  m_rxWritten += m_rxLineEndings.feed(data + k_blockHeader, count, buffer + 1 + m_rxWritten);
   m_rxReceived += count;
   m_rxRunningCrc = Crc32(data + k_blockHeader, count, m_rxRunningCrc);
   return true;
@@ -299,8 +345,14 @@ bool FileService::handleEnd(const uint8_t * data, size_t length) {
     result = k_resultBadCrc;
   } else {
     uint8_t * buffer = const_cast<uint8_t *>(static_cast<const uint8_t *>(record.value().buffer));
+    m_rxWritten += m_rxLineEndings.finish(buffer + 1 + m_rxWritten);
+    // Le texte converti peut être plus court : on rend la place en trop
+    if (m_rxWritten < m_rxSize) {
+      storage->getAvailableSpaceFromEndOfRecord(record, m_rxSize - m_rxWritten);
+      buffer = const_cast<uint8_t *>(static_cast<const uint8_t *>(record.value().buffer));
+    }
     buffer[0] = m_rxStatus;
-    buffer[1 + m_rxSize] = 0;
+    buffer[1 + m_rxWritten] = 0;
     if (!m_rxInPlace) {
       destroy(storage->recordNamed(m_rxName));   // l'ancienne version
       if (record.setName(m_rxName) != Record::ErrorStatus::None) {

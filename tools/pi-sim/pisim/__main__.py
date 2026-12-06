@@ -3,13 +3,15 @@
 tcp : avec le simulateur (pi-sim écoute, le simulateur se connecte).
 usb : avec la vraie calculatrice branchée en USB (app Discussion ouverte).
 bench : mesure la latence et le débit de la liaison (USB par défaut).
-ls [extension], send FICHIER [--name NOM], get NOM [DESTINATION], rm NOM :
-  fichiers de la calculatrice (USB par défaut, --link tcp pour le simulateur).
+ls [extension], send FICHIER [--name NOM], get NOM [DESTINATION] [--crlf],
+rm NOM : fichiers de la calculatrice (USB par défaut, --link tcp pour le
+  simulateur). La calculatrice stocke les scripts en LF ; get --crlf les
+  récupère avec des fins de ligne Windows.
 pong [--auto] : jouer contre la calculatrice (app Pong), canal 3.
 
 Console de chat : chaque ligne tapée part sur le canal 2 (port chat). Les
 messages reçus s'affichent. Commandes : /ls [ext], /send FICHIER [NOM],
-/get NOM [DESTINATION], /rm NOM, /quit.
+/get NOM [DESTINATION] [--crlf], /rm NOM, /quit.
 """
 
 import argparse
@@ -23,7 +25,7 @@ import time
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
 from . import bench, pong
-from .files import FileClient, FileError, script_name_ok
+from .files import FileClient, FileError, script_name_ok, to_crlf
 from .session import PORT_CHAT, Session
 
 
@@ -71,7 +73,8 @@ def _progress(what: str):
 
 def _file_command(client: FileClient, words) -> None:
     """Commande fichiers (ls, send, get, rm) ; lève FileError."""
-    command, rest = words[0], words[1:]
+    command, rest = words[0], [w for w in words[1:] if w != "--crlf"]
+    crlf = "--crlf" in words[1:]
     if command == "ls":
         entries = client.list(rest[0] if rest else "")
         if not entries:
@@ -93,13 +96,15 @@ def _file_command(client: FileClient, words) -> None:
         _log(f"{name} envoyé ({len(data)} octets en {time.monotonic() - start:.2f} s)")
     elif command == "get":
         if not rest:
-            raise FileError("get NOM [DESTINATION]")
+            raise FileError("get NOM [DESTINATION] [--crlf]")
         name = rest[0]
         destination = rest[1] if len(rest) > 1 else name
         if os.path.isdir(destination):
             destination = os.path.join(destination, name)
         start = time.monotonic()
         data = client.get(name, progress=_progress(f"réception de {name}"))
+        if crlf:
+            data = to_crlf(data)
         with open(destination, "wb") as target:
             target.write(data)
         _log(f"{name} reçu ({len(data)} octets en {time.monotonic() - start:.2f} s) "
@@ -290,6 +295,8 @@ def main(argv=None) -> int:
     getting.add_argument("name", metavar="NOM")
     getting.add_argument("destination", nargs="?", metavar="DESTINATION",
                          help="fichier ou dossier (par défaut : NOM, dans le dossier courant)")
+    getting.add_argument("--crlf", action="store_true",
+                         help="fins de ligne Windows (CRLF) ; LF par défaut")
     removing = sub.add_parser("rm", parents=[link_options], help="supprimer un fichier")
     removing.add_argument("operands", nargs=1, metavar="NOM")
     game = sub.add_parser("pong", parents=[link_options], help="jouer à Pong contre la calculatrice")
@@ -304,7 +311,7 @@ def main(argv=None) -> int:
         if args.command == "send" and args.name:
             args.operands = args.operands + [args.name]
         if args.command == "get":
-            args.operands = [args.name, args.destination]
+            args.operands = [args.name, args.destination] + (["--crlf"] if args.crlf else [])
         return run_files(args)
     args.link = args.command
     return run(args)

@@ -577,6 +577,60 @@ QUIZ_CASE(link_files_cut_mid_transfer) {
   removeRecord("numtest.py");
 }
 
+namespace {
+
+// Envoie text (length octets) et vérifie le script stocké : expected
+void checkStoredAs(Bench & bench, uint8_t id, const char * text, size_t length, const char * expected, int line) {
+  int result = sendFile(bench, id, "numtest.py", reinterpret_cast<const uint8_t *>(text), length,
+      Crc32(reinterpret_cast<const uint8_t *>(text), length));
+  check(result == FileService::k_resultOk, line);
+  check(scriptEquals("numtest.py", reinterpret_cast<const uint8_t *>(expected), strlen(expected)), line);
+}
+
+}
+
+QUIZ_CASE(link_files_line_endings) {
+  // Le convertisseur seul, octet par octet (CRLF coupé entre deux blocs)
+  LineEndings converter;
+  const char * crlf = "\xEF\xBB\xBF" "a\r\nb\rc\n";
+  uint8_t out[16];
+  size_t written = 0;
+  for (size_t i = 0; i < strlen(crlf); i++) {
+    written += converter.feed(reinterpret_cast<const uint8_t *>(crlf + i), 1, out + written);
+  }
+  written += converter.finish(out + written);
+  CHECK(written == 6 && memcmp(out, "a\nb\nc\n", 6) == 0);
+
+  Bench bench(true);
+  CHECK(bench.runUntil([&]() { return bench.session().isConnected(); }));
+  removeRecord("numtest.py");
+  // CRLF, CR seuls, BOM, mélange ; LF inchangé
+  checkStoredAs(bench, 20, "x=1\r\ny=2\r\n", 10, "x=1\ny=2\n", __LINE__);
+  checkStoredAs(bench, 21, "x=1\ry=2\r", 8, "x=1\ny=2\n", __LINE__);
+  checkStoredAs(bench, 22, "\xEF\xBB\xBFx=1\n", 7, "x=1\n", __LINE__);
+  checkStoredAs(bench, 23, "\xEF\xBB\xBF" "a\r\nb\rc\n\r\r\nd", 14, "a\nb\nc\n\n\nd", __LINE__);
+  checkStoredAs(bench, 24, "x=1\ny=2\n", 8, "x=1\ny=2\n", __LINE__);
+  // Ce qui ressemble à un BOM sans en être un reste tel quel
+  checkStoredAs(bench, 25, "\xEF\xBB", 2, "\xEF\xBB", __LINE__);
+  checkStoredAs(bench, 26, "\xEF\xBBx\xEF\xBB\xBF", 6, "\xEF\xBBx\xEF\xBB\xBF", __LINE__);
+
+  // Gros fichier CRLF : un CRLF à cheval sur deux BLOC (de 500 octets)
+  const size_t size = 3000;
+  size_t expectedLength = 0;
+  static char expected[3000];
+  for (size_t i = 0; i < size; i++) {
+    bool crAt = (i % 50 == 47) || i == 499;
+    bool lfAt = (i % 50 == 48) || i == 500;
+    s_file[i] = crAt ? '\r' : (lfAt ? '\n' : static_cast<uint8_t>('a' + i % 26));
+    if (!crAt) { expected[expectedLength++] = static_cast<char>(s_file[i]); }
+  }
+  CHECK(sendFile(bench, 27, "numtest.py", s_file, size, Crc32(s_file, size)) == FileService::k_resultOk);
+  CHECK(scriptEquals("numtest.py", reinterpret_cast<const uint8_t *>(expected), expectedLength));
+  // La place rendue : rien ne traîne
+  CHECK(!hasRecord(FileService::k_temporaryName));
+  removeRecord("numtest.py");
+}
+
 QUIZ_CASE(link_reliable_reset_after_retries) {
   /* Le Pi ne reçoit plus rien du canal 1 : la calculatrice renvoie son
    * RÉSULTAT 8 fois (RTO 0,5 s doublé jusqu'à 4 s), puis envoie RESET et

@@ -78,7 +78,7 @@ class FakeFileServer:
             elif binascii.crc32(bytes(data)) != crc:
                 code = F.RESULT_BAD_CRC
             else:
-                self.files[name] = bytes(data)
+                self.files[name] = F.to_lf(bytes(data))   # comme la calculatrice
                 code = F.RESULT_OK
             self._reply(bytes([F.RESULT, file_id, code]))
         elif command == F.CANCEL:

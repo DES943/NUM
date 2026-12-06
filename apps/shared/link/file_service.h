@@ -17,9 +17,29 @@
  * - LISTE? -> LISTE (en plusieurs trames si besoin), SUPPRIME -> RÉSULTAT.
  *
  * Un script est stocké comme dans l'application Python : un octet d'état,
- * le texte, puis un '\0'. Sur la liaison, seul le texte circule. */
+ * le texte, puis un '\0'. Sur la liaison, seul le texte circule. Le texte
+ * reçu est stocké avec des fins de ligne LF (voir LineEndings) ; le CRC et la
+ * taille de l'OFFRE portent sur le texte envoyé, avant conversion. */
 
 namespace Link {
+
+/* Fins de ligne d'un script reçu, au fil des blocs : CRLF et CR seuls
+ * deviennent LF, un BOM UTF-8 en tête est retiré. La sortie n'est jamais plus
+ * longue que l'entrée (au total), on peut donc écrire dans l'enregistrement
+ * réservé à la taille annoncée. */
+class LineEndings {
+public:
+  LineEndings() { reset(); }
+  void reset() { m_bomMatched = 0; m_bomDone = false; m_afterCR = false; }
+  // Convertit count octets ; renvoie le nombre d'octets écrits dans out
+  size_t feed(const uint8_t * in, size_t count, uint8_t * out);
+  // Fin du fichier : rend un début de BOM incomplet ; octets écrits
+  size_t finish(uint8_t * out);
+private:
+  uint8_t m_bomMatched;
+  bool m_bomDone;
+  bool m_afterCR;
+};
 
 class FileService : public ReliableHandler {
 public:
@@ -90,7 +110,9 @@ private:
   uint32_t m_rxSize;
   uint32_t m_rxCrc;
   uint32_t m_rxReceived;
-  uint32_t m_rxRunningCrc;
+  uint32_t m_rxRunningCrc;     // sur les octets reçus, avant conversion
+  uint32_t m_rxWritten;        // octets stockés, après conversion
+  LineEndings m_rxLineEndings;
   char m_rxName[k_maxNameLength + 1];
 
   // Émission

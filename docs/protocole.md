@@ -549,6 +549,15 @@ précédé de sa longueur : longueur u8 + UTF-8 (1 à 255 octets).
   (`0x01`, import automatique dans la console ; celui de l'ancienne version
   s'il y en a une), le texte, puis `\0`. **Sur la liaison, seul le texte
   circule** : la taille et le CRC de l'OFFRE portent sur le texte.
+- **Fins de ligne** : la calculatrice stocke les scripts en LF, comme son
+  éditeur. À la réception, CRLF et CR seuls deviennent LF et un BOM UTF-8 en
+  tête est retiré (au fil des blocs, un CRLF à cheval sur deux BLOC compris).
+  La taille et le CRC-32 de l'OFFRE portent sur les octets **envoyés** : le
+  CRC est vérifié sur les octets reçus, avant conversion. Le texte stocké
+  peut donc être plus court que la taille annoncée ; la place est réservée
+  pour la taille annoncée, et le surplus est rendu à la FIN. Un script relu
+  (DEMANDE) revient en LF (`pi-sim get --crlf` remet des fins de ligne
+  Windows).
 - **Contrainte calculatrice** : le stockage utilisateur fait 64 Ko en tout.
   À l'OFFRE, la calculatrice vérifie la place libre (en-tête et nom de
   l'enregistrement compris) et répond REFUSE `3` si elle manque. Sinon elle
@@ -579,7 +588,7 @@ LISTE) laissent toujours une place libre dans la fenêtre du canal 1 pour les
 réponses.
 
 **`pi-sim`** (`pisim/files.py`) : `python -m pisim ls [ext]`,
-`send FICHIER [--name NOM]`, `get NOM [DESTINATION]`, `rm NOM`, ou `/ls`,
+`send FICHIER [--name NOM]`, `get NOM [DESTINATION] [--crlf]`, `rm NOM`, ou `/ls`,
 `/send`, `/get`, `/rm` dans la console du chat. Il garde au plus deux
 fenêtres de BLOC d'avance ; le chat continue pendant un transfert.
 

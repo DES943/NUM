@@ -132,3 +132,30 @@ def test_bench_file_measure_shrinks_when_space_is_short():
     result = bench.files(32768)
     assert result["size"] == 16384              # 32 Ko ne tient pas : moitié
     assert "numbench.py" not in server.files    # nettoyé
+
+
+@pytest.mark.parametrize("sent, stored", [
+    (b"x=1\r\ny=2\r\n", b"x=1\ny=2\n"),                     # Windows
+    (b"x=1\ry=2\r", b"x=1\ny=2\n"),                         # CR seuls
+    (b"\xef\xbb\xbfx=1\n", b"x=1\n"),                       # BOM
+    (b"\xef\xbb\xbfa\r\nb\rc\n\r\r\nd", b"a\nb\nc\n\n\nd"),  # mélange
+    (b"x=1\ny=2\n", b"x=1\ny=2\n"),                         # déjà en LF
+    (b"\xef\xbbx", b"\xef\xbbx"),                           # pas un BOM
+])
+def test_line_endings_are_normalised(sent, stored):
+    assert F.to_lf(sent) == stored
+    rig, server, client = make()
+    client.send("fins.py", sent)                 # CRC sur les octets envoyés
+    assert server.files["fins.py"] == stored
+    assert client.get("fins.py") == stored
+
+
+def test_get_crlf_and_large_crlf_file(tmp_path):
+    rig, server, client = make(loss=0.1)
+    lines = [f"print({i})" for i in range(2000)]
+    windows = "\r\n".join(lines).encode() + b"\r\n"
+    client.send("grand.py", windows)
+    unix = client.get("grand.py")
+    assert unix == "\n".join(lines).encode() + b"\n"
+    assert F.to_crlf(unix) == windows
+    assert F.to_crlf(b"a\r\nb\n") == b"a\r\nb\r\n"   # pas de \r\r\n

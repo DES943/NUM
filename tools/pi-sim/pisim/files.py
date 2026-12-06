@@ -6,7 +6,9 @@ calculatrice. Ses méthodes attendent la fin de l'opération en appelant pump()
 même temps). Elles lèvent FileError en cas d'échec.
 
 La calculatrice n'accepte que des scripts Python (nom.py, minuscules,
-chiffres et _) ; elle peut renvoyer n'importe lequel de ses fichiers.
+chiffres et _) ; elle peut renvoyer n'importe lequel de ses fichiers. Elle
+stocke les scripts avec des fins de ligne LF (to_lf) : un script relu n'est
+donc identique à l'original que s'il était déjà en LF.
 """
 
 import re
@@ -49,6 +51,22 @@ class FileError(Exception):
     def __init__(self, message: str, code: int = None):
         super().__init__(message)
         self.code = code
+
+
+BOM = b"\xef\xbb\xbf"
+
+
+def to_lf(data: bytes) -> bytes:
+    """Ce que la calculatrice stocke pour un script reçu : CRLF et CR seuls
+    deviennent LF, un BOM UTF-8 en tête est retiré."""
+    if data.startswith(BOM):
+        data = data[len(BOM):]
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def to_crlf(data: bytes) -> bytes:
+    """Fins de ligne Windows (pour get --crlf)."""
+    return to_lf(data).replace(b"\n", b"\r\n")
 
 
 def script_name_ok(name: str) -> bool:

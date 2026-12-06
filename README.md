@@ -184,6 +184,7 @@ Sans `--link tcp`, c'est l'USB (vraie calculatrice). Dans la console du chat : `
 - Avant d'accepter, elle vérifie la place (64 Ko en tout pour tous les fichiers) : sinon `échec : plus de place sur la calculatrice`.
 - Un fichier n'apparaît sous son nom qu'une fois reçu en entier et vérifié (CRC-32) ; en cas d'échec, de câble arraché ou de sortie de Discussion, la copie partielle est supprimée et l'ancienne version reste.
 - `get` peut récupérer n'importe quel fichier ; pour un script, seul le texte est transmis.
+- **Fins de ligne** : la calculatrice stocke les scripts en LF. Un script Windows (CRLF, ou avec un BOM UTF-8) est converti à la réception, donc l'éditeur Python n'affiche plus de caractère inconnu en fin de ligne. `get` rend le script en LF ; `get NOM DESTINATION --crlf` le rend avec des fins de ligne Windows.
 
 **Pong** (canal 3 rapide, `docs/protocole.md`, §5.4 et §8.4) : la calculatrice joue la raquette de gauche (orange, flèches haut/bas), pi-sim celle de droite (bleue).
 ```bash
@@ -243,6 +244,7 @@ py -m pisim bench
 py -m pisim ls py
 py -m pisim send C:\chemin\vers\mon_script.py
 py -m pisim get mon_script.py C:\chemin\vers\copie.py
+py -m pisim get mon_script.py C:\chemin\vers\copie.py --crlf
 py -m pisim rm mon_script.py
 py -m pisim pong            # app Pong ouverte sur la calculatrice ; --auto : pi-sim joue seul
 ```
