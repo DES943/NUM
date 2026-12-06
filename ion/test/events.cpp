@@ -50,3 +50,40 @@ QUIZ_CASE(ion_events_key_press_survives_platform_events) {
   KeyTransitions fresh;
   quiz_assert(fresh.observe(home) == 0);
 }
+
+namespace {
+/* Banc pour pollKeyboardThenPlatform : la plate-forme rend toujours LinkData
+ * (liaison active, image en retard) et l'application met 20 ms à traiter
+ * chaque événement ; Home est enfoncée de 100 à 140 ms (appui bref). */
+uint64_t sFakeTime = 0;
+State fakeScan() {
+  return (sFakeTime >= 100 && sFakeTime < 140) ? State(Key::Home) : State(0);
+}
+Event alwaysLinkData() { return LinkData; }
+}
+
+QUIZ_CASE(ion_events_key_has_priority_over_link_data) {
+  KeyTransitions transitions;
+  sFakeTime = 0;
+  int homePresses = 0;
+  int linkData = 0;
+  while (sFakeTime < 400) {
+    State state;
+    uint64_t pressed;
+    Event e = pollKeyboardThenPlatform(transitions, fakeScan, alwaysLinkData, &state, &pressed);
+    if (pressed != 0) {
+      quiz_assert(pressed == static_cast<uint64_t>(State(Key::Home)));
+      quiz_assert(e == None);
+      transitions.keyReported();
+      homePresses++;
+      sFakeTime += 1;            // Home : l'application sort aussitôt
+    } else {
+      quiz_assert(e == LinkData);
+      linkData++;
+      sFakeTime += 20;           // une image de jeu
+    }
+  }
+  // Un seul appui, vu une seule fois, et les LinkData continuent autour
+  quiz_assert(homePresses == 1);
+  quiz_assert(linkData >= 15);
+}

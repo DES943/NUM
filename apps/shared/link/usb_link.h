@@ -3,6 +3,7 @@
 
 #include "byte_link.h"
 #include <ion/usb.h>
+#include <ion/timing.h>
 
 namespace Link {
 
@@ -27,9 +28,19 @@ public:
   size_t read(uint8_t * buffer, size_t bufferSize) override {
     return Ion::USB::Link::read(buffer, bufferSize);
   }
-  /* On ne peut pas couper le câble : on oublie ce qui attend. Le PC, qui
-   * continue d'interroger, rouvre une session par un nouveau HELLO. */
-  void close() override { Ion::USB::Link::flush(); }
+  /* On ne peut pas couper le câble : on laisse au PC le temps de lire ce
+   * qui attend (le BYE de Session::close, 50 ms au plus : il lit en continu
+   * pendant une session), puis on oublie le reste. Le PC, qui continue
+   * d'interroger, rouvre une session par un nouveau HELLO. */
+  void close() override {
+    uint64_t start = Ion::Timing::millis();
+    while (Ion::USB::Link::hostIsConnected()
+           && Ion::USB::Link::writeSpace() < Ion::USB::Link::k_bufferSize
+           && Ion::Timing::millis() - start < k_closeDrainMs) {
+      Ion::USB::Link::service();
+    }
+    Ion::USB::Link::flush();
+  }
   Statistics statistics() const override {
     unsigned int requests, busyServices, busyMs;
     Ion::USB::Link::statistics(&requests, &busyServices, &busyMs);
@@ -37,6 +48,7 @@ public:
   }
 
 private:
+  static constexpr uint64_t k_closeDrainMs = 50;
   // Mémoire du périphérique USB, réservée dans l'application
   alignas(8) char m_storage[Ion::USB::Link::k_storageSize];
 };

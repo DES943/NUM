@@ -2,6 +2,8 @@
 #define ION_SHARED_KEY_TRANSITIONS_H
 
 #include <stdint.h>
+#include <ion/events.h>
+#include <ion/keyboard.h>
 
 namespace Ion {
 namespace Events {
@@ -28,6 +30,26 @@ public:
 private:
   uint64_t m_seenUp;
 };
+
+/* Un passage de la boucle d'événements (innerGetEvent) : le clavier est lu
+ * AVANT les événements de plate-forme, et une touche pressée passe en
+ * premier (*pressed non nul, renvoie None).
+ *
+ * NUM : avant, la plate-forme passait d'abord. Avec la liaison, un LinkData
+ * est dû dès que 4 ms se sont écoulées ; quand l'application met plus
+ * longtemps à traiter chaque LinkData (Pong dessine une image et attend
+ * l'écran), chaque appel repartait aussitôt sur un LinkData sans lire le
+ * clavier, et un appui bref sur Home ou Retour était perdu. */
+template <typename ScanFn, typename PlatformFn>
+inline Event pollKeyboardThenPlatform(KeyTransitions & transitions, ScanFn scan, PlatformFn platform,
+                                      Keyboard::State * state, uint64_t * pressed) {
+  *state = scan();
+  *pressed = transitions.observe(static_cast<uint64_t>(*state));
+  if (*pressed != 0) {
+    return None;
+  }
+  return platform();
+}
 
 }
 }

@@ -77,15 +77,15 @@ static inline Event innerGetEvent(int * timeout) {
   const int initialTimeout = *timeout;
   const uint64_t start = Timing::millis();
   while (true) {
-    Event platformEvent = getPlatformEvent();
+    // Le clavier d'abord : voir pollKeyboardThenPlatform
+    Keyboard::State state;
+    Event platformEvent = pollKeyboardThenPlatform(sKeyTransitions, Keyboard::scan, getPlatformEvent,
+                                                   &state, &keysSeenTransitioningFromUpToDown);
     if (platformEvent != None) {
       int elapsed = static_cast<int>(Timing::millis() - start);
       *timeout = elapsed < initialTimeout ? initialTimeout - elapsed : 0;
       return platformEvent;
     }
-
-    Keyboard::State state = Keyboard::scan();
-    keysSeenTransitioningFromUpToDown = sKeyTransitions.observe(state);
 
     bool lock = isLockActive();
 

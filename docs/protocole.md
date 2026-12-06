@@ -584,6 +584,21 @@ Les autres écrans de NUM (accueil, Paramètres, Pong, thème, polices)
 redessinent déjà de petites zones. Grapheur, Python et Équations
 redessinent toute leur liste à chaque déplacement, comme Upsilon d'origine.
 
+**Sortie de Pong en plusieurs appuis (décembre 2026).** En pleine partie, il
+fallait souvent appuyer plusieurs fois sur Home ou Retour. La boucle
+d'événements demandait d'abord l'événement de plate-forme, et ne lisait le
+clavier que s'il n'y en avait pas. Or un `LinkData` est dû dès que 4 ms se
+sont écoulées : Pong dessine une image (et attend l'écran) à chaque
+`LinkData`, donc chaque appel repartait sur un nouveau `LinkData` sans lire
+le clavier, et un appui bref passait inaperçu. Le clavier est maintenant lu
+en premier à chaque passage, et une touche pressée passe avant le
+`LinkData` (test `ion_events_key_has_priority_over_link_data`). En USB, le
+`BYE` de fin de session était mis en file puis effacé aussitôt par la
+fermeture : la calculatrice sert maintenant l'USB jusqu'à 50 ms pour que
+l'hôte le lise. On/Off, liaison ouverte, quitte d'abord l'application
+(liaison fermée proprement) puis met en veille ; un hôte qui dialogue
+empêche la mise en veille automatique.
+
 **Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
 64 octets en Full Speed) pour plus de débit. Le format des trames ne change
 pas, seule la liaison change.

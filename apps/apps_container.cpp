@@ -226,10 +226,15 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
   if (!didProcessEvent) {
     didProcessEvent = processEvent(event);
   }
+  /* NUM Link : un PC ou un Pi qui dialogue (vidéo, partie de Pong) compte
+   * comme une activité, sinon la calculatrice s'éteindrait en plein flux */
   if (event.isKeyboardEvent()) {
     m_backlightDimmingTimer.reset();
     m_suspendTimer.reset();
     Ion::Backlight::setBrightness(GlobalPreferences::sharedGlobalPreferences()->brightnessLevel());
+  } else if (event == Ion::Events::LinkData && Ion::USB::Link::hostIsConnected()) {
+    m_backlightDimmingTimer.reset();
+    m_suspendTimer.reset();
   }
   if (!didProcessEvent && alphaLockWantsRedraw) {
     window()->redraw();
@@ -299,6 +304,11 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
 
   // If the event is the OnOff key, we suspend the calculator.
   if (event == Ion::Events::OnOff) {
+    /* NUM Link : on quitte d'abord l'application qui tient la liaison (BYE,
+     * liaison fermée), pour ne pas s'endormir avec l'USB en mode NUM Link */
+    if (Ion::USB::Link::isActive()) {
+      switchTo(appSnapshotAtIndex(0));
+    }
     suspend(true);
     return true;
   }
