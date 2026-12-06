@@ -24,14 +24,17 @@ public:
   // Coupe la liaison en cours (elle pourra se rouvrir plus tard)
   virtual void close() = 0;
   /* Compteurs cumulés de la liaison, pour le banc de mesure (§8.5) :
-   * requêtes reçues, passages de service avec requêtes, temps passé (ms).
+   * requêtes reçues, passages de service avec requêtes, temps passé (ms),
+   * images dessinées pendant la liaison et temps d'attente de l'écran (ms).
    * Zéro hors USB. */
   struct Statistics {
     uint32_t requests;
     uint32_t busyServices;
     uint32_t busyMs;
+    uint32_t displayWaits;
+    uint32_t displayWaitMs;
   };
-  virtual Statistics statistics() const { return Statistics{0, 0, 0}; }
+  virtual Statistics statistics() const { return Statistics{0, 0, 0, 0, 0}; }
 };
 
 }

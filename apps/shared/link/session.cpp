@@ -685,7 +685,7 @@ void Session::pumpBench() {
   if (m_benchReplyPending != 0) {
     /* Réponse : code, puis octets et trames (reçus ou envoyés), pertes, et
      * trames du canal 3 écrasées dans une file de la calculatrice. */
-    uint8_t reply[29];
+    uint8_t reply[k_benchReplySize];
     bool sent = m_benchReplyPending == k_benchSendDone;
     reply[0] = m_benchReplyPending;
     putU32(reply + 1, sent ? m_benchTxBytes : m_benchRxBytes);
@@ -698,6 +698,9 @@ void Session::pumpBench() {
     putU32(reply + 17, link.requests - m_benchLinkBase.requests);
     putU32(reply + 21, link.busyServices - m_benchLinkBase.busyServices);
     putU32(reply + 25, link.busyMs - m_benchLinkBase.busyMs);
+    // Images dessinées pendant la mesure, et temps d'attente de l'écran
+    putU32(reply + 29, link.displayWaits - m_benchLinkBase.displayWaits);
+    putU32(reply + 33, link.displayWaitMs - m_benchLinkBase.displayWaitMs);
     if (sendNormal(k_portBench, reply, sizeof(reply))) {
       m_benchReplyPending = 0;
     }

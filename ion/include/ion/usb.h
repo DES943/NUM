@@ -38,10 +38,24 @@ void pollOnce();
 /* true si un service() ou un pollOnce() a vu de l'activité depuis le dernier appel (y compris
  * ceux faits pendant l'attente de l'écran, Ion::Display::waitForVBlank). */
 bool takeActivity();
+/* true si le dernier service() a trouvé des requêtes : l'hôte envoie, la
+ * boucle d'événements revient alors le servir sans faire de pause. */
+bool hostIsBusy();
 /* Compteurs cumulés depuis start(), pour le banc de mesure : requêtes
  * ÉCRIRE/LIRE/ÉTAT reçues, passages de service() qui ont trouvé des
- * requêtes, et temps passé dans ces passages (ms). */
-void statistics(unsigned int * requests, unsigned int * busyServices, unsigned int * busyMs);
+ * requêtes, temps passé dans ces passages (ms), et attentes de l'écran
+ * (Ion::Display::waitForVBlank, donc images dessinées) avec leur durée
+ * totale (ms). */
+struct Statistics {
+  unsigned int requests;
+  unsigned int busyServices;
+  unsigned int busyMs;
+  unsigned int displayWaits;
+  unsigned int displayWaitMs;
+};
+Statistics statistics();
+// Appelé par Ion::Display::waitForVBlank pendant la liaison
+void countDisplayWait(unsigned int ms);
 bool hostIsConnected();       // le PC a fait une requête depuis moins de 2 s
 // Tout ou rien : false s'il n'y a pas la place
 bool write(const unsigned char * data, unsigned int length);

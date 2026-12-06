@@ -109,6 +109,7 @@ public:
   static constexpr uint8_t k_benchEcho = 0x04;
   static constexpr uint8_t k_benchReportReply = 0x82;
   static constexpr uint8_t k_benchSendDone = 0x83;
+  static constexpr size_t k_benchReplySize = 37;   // §8.5
   static constexpr uint16_t k_benchMaxDurationMs = 60000;
 
 private:

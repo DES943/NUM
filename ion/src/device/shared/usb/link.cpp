@@ -27,6 +27,9 @@ static constexpr uint64_t k_serviceMaxMs = 4;
 static bool s_activity = false;   // pour takeActivity
 static unsigned int s_busyServices = 0;
 static unsigned int s_busyMs = 0;
+static unsigned int s_displayWaits = 0;
+static unsigned int s_displayWaitMs = 0;
+static bool s_hostBusy = false;     // pour hostIsBusy
 /* Énumération : Windows abandonne si le périphérique répond trop lentement
  * (et ne réessaie qu'au prochain branchement). On sert donc la pile en
  * continu jusqu'à la configuration. */
@@ -51,7 +54,8 @@ void start(void * storage, unsigned int storageSize) {
   Ion::Timing::msleep(100);
   // 2. On crée notre périphérique NUM Link
   Ion::Device::SerialNumber::copy(s_serialNumber);
-  s_busyServices = s_busyMs = 0;
+  s_busyServices = s_busyMs = s_displayWaits = s_displayWaitMs = 0;
+  s_hostBusy = false;
   s_device = new (storage) LinkDevice(s_serialNumber);
   // 3. On se reconnecte : le PC énumère ce nouveau périphérique.
   //    Sinon, ce sera fait au branchement du câble (service()).
@@ -80,6 +84,7 @@ bool isActive() {
 }
 
 bool service() {
+  s_hostBusy = false;
   if (s_device == nullptr) {
     return false;
   }
@@ -113,6 +118,7 @@ bool service() {
     if (s_device->requestCount() != requests || s_device->transferInProgress()) {
       // L'hôte est là : on le sert jusqu'au calme
       s_busyServices++;
+      s_hostBusy = true;
       uint64_t lastActivity = start;
       uint64_t now = start;
       while (true) {
@@ -157,10 +163,19 @@ bool takeActivity() {
   return activity;
 }
 
-void statistics(unsigned int * requests, unsigned int * busyServices, unsigned int * busyMs) {
-  *requests = s_device != nullptr ? s_device->requestCount() : 0;
-  *busyServices = s_busyServices;
-  *busyMs = s_busyMs;
+bool hostIsBusy() {
+  return s_hostBusy;
+}
+
+Statistics statistics() {
+  return Statistics{
+    s_device != nullptr ? static_cast<unsigned int>(s_device->requestCount()) : 0,
+    s_busyServices, s_busyMs, s_displayWaits, s_displayWaitMs};
+}
+
+void countDisplayWait(unsigned int ms) {
+  s_displayWaits++;
+  s_displayWaitMs += ms;
 }
 
 bool hostIsConnected() {

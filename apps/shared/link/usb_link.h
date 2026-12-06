@@ -42,9 +42,8 @@ public:
     Ion::USB::Link::flush();
   }
   Statistics statistics() const override {
-    unsigned int requests, busyServices, busyMs;
-    Ion::USB::Link::statistics(&requests, &busyServices, &busyMs);
-    return Statistics{requests, busyServices, busyMs};
+    Ion::USB::Link::Statistics s = Ion::USB::Link::statistics();
+    return Statistics{s.requests, s.busyServices, s.busyMs, s.displayWaits, s.displayWaitMs};
   }
 
 private:

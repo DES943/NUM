@@ -478,16 +478,16 @@ fenêtre 4, `python -m pisim bench` : 100 PING, 10 s de débit par sens en
 trames de 512 octets), à chaque étape (les corrections suivantes sont
 décrites plus bas) :
 
-| Mesure | 1re version | Service corrigé (9ac3a2d89) | Canaux 1 et 3 (4571f2efd) | Regroupement (efda1e033) | Boucle à 1 ms (bfabbcab3) |
-|---|---|---|---|---|---|
-| Latence PING/PONG | 518 ms (min 505, max 531) | 3,0 ms (min 0,8, médiane 2,0, max 31,4) | 2,8 ms (min 0,6, médiane 1,6, max 22,1) | 8,1 ms (max 47,7) | **0,9 ms** (max 2,7) |
-| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 | 52,9 Ko/s, 0 perte | 35,7 Ko/s | **179,7 Ko/s** |
-| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s | 61,4 Ko/s | 59,4 Ko/s | **191,8 Ko/s** |
-| Fichier 32 Ko : envoi / lecture | — | — | 35,6 / 27,7 Ko/s | 26,0 / 23,2 Ko/s | **82,2 / 87,1 Ko/s** |
-| Canal 3 seul (écho, 100 trames/s) | — | — | 26,4 % de pertes, 30,8 ms (max 86,9) | 0,5 %, 52,1 ms (max 124) | **0 %, 8,0 ms** (max 13,3) |
-| Canal 3 pendant des transferts de fichier | — | — | 50,4 %, 45,7 ms (max 102,4) | 2,4 %, 56,1 ms | **0 %, 14,5 ms** (max 46,7) |
-| Service USB côté calculatrice | — | — | — | ~40 passages/s, 13 % du temps | 37 à 69 % du temps pendant le banc |
-| Pong | — | — | lent, gels fréquents | — | **fluide** : 47 images/s, RTT 24 ms, Pi 30 messages/s, 0 perte |
+| Mesure | 1re version | Service corrigé (9ac3a2d89) | Canaux 1 et 3 (4571f2efd) | Regroupement (efda1e033) | Boucle à 1 ms (bfabbcab3) | Écran sans clignotement (d64e42d50) |
+|---|---|---|---|---|---|---|
+| Latence PING/PONG | 518 ms (min 505, max 531) | 3,0 ms (min 0,8, médiane 2,0, max 31,4) | 2,8 ms (min 0,6, médiane 1,6, max 22,1) | 8,1 ms (max 47,7) | **0,9 ms** (max 2,7) | 0,9 ms |
+| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 | 52,9 Ko/s, 0 perte | 35,7 Ko/s | **179,7 Ko/s** | 132,1 Ko/s (89 échanges/s) |
+| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s | 61,4 Ko/s | 59,4 Ko/s | **191,8 Ko/s** | 144,8 Ko/s |
+| Fichier 32 Ko : envoi / lecture | — | — | 35,6 / 27,7 Ko/s | 26,0 / 23,2 Ko/s | **82,2 / 87,1 Ko/s** | 87,9 / 70,4 Ko/s |
+| Canal 3 seul (écho, 100 trames/s) | — | — | 26,4 % de pertes, 30,8 ms (max 86,9) | 0,5 %, 52,1 ms (max 124) | **0 %, 8,0 ms** (max 13,3) | 0 %, 8,1 ms |
+| Canal 3 pendant des transferts de fichier | — | — | 50,4 %, 45,7 ms (max 102,4) | 2,4 %, 56,1 ms | **0 %, 14,5 ms** (max 46,7) | 0,4 %, 14,9 ms (max 75,7) |
+| Service USB côté calculatrice | — | — | — | ~40 passages/s, 13 % du temps | 37 à 69 % du temps pendant le banc | 90 passages/s de 4,0 ms (122 avant) |
+| Pong | — | — | lent, gels fréquents | — | **fluide** : 47 images/s, RTT 24 ms, Pi 30 messages/s, 0 perte | — |
 
 **Canal 3 et regroupement (décembre 2026).** Au banc, sur la vraie
 calculatrice, le canal 3 seul (100 trames/s de 13 octets en écho) ne
@@ -598,6 +598,25 @@ fermeture : la calculatrice sert maintenant l'USB jusqu'à 50 ms pour que
 l'hôte le lise. On/Off, liaison ouverte, quitte d'abord l'application
 (liaison fermée proprement) puis met en veille ; un hôte qui dialogue
 empêche la mise en veille automatique.
+
+**Débit en baisse après d64e42d50 (décembre 2026).** Pi → calculatrice
+132 Ko/s au lieu de 180, calculatrice → Pi 145 au lieu de 192, 90 passages
+de service par seconde au lieu de 122, chacun de 4,0 ms. d64e42d50 ne
+touche ce chemin que lorsqu'il y a quelque chose à dessiner (passages
+`pollOnce` pendant l'attente de l'écran, non comptés dans les passages) ;
+or, mesuré en TCP, Discussion ne dessine rien pendant le banc. Les chiffres
+de la calculatrice montrent autre chose : chaque passage atteint sa limite
+de 4 ms, l'hôte envoie donc encore quand la calculatrice rend la main, puis
+elle faisait une pause de 1 ms avant de le servir à nouveau. Corrections :
+
+- tant que le dernier service a trouvé des requêtes
+  (`Ion::USB::Link::hostIsBusy`), la boucle d'événements revient le servir
+  sans pause (le clavier reste lu à chaque passage, et les `LinkData`
+  continuent) ;
+- le rapport du banc compte aussi les images dessinées pendant la liaison
+  et le temps passé à attendre l'écran (§8.5, 37 octets) : `pi-sim bench`
+  les affiche, ce qui dira sur la vraie calculatrice si un dessin coûte
+  encore quelque chose pendant le banc.
 
 **Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
 64 octets en Full Speed) pour plus de débit. Le format des trames ne change
@@ -781,11 +800,14 @@ Commandes, du Pi vers la calculatrice, sur le canal 2 :
 | `03` + durée u16 (ms, ≤ 60 000) | la calculatrice envoie des trames du canal 3, port 4, de taille MTU, aussi vite que la liaison les prend, pendant cette durée ; puis réponse `83` |
 | `04` + marche u8 (`1`/`0`) | mode écho : chaque trame reçue sur le canal 3, port 4, est renvoyée telle quelle (par la file du canal 3, donc écrasable) |
 
-Réponses, sur le canal 2, port 4, 29 octets : code (1 octet), octets u32,
+Réponses, sur le canal 2, port 4, 37 octets : code (1 octet), octets u32,
 trames u32, trous de numérotation u32, trames écrasées u32 (files du canal
 3, tous ports), puis, depuis la remise à zéro, requêtes USB reçues u32,
-passages du service USB qui ont trouvé des requêtes u32 et temps passé dans
-ces passages u32 (ms ; ces trois-là valent 0 hors USB). Pour `82` : ce que
+passages du service USB qui ont trouvé des requêtes u32, temps passé dans
+ces passages u32 (ms), images dessinées pendant la liaison u32 (attentes du
+signal de l'écran) et temps passé à attendre ce signal u32 (ms) ; ces cinq
+derniers valent 0 hors USB. Les versions précédentes s'arrêtaient à 29
+octets (sans les images) ; `pi-sim` accepte les deux. Pour `82` : ce que
 la calculatrice a reçu sur le canal 3, port 4, depuis la remise à zéro. Pour
 `83` : ce qu'elle a envoyé (trous = 0).
 
@@ -800,8 +822,9 @@ En USB, chaque mesure de débit et de canal 3 est suivie de deux ou trois
 lignes « USB » : échanges par seconde, requêtes ÉCRIRE, LIRE (dont non
 vides) et ÉTAT par seconde, trames par ÉCRIRE et par LIRE non vide, durée
 moyenne et maximale de chaque requête vue de `pi-sim`, puis côté
-calculatrice les requêtes reçues par seconde et la part du temps passée à
-servir l'USB.
+calculatrice les requêtes reçues par seconde, la part du temps passée à
+servir l'USB, les images dessinées par seconde et la part du temps passée à
+attendre l'écran.
 
 La latence se mesure avec `PING`/`PONG` (§5.1). Le débit du canal 1 se
 mesure avec le service fichiers (§8.2) : `pi-sim` envoie puis relit un

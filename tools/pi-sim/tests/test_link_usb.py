@@ -268,6 +268,12 @@ def test_bench_usb_report():
     assert "échanges/s" in lines[0] and "ÉCRIRE" in lines[0]
     assert "trames par ÉCRIRE" in lines[1]
     assert "300 %" not in lines[2] and "600 requêtes/s" in lines[2] and "30 %" in lines[2]
+    assert len(lines) == 3          # rapport de 29 octets : pas d'images
+    # Rapport de 37 octets : images dessinées et attente de l'écran
+    lines.clear()
+    usb_report({"usb": None, "calc_usb": (300, 100, 150), "calc_display": (30, 100),
+                "usb_seconds": 0.5}, lines.append)
+    assert "60 images/s" in lines[1] and "attente de l'écran 20 %" in lines[1]
     # En TCP : rien
     lines.clear()
     usb_report({"usb": None, "calc_usb": None, "usb_seconds": 1.0}, lines.append)

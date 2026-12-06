@@ -21,8 +21,12 @@ void msleep(uint32_t ms) {
 }
 
 void usleep(uint32_t us) {
-  // Résolution de SDL : la milliseconde (NUM : utilisé par getEvent)
-  msleep((us + 999) / 1000);
+  /* NUM : utilisé par getEvent seulement pendant la liaison. On dort
+   * vraiment, même sans fenêtre : le temps doit suivre celui de pi-sim
+   * (sinon, en --headless, les minuteurs filent et la mise en veille
+   * automatique ferme l'application en quelques millisecondes). Résolution
+   * de SDL : la milliseconde. */
+  SDL_Delay((us + 999) / 1000);
 }
 
 }

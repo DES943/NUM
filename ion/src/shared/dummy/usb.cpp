@@ -35,10 +35,12 @@ bool isActive() { return sActive; }
 bool service() { return sActive; }
 void pollOnce() {}
 bool takeActivity() { return sActive; }
-void statistics(unsigned int * requests, unsigned int * busyServices, unsigned int * busyMs) {
-  *requests = *busyServices = *busyMs = 0;
-}
-bool hostIsConnected() { return false; }
+bool hostIsBusy() { return false; }
+Statistics statistics() { return Statistics{0, 0, 0, 0, 0}; }
+void countDisplayWait(unsigned int) {}
+/* Simulateur : la liaison TCP ouverte tient lieu d'hôte (AppsContainer ne
+ * met pas en veille pendant qu'un hôte dialogue) */
+bool hostIsConnected() { return sActive; }
 bool write(const unsigned char *, unsigned int) { return false; }
 unsigned int writeSpace() { return 0; }
 unsigned int read(unsigned char *, unsigned int) { return 0; }

@@ -259,7 +259,7 @@ QUIZ_CASE(link_session_bench) {
   session.update(now);
   int n = link.takeOut(out, 8, storage);
   CHECK(findFrame(out, n, Channel::Normal, k_portBench, &found));
-  CHECK(found.length == 29 && found.payload[0] == Session::k_benchReportReply);
+  CHECK(found.length == Session::k_benchReplySize && found.payload[0] == Session::k_benchReportReply);
   CHECK(u32(found.payload + 1) == 200 && u32(found.payload + 5) == 2 && u32(found.payload + 9) == 1);
   // La commande n'est pas livrée à l'application
   uint8_t port;

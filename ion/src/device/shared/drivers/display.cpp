@@ -45,7 +45,7 @@ void pullRect(KDRect r, KDColor * pixels) {
   pullPixels(pixels, r.width()*r.height());
 }
 
-bool waitForVBlank() {
+static bool waitForVBlankSignal() {
   /* Min screen frequency is 40Hz so the maximal period is T = 1/40Hz = 25ms.
    * If after T ms, we still do not have a VBlank event, just return. */
   constexpr uint64_t timeoutDelta = 50;
@@ -93,6 +93,17 @@ bool waitForVBlank() {
     currentTime = Timing::millis();
   }
   return false;
+}
+
+bool waitForVBlank() {
+  if (!USB::Link::isActive()) {
+    return waitForVBlankSignal();
+  }
+  // NUM Link : le banc compte les images dessinées et le temps d'attente
+  uint64_t start = Timing::millis();
+  bool result = waitForVBlankSignal();
+  USB::Link::countDisplayWait(static_cast<unsigned int>(Timing::millis() - start));
+  return result;
 }
 
 void POSTPushMulticolor(int rootNumberTiles, int tileSize) {

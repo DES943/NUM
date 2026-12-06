@@ -139,13 +139,30 @@ static inline Event innerGetEvent(int * timeout) {
      * millisecondes pour servir la pile USB (getPlatformEvent) ; une requête
      * du PC n'attend donc pas 10 ms. */
     bool linkActive = USB::Link::isActive();
-    int step = linkActive ? 1 : 10;
-    if (sleepWithTimeout(step, timeout, linkActive)) {
-      // Timeout occurred
-      resetLongRepetition();
-      return Events::None;
+    if (linkActive) {
+      /* L'hôte envoie encore (le service s'est arrêté à sa limite de 4 ms) :
+       * on revient le servir tout de suite, sans pause ; sinon 1 ms. Le
+       * temps est compté en temps réel. */
+      if (!USB::Link::hostIsBusy()) {
+        sleep(1, true);
+      }
+      int elapsed = static_cast<int>(Timing::millis() - start);
+      if (elapsed >= initialTimeout) {
+        *timeout = 0;
+        resetLongRepetition();
+        return Events::None;
+      }
+      *timeout = initialTimeout - elapsed;
+      time = elapsed;
+    } else {
+      constexpr int step = 10;
+      if (sleepWithTimeout(step, timeout)) {
+        // Timeout occurred
+        resetLongRepetition();
+        return Events::None;
+      }
+      time += step;
     }
-    time += step;
 
     // At this point, we know that keysSeenTransitioningFromUpToDown has *always* been zero
     // In other words, no new key has been pressed

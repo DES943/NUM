@@ -15,8 +15,9 @@
 
 Pour les mesures 2, 3 et 5, en USB : échanges par seconde, requêtes ÉCRIRE,
 LIRE et ÉTAT (nombre, durée moyenne et maximale, vues de pi-sim), trames par
-requête, et côté calculatrice requêtes reçues et temps passé à servir l'USB
-(rapport 0x82/0x83 de 29 octets).
+requête, et côté calculatrice requêtes reçues, temps passé à servir l'USB,
+images dessinées et temps d'attente de l'écran (rapport 0x82/0x83 de 37
+octets ; les anciennes versions envoient 29 octets, sans les images).
 
 Les commandes passent par le canal 2, port 4 (confirmées) ; les données par le
 canal 3 (sans ACK). La calculatrice répond quelle que soit l'application qui a
@@ -120,6 +121,8 @@ class Bench:
             result["usb"] = self.link.stats.since(mark)
         if len(reply) >= 29:
             result["calc_usb"] = (_u32(reply, 17), _u32(reply, 21), _u32(reply, 25))
+        if len(reply) >= 37:
+            result["calc_display"] = (_u32(reply, 29), _u32(reply, 33))
         return result
 
     # --- Mesures ---
@@ -354,6 +357,11 @@ def usb_report(result: dict, log) -> None:
         log(f"        calculatrice : {requests / seconds:.0f} requêtes/s reçues, "
             f"service USB {100 * busy_ms / (seconds * 1000):.0f} % du temps "
             f"({busy / seconds:.0f} passages/s, {busy_ms / max(busy, 1):.1f} ms chacun)")
+        display = result.get("calc_display")
+        if display is not None:
+            waits, wait_ms = display
+            log(f"        calculatrice : {waits / seconds:.0f} images/s dessinées, "
+                f"attente de l'écran {100 * wait_ms / (seconds * 1000):.0f} % du temps")
 
 
 def run(link, session, log, pings: int = 100, duration: float = 10.0,
