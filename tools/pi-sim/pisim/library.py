@@ -32,6 +32,20 @@ MAX_ENTRIES = 40                        # comme Video::k_maxEntries
 EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + (".numv",)
 
 
+def _short_name(text: str, limit: int) -> str:
+    """Nom d'au plus limit octets (NFKD) ; trop long : coupé à une espace
+    (pas au milieu d'un mot ni d'un nombre), suivi de « ... »."""
+    data = _fit_utf8(text, limit)
+    full = unicodedata.normalize("NFKD", text).encode("utf-8")
+    if len(data) == len(full):
+        return data.decode("utf-8")
+    head = _fit_utf8(text, limit - 3).decode("utf-8")
+    cut = head.rfind(" ")
+    if cut >= len(head) // 2:
+        head = head[:cut]
+    return head.rstrip(" ,-_") + "..."
+
+
 def _fit_utf8(text: str, limit: int) -> bytes:
     data = unicodedata.normalize("NFKD", text).encode("utf-8")[:limit]
     while data:
@@ -184,8 +198,8 @@ class Library:
                     continue
                 item = self._item(path)
                 # Noms uniques (LIRE désigne une vidéo par son nom)
-                base, n = _fit_utf8(item.name, MAX_NAME - 4).decode("utf-8"), 2
-                name = _fit_utf8(item.name, MAX_NAME).decode("utf-8")
+                base, n = _short_name(item.name, MAX_NAME - 4), 2
+                name = _short_name(item.name, MAX_NAME)
                 while name in names:
                     name = f"{base} ({n})"
                     n += 1

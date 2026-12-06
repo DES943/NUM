@@ -1165,7 +1165,8 @@ chercher la calculatrice (les illisibles sont signalés et grisés), puis à
 chaque LISTE. Une seule source par film suffit : la calculatrice envoie ses
 réglages dans LIRE, pi-sim convertit à la demande (ci-dessous,
 « Conversion à la demande ») ; un `.numv` part tel quel, dans son format. Au plus 40 vidéos, noms uniques d'au plus 48 octets (UTF-8
-NFKD).
+NFKD) ; un nom plus long est coupé à une espace et suivi de « ... ». Le
+DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 
 **Calculatrice → Pi** :
 

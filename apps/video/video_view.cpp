@@ -1,4 +1,5 @@
 #include "video_view.h"
+#include "text_layout.h"
 #include <string.h>
 
 namespace Video {
@@ -41,6 +42,7 @@ public:
   }
   const char * text() const { return m_buffer; }
   char * buffer() { return m_buffer; }
+  void clear() { m_end = m_buffer; m_buffer[0] = 0; }
 private:
   char m_buffer[96];
   char * m_end;
@@ -102,10 +104,68 @@ static void drawCentered(KDContext * ctx, const char * text, KDCoordinate y, KDC
   ctx->drawString(text, KDPoint((width - size.width()) / 2, y), font, color, k_background);
 }
 
+/* Morceaux (mesures, réglages) écrits sur autant de lignes qu'il faut, à
+ * partir de y, chaque ligne une bande de lineHeight pixels (fond compris) ;
+ * centered : lignes centrées, sinon à x. Renvoie le y suivant. */
+static KDCoordinate drawPieces(KDContext * ctx, const char * const * pieces, int count, const char * separator,
+                               KDRect area, KDCoordinate x, KDCoordinate lineHeight, const KDFont * font,
+                               KDColor color, KDColor background, bool centered = false, int maxLines = 6) {
+  PieceLines lines;
+  WrapPieces(pieces, count, separator, font, area.width() - 2 * x, &lines, maxLines);
+  KDCoordinate y = area.y();
+  for (int i = 0; i < lines.count; i++) {
+    char line[128];
+    JoinPieces(pieces, lines, i, separator, line, sizeof(line));
+    fitText(line, font, area.width() - 2 * x);
+    KDRect band(area.x(), y, area.width(), lineHeight);
+    if (centered) {
+      KDCoordinate w = font->stringSize(line).width();
+      paintBand(ctx, band, background, (area.width() - w) / 2, {line, font, color});
+    } else {
+      paintBand(ctx, band, background, x, {line, font, color});
+    }
+    y += lineHeight;
+  }
+  return y;
+}
+
+static int countPieceLines(const char * const * pieces, int count, const char * separator, KDCoordinate width,
+                           const KDFont * font, int maxLines = 6) {
+  PieceLines lines;
+  return WrapPieces(pieces, count, separator, font, width, &lines, maxLines);
+}
+
+/* Texte coupé aux espaces (noms, phrases), sur au plus maxLines bandes de
+ * lineHeight pixels à x ; la dernière est raccourcie s'il le faut. */
+static KDCoordinate drawWords(KDContext * ctx, const char * text, KDRect area, KDCoordinate x, KDCoordinate lineHeight,
+                              const KDFont * font, KDColor color, KDColor background, int maxLines,
+                              Piece right = {nullptr, nullptr, KDColorBlack}) {
+  WordLines lines;
+  WrapWords(text, font, area.width() - 2 * x, &lines, maxLines);
+  KDCoordinate y = area.y();
+  for (int i = 0; i < lines.count; i++) {
+    char line[128];
+    size_t length = lines.length[i] < sizeof(line) - 1 ? lines.length[i] : sizeof(line) - 1;
+    memcpy(line, lines.start[i], length);
+    line[length] = 0;
+    fitText(line, font, area.width() - 2 * x);
+    paintBand(ctx, KDRect(area.x(), y, area.width(), lineHeight), background, x, {line, font, color},
+              i == lines.count - 1 ? right : Piece{nullptr, nullptr, KDColorBlack});
+    y += lineHeight;
+  }
+  return y;
+}
+
+static int countWordLines(const char * text, const KDFont * font, KDCoordinate width, int maxLines) {
+  WordLines lines;
+  return WrapWords(text, font, width, &lines, maxLines);
+}
+
 VideoView::VideoView(const Status * status) :
   View(),
   m_status(status),
-  m_banner(status)
+  m_banner(status),
+  m_bannerLines(1)
 {
 }
 
@@ -115,11 +175,61 @@ void VideoView::reload() {
 }
 
 void VideoView::reloadBanner() {
+  /* Plus de lignes qu'avant : la ligne de mesures grandit (sur la vidéo) ;
+   * moins : elle garde sa taille jusqu'à la fin du flux, sinon elle
+   * clignoterait et la zone libérée resterait vide jusqu'à l'image clé */
+  int needed = m_banner.linesNeeded(bounds().width());
+  if (needed > m_bannerLines) {
+    m_bannerLines = needed;
+    layoutSubviews();
+  }
   m_banner.reload();
+}
+
+void VideoView::streamStarted() {
+  m_bannerLines = 1;
+}
+
+KDCoordinate VideoView::bannerHeight() const {
+  return k_bannerPadding + m_bannerLines * k_bannerLineHeight;
 }
 
 KDRect VideoView::rowFrame(int line) const {
   return KDRect(0, k_headerHeight + line * k_rowHeight, bounds().width(), k_rowHeight);
+}
+
+static constexpr KDCoordinate k_listBottom = VideoView::k_footerTop;
+
+KDCoordinate VideoView::rowHeight(int index) const {
+  if (index < 0 || index >= m_status->entryCount) {
+    return k_rowHeight;
+  }
+  int lines = countWordLines(m_status->entries[index].name, KDFont::SmallFont, bounds().width() - 24, 2);
+  return k_rowHeight + (lines - 1) * k_nameLineHeight;
+}
+
+int VideoView::lastVisibleRow(int top) const {
+  KDCoordinate y = k_headerHeight;
+  int index = top;
+  while (true) {
+    KDCoordinate h = rowHeight(index);
+    if (y + h > k_listBottom) {
+      return index > top ? index - 1 : top;
+    }
+    y += h;
+    index++;
+  }
+}
+
+KDRect VideoView::listRowFrame(int index) const {
+  if (index < m_status->top || index > lastVisibleRow(m_status->top)) {
+    return KDRectZero;
+  }
+  KDCoordinate y = k_headerHeight;
+  for (int i = m_status->top; i < index; i++) {
+    y += rowHeight(i);
+  }
+  return KDRect(0, y, bounds().width(), rowHeight(index));
 }
 
 KDRect VideoView::settingFrame(int line) const {
@@ -141,9 +251,9 @@ void VideoView::reloadRow(int index) {
     markRectAsDirty(KDRect(0, k_settingsFooterTop, bounds().width(), bounds().height() - k_settingsFooterTop));
     return;
   }
-  int line = index - m_status->top;
-  if (line >= 0 && line < k_visibleRows) {
-    markRectAsDirty(rowFrame(line));
+  KDRect frame = listRowFrame(index);
+  if (!frame.isEmpty()) {
+    markRectAsDirty(frame);
   }
 }
 
@@ -165,13 +275,20 @@ void VideoView::bannerVisibilityChanged() {
 }
 
 KDCoordinate VideoView::videoBottom() const {
-  return m_status->bannerVisible ? bounds().height() - k_bannerHeight : bounds().height();
+  return m_status->bannerVisible ? bounds().height() - bannerHeight() : bounds().height();
 }
 
 void VideoView::layoutSubviews(bool force) {
   bool visible = m_status->mode == Mode::Streaming && m_status->bannerVisible;
+  if (visible) {
+    int needed = m_banner.linesNeeded(bounds().width());
+    if (needed > m_bannerLines) {
+      m_bannerLines = needed;
+    }
+  }
   KDCoordinate height = bounds().height();
-  m_banner.setFrame(visible ? KDRect(0, height - k_bannerHeight, bounds().width(), k_bannerHeight) : KDRectZero, force);
+  KDCoordinate banner = bannerHeight();
+  m_banner.setFrame(visible ? KDRect(0, height - banner, bounds().width(), banner) : KDRectZero, force);
 }
 
 void VideoView::drawRect(KDContext * ctx, KDRect rect) const {
@@ -240,16 +357,36 @@ void VideoView::drawWaiting(KDContext * ctx) const {
   drawCentered(ctx, "py -m pisim library", 130, width, small, k_dim);
   drawCentered(ctx, "py -m pisim video FICHIER", 148, width, small, k_dim);
   drawCentered(ctx, "py -m pisim stream", 166, width, small, k_dim);
-  drawCentered(ctx, "OK : pause   <- -> : 5 s   haut/bas : mesures", 210, width, small, k_dim);
+  const char * keys[] = {"OK : pause", "<- -> : 5 s", "haut/bas : mesures"};
+  drawPieces(ctx, keys, 3, "   ", KDRect(0, 200, width, 34), 12, 17, small, k_dim, k_background, true, 2);
+}
+
+// « 160x120 », « 16 bits », « 15 i/s », « delta » (morceaux, à joindre par « , »)
+static int settingsPieces(const Settings * s, Text pieces[4], const char * texts[4]) {
+  for (int i = 0; i < 4; i++) {
+    pieces[i].clear();
+  }
+  pieces[0].add(s->size == Settings::Size::Full ? "320x240" : "160x120");
+  pieces[1].add(ColorsName(s->colors));
+  pieces[2].number(s->fps).add(" i/s");
+  if (s->delta) {
+    pieces[3].add("delta");
+  }
+  for (int i = 0; i < 4; i++) {
+    texts[i] = pieces[i].text();
+  }
+  return 4;
 }
 
 // « 160x120, 16 bits, 15 i/s, delta »
 static void describeSettings(const Settings * s, Text * t) {
-  t->add(s->size == Settings::Size::Full ? "320x240" : "160x120").add(", ")
-    .add(ColorsName(s->colors)).add(", ").number(s->fps).add(" i/s");
-  if (s->delta) {
-    t->add(", delta");
-  }
+  Text pieces[4];
+  const char * texts[4];
+  PieceLines one;
+  one.count = 1;
+  one.first[0] = 0;
+  one.first[1] = settingsPieces(s, pieces, texts);
+  JoinPieces(texts, one, 0, ", ", t->buffer(), 96);
 }
 
 void VideoView::drawHome(KDContext * ctx, KDRect rect) const {
@@ -352,51 +489,6 @@ static const char * settingHelp(SettingRow row, const Settings * s) {
   }
 }
 
-/* Écrit text sur au plus maxLines lignes de width pixels, coupées aux
- * espaces ; chaque ligne est une bande de line pixels (fond compris) */
-static void drawWrapped(KDContext * ctx, const char * text, KDRect area, KDCoordinate lineHeight, const KDFont * font,
-                        KDColor color) {
-  const char * start = text;
-  KDCoordinate y = area.y();
-  KDCoordinate bottom = area.y() + area.height();
-  while (y + lineHeight <= bottom) {
-    char line[64];
-    size_t length = 0;
-    if (*start != 0) {
-      // Le plus long début de start qui tient, coupé à une espace
-      const char * cursor = start;
-      size_t best = 0;
-      while (true) {
-        const char * next = cursor;
-        while (*next != 0 && *next != ' ') { next++; }
-        size_t candidate = next - start;
-        if (candidate >= sizeof(line) || font->stringSize(start, candidate).width() > area.width() - 24) {
-          break;
-        }
-        best = candidate;
-        if (*next == 0) {
-          break;
-        }
-        cursor = next + 1;
-      }
-      if (best == 0) {        // un mot trop long : coupé
-        best = strlen(start) < sizeof(line) - 1 ? strlen(start) : sizeof(line) - 1;
-      }
-      length = best;
-      memcpy(line, start, length);
-      start += length;
-      while (*start == ' ') { start++; }
-    }
-    line[length] = 0;
-    fitText(line, font, area.width() - 24);
-    paintBand(ctx, KDRect(area.x(), y, area.width(), lineHeight), k_background, 12, {line, font, color});
-    y += lineHeight;
-  }
-  if (y < bottom) {
-    ctx->fillRect(KDRect(area.x(), y, area.width(), bottom - y), k_background);
-  }
-}
-
 void VideoView::drawSettings(KDContext * ctx, KDRect rect) const {
   KDCoordinate width = bounds().width();
   const KDFont * small = KDFont::SmallFont;
@@ -437,9 +529,14 @@ void VideoView::drawSettings(KDContext * ctx, KDRect rect) const {
   }
   KDRect footer(0, k_settingsFooterTop, width, bounds().height() - k_settingsFooterTop);
   if (rect.intersects(footer)) {
-    drawWrapped(ctx, settingHelp(static_cast<SettingRow>(m_status->settingSelected), s),
-                KDRect(0, k_settingsFooterTop + 4, width, footer.height() - 4), 17, small, k_dim);
+    // Jusqu'à 3 lignes de 16 pixels (test : toutes les explications tiennent)
+    KDCoordinate y = drawWords(ctx, settingHelp(static_cast<SettingRow>(m_status->settingSelected), s),
+                               KDRect(0, k_settingsFooterTop + 4, width, 48), 12, 16, small, k_dim, k_background, 3);
     ctx->fillRect(KDRect(0, k_settingsFooterTop, width, 4), k_background);
+    KDCoordinate bottom = bounds().height();
+    if (y < bottom) {
+      ctx->fillRect(KDRect(0, y, width, bottom - y), k_background);
+    }
   }
 }
 
@@ -448,21 +545,45 @@ void VideoView::drawList(KDContext * ctx, KDRect rect) const {
   const KDFont * small = KDFont::SmallFont;
   KDRect header(0, 0, width, k_headerHeight);
   if (rect.intersects(header)) {
-    Text settings;
+    // Titre à gauche ; réglages à droite, sur deux lignes s'il le faut
+    const char * title = "Vidéos";
+    KDCoordinate left = 12 + KDFont::LargeFont->stringSize(title).width() + 10;
+    paintBand(ctx, KDRect(0, 0, left, k_headerHeight), k_background, 12, {title, KDFont::LargeFont, k_accent});
+    Text pieces[4];
+    const char * texts[4] = {"", "", "", ""};
+    int count = 0;
     if (m_status->acceptsSettings) {
-      describeSettings(m_status->settings, &settings);
+      count = settingsPieces(m_status->settings, pieces, texts);
     } else if (m_status->listComplete) {
-      settings.number(m_status->entryCount).add(m_status->entryCount > 1 ? " vidéos" : " vidéo");
+      pieces[0].number(m_status->entryCount).add(m_status->entryCount > 1 ? " vidéos" : " vidéo");
+      texts[0] = pieces[0].text();
+      count = 1;
     }
-    fitText(settings.buffer(), small, width - 110);
-    paintBand(ctx, header, k_background, 12, {"Vidéos", KDFont::LargeFont, k_accent},
-              {settings.text(), small, k_dim});
+    KDRect right(left, 0, width - left, k_headerHeight);
+    PieceLines lines;
+    WrapPieces(texts, count, ", ", small, right.width() - 12, &lines, 2);
+    KDCoordinate band = lines.count == 1 ? k_headerHeight : k_headerHeight / 2;
+    for (int i = 0; i < lines.count; i++) {
+      char line[96];
+      JoinPieces(texts, lines, i, ", ", line, sizeof(line));
+      fitText(line, small, right.width() - 12);
+      paintBand(ctx, KDRect(left, i * band, right.width(), band), k_background, 12,
+                {nullptr, nullptr, KDColorBlack}, {line, small, k_dim});
+    }
   }
-  for (int line = 0; line < k_visibleRows; line++) {
-    KDRect frame = rowFrame(line);
-    if (rect.intersects(frame)) {
-      drawRow(ctx, m_status->top + line, frame.y());
+  KDCoordinate y = k_headerHeight;
+  int index = m_status->top;
+  while (y < k_footerTop) {
+    KDCoordinate h = rowHeight(index);
+    if (y + h > k_footerTop) {
+      ctx->fillRect(KDRect(0, y, width, k_footerTop - y), k_background);
+      break;
     }
+    if (rect.intersects(KDRect(0, y, width, h))) {
+      drawRow(ctx, index, y);
+    }
+    y += h;
+    index++;
   }
   KDRect footer(0, k_footerTop, width, bounds().height() - k_footerTop);
   if (rect.intersects(footer)) {
@@ -483,17 +604,23 @@ void VideoView::drawList(KDContext * ctx, KDRect rect) const {
     } else {
       t.add("OK : lire     Retour : accueil");
     }
-    fitText(t.buffer(), small, width - 24);
-    paintBand(ctx, footer, k_background, 12, {t.text(), small, color});
+    // Deux lignes au plus (message d'erreur du Pi)
+    int lines = countWordLines(t.text(), small, width - 24, 2);
+    KDCoordinate band = footer.height() / lines;
+    KDCoordinate end = drawWords(ctx, t.text(), KDRect(0, footer.y(), width, footer.height()), 12, band, small, color,
+                                 k_background, 2);
+    if (end < bounds().height()) {
+      ctx->fillRect(KDRect(0, end, width, bounds().height() - end), k_background);
+    }
   }
 }
 
 void VideoView::drawRow(KDContext * ctx, int index, KDCoordinate y) const {
   KDCoordinate width = bounds().width();
   const KDFont * small = KDFont::SmallFont;
-  KDRect nameBand(0, y, width, 19);
-  KDRect infoBand(0, y + 19, width, k_rowHeight - 20);
-  KDRect separator(0, y + k_rowHeight - 1, width, 1);
+  KDCoordinate height = rowHeight(index);
+  KDRect infoBand(0, y + height - (k_rowHeight - 19), width, k_rowHeight - 20);
+  KDRect separator(0, y + height - 1, width, 1);
   if (index >= m_status->entryCount) {
     if (index == 0 && m_status->listComplete) {
       paintBand(ctx, KDRect(0, y, width, k_rowHeight), k_background, 12,
@@ -507,10 +634,20 @@ void VideoView::drawRow(KDContext * ctx, int index, KDCoordinate y) const {
   bool selected = index == m_status->selected;
   bool playable = e.status == EntryStatus::Playable;
   KDColor background = selected ? k_selection : k_background;
-  Text name;
-  name.add(e.name);
-  fitText(name.buffer(), small, width - 24);
-  paintBand(ctx, nameBand, background, 12, {name.text(), small, playable ? k_text : k_dim});
+  // Nom sur deux lignes s'il le faut (coupé aux espaces) : 19 pixels, puis 17
+  WordLines lines;
+  WrapWords(e.name, small, width - 24, &lines, 2);
+  KDCoordinate lineY = y;
+  for (int i = 0; i < lines.count; i++) {
+    char line[k_maxNameLength + 1];
+    size_t length = lines.length[i] < sizeof(line) - 1 ? lines.length[i] : sizeof(line) - 1;
+    memcpy(line, lines.start[i], length);
+    line[length] = 0;
+    fitText(line, small, width - 24);
+    KDCoordinate h = i == 0 ? 19 : k_nameLineHeight;
+    paintBand(ctx, KDRect(0, lineY, width, h), background, 12, {line, small, playable ? k_text : k_dim});
+    lineY += h;
+  }
   char duration[12];
   Text info;
   if (e.durationMs > 0) {
@@ -524,88 +661,223 @@ void VideoView::drawRow(KDContext * ctx, int index, KDCoordinate y) const {
   ctx->fillRect(separator, k_separator);
 }
 
-void VideoView::drawSummary(KDContext * ctx) const {
-  const Stats * s = m_status->stats;
-  const KDFont * small = KDFont::SmallFont;
-  KDCoordinate width = bounds().width();
-  KDCoordinate line = small->glyphSize().height() + 3;
-  KDCoordinate x = 12;
-  KDCoordinate y = 12;
-  drawCentered(ctx, "Bilan du flux", y, width, KDFont::LargeFont, k_accent);
-  y += 30;
+/* Bilan : des paragraphes de morceaux (« Images reçues : 120 »,
+ * « sautées : 71 »...), chacun sur autant de lignes qu'il faut ; l'interligne
+ * se resserre si tout ne tient pas. */
+namespace {
+constexpr int k_summaryParagraphs = 9;
+constexpr int k_summaryPieces = 3;
+struct SummaryText {
+  Text pieces[k_summaryParagraphs][k_summaryPieces];
+  const char * texts[k_summaryParagraphs][k_summaryPieces];
+  const char * separator[k_summaryParagraphs];
+  bool words[k_summaryParagraphs];      // coupé aux espaces (nom de la source)
+  KDColor color[k_summaryParagraphs];
+  int count;
+};
+}
+
+static void summaryText(const Status * status, SummaryText * out) {
+  const Stats * s = status->stats;
+  out->count = 0;
+  auto paragraph = [out](KDColor color, const char * separator = ", ", bool words = false) -> Text * {
+    int n = out->count++;
+    out->separator[n] = separator;
+    out->words[n] = words;
+    out->color[n] = color;
+    for (int i = 0; i < k_summaryPieces; i++) {
+      out->pieces[n][i].clear();
+    }
+    return out->pieces[n];
+  };
   const char * reason;
-  switch (m_status->endReason) {
+  switch (status->endReason) {
     case EndReason::EndOfVideo: reason = "fin de la vidéo"; break;
     case EndReason::Stopped: reason = "arrêtée (Retour)"; break;
     default: reason = "liaison fermée ou perdue"; break;
   }
-  Text t0; t0.add("Fin : ").add(reason).add(", ").tenths(s->durationMs() / 100).add(" s");
-  ctx->drawString(t0.text(), KDPoint(x, y), small, k_dim, k_background); y += line;
-  Text t2; t2.add("Images reçues : ").number(s->images()).add(", sautées : ").number(s->skipped());
-  ctx->drawString(t2.text(), KDPoint(x, y), small, k_text, k_background); y += line;
-  Text t3; t3.add("Images/s : ").tenths(s->averageFps10()).add(" (moyenne), ").tenths(s->minimumFps10()).add(" (minimum)");
-  ctx->drawString(t3.text(), KDPoint(x, y), small, k_text, k_background); y += line;
+  Text * p = paragraph(k_dim);
+  p[0].add("Fin : ").add(reason);
+  p[1].tenths(s->durationMs() / 100).add(" s");
+  p = paragraph(k_text);
+  p[0].add("Images reçues : ").number(s->images());
+  p[1].add("sautées : ").number(s->skipped());
+  p = paragraph(k_text);
+  p[0].add("Images/s : ").tenths(s->averageFps10()).add(" (moyenne)");
+  p[1].tenths(s->minimumFps10()).add(" (minimum)");
   uint32_t duration = s->durationMs();
   uint32_t kbps10 = duration == 0 ? 0 : static_cast<uint32_t>(s->bytes() * 10000ULL / 1024 / duration);
-  Text t4; t4.add("Débit : ").tenths(kbps10).add(" Ko/s en moyenne");
-  ctx->drawString(t4.text(), KDPoint(x, y), small, k_text, k_background); y += line;
+  p = paragraph(k_text);
+  p[0].add("Débit : ").tenths(kbps10).add(" Ko/s en moyenne");
   uint32_t total = s->tiles() + s->lostTiles();
   uint32_t lost10 = total == 0 ? 0 : static_cast<uint32_t>(s->lostTiles() * 1000ULL / total);
-  Text t5; t5.add("Tuiles perdues : ").number(s->lostTiles()).add(" sur ").number(total).add(" (").tenths(lost10).add(" %)");
-  ctx->drawString(t5.text(), KDPoint(x, y), small, k_text, k_background); y += line;
-  uint32_t usb = duration == 0 ? 0 : static_cast<uint32_t>(m_status->usbBusyMs * 100ULL / duration);
-  Text t6; t6.add("Format : ").add(FormatName(m_status->format)).add(", USB ").number(usb).add(" % du temps");
-  ctx->drawString(t6.text(), KDPoint(x, y), small, k_text, k_background); y += line;
+  p = paragraph(k_text, " ");
+  p[0].add("Tuiles perdues : ").number(s->lostTiles());
+  p[1].add("sur ").number(total);
+  p[2].add("(").tenths(lost10).add(" %)");
+  uint32_t usb = duration == 0 ? 0 : static_cast<uint32_t>(status->usbBusyMs * 100ULL / duration);
+  p = paragraph(k_text);
+  p[0].add("Format : ").add(FormatName(status->format));
+  p[1].add("USB ").number(usb).add(" % du temps");
   // Coût par image reçue (μs -> dixièmes de ms)
-  Text t9; t9.add("Par image : décodage ").tenths((s->decodeMicrosPerImage() + 50) / 100).add(" ms, écran ")
-                .tenths((s->drawMicrosPerImage() + 50) / 100).add(" ms");
-  ctx->drawString(t9.text(), KDPoint(x, y), small, k_text, k_background); y += line;
-  if (m_status->hasUsage) {
-    uint32_t cpu10 = m_status->usageCount == 0 ? 0 : m_status->cpuSum10 / m_status->usageCount;
-    Text t10; t10.add("pi-sim : CPU ").number((cpu10 + 5) / 10).add(" %, ").number(m_status->memoryMaxMb)
-                 .add(" Mo, conversion ").tenths(m_status->usage.convert10).add(" ms/i");
-    fitText(t10.buffer(), small, width - 2 * x);
-    ctx->drawString(t10.text(), KDPoint(x, y), small, k_text, k_background);
+  p = paragraph(k_text);
+  p[0].add("Par image : décodage ").tenths((s->decodeMicrosPerImage() + 50) / 100).add(" ms");
+  p[1].add("écran ").tenths((s->drawMicrosPerImage() + 50) / 100).add(" ms");
+  if (status->hasUsage) {
+    uint32_t cpu10 = status->usageCount == 0 ? 0 : status->cpuSum10 / status->usageCount;
+    p = paragraph(k_text);
+    p[0].add("pi-sim : CPU ").number((cpu10 + 5) / 10).add(" %");
+    p[1].number(status->memoryMaxMb).add(" Mo");
+    p[2].add("conversion ").tenths(status->usage.convert10).add(" ms/image");
   }
-  y += line;
-  if (m_status->hasInfo && m_status->info.name[0] != 0) {
-    Text t8; t8.add("Source : ").add(m_status->info.name);
-    fitText(t8.buffer(), small, width - 2 * x);
-    ctx->drawString(t8.text(), KDPoint(x, y), small, k_dim, k_background);
+  if (status->hasInfo && status->info.name[0] != 0) {
+    /* Le DÉBUT ne porte que 32 octets du nom : celui de la liste, entier,
+     * s'il commence pareil */
+    const char * name = status->info.name;
+    if (status->libraryPresent && status->selected < status->entryCount) {
+      const char * listed = status->entries[status->selected].name;
+      if (strncmp(listed, name, strlen(name)) == 0) {
+        name = listed;
+      }
+    }
+    p = paragraph(k_dim, " ", true);
+    p[0].add("Source : ").add(name);
+  }
+  for (int n = 0; n < out->count; n++) {
+    for (int i = 0; i < k_summaryPieces; i++) {
+      out->texts[n][i] = out->pieces[n][i].text();
+    }
+  }
+}
+
+void VideoView::drawSummary(KDContext * ctx) const {
+  const KDFont * small = KDFont::SmallFont;
+  KDCoordinate width = bounds().width();
+  KDCoordinate x = 12;
+  drawCentered(ctx, "Bilan du flux", 8, width, KDFont::LargeFont, k_accent);
+  SummaryText text;
+  summaryText(m_status, &text);
+  KDCoordinate glyph = small->glyphSize().height();
+  KDCoordinate hintTop = bounds().height() - glyph - 6;
+  KDCoordinate top = 34;
+  int lines = 0;
+  for (int n = 0; n < text.count; n++) {
+    lines += text.words[n] ? countWordLines(text.texts[n][0], small, width - 2 * x, 3)
+                           : countPieceLines(text.texts[n], k_summaryPieces, text.separator[n], width - 2 * x, small);
+  }
+  KDCoordinate line = lines == 0 ? glyph + 3 : (hintTop - 2 - top) / lines;
+  if (line > glyph + 3) {
+    line = glyph + 3;
+  }
+  if (line < glyph) {
+    line = glyph;
+  }
+  KDCoordinate y = top;
+  for (int n = 0; n < text.count; n++) {
+    if (text.words[n]) {
+      y = drawWords(ctx, text.texts[n][0], KDRect(0, y, width, hintTop - y), x, line, small, text.color[n],
+                    k_background, 3);
+    } else {
+      y = drawPieces(ctx, text.texts[n], k_summaryPieces, text.separator[n], KDRect(0, y, width, line), x, line, small,
+                     text.color[n], k_background);
+    }
   }
   const char * hint = m_status->libraryPresent
     ? (m_status->summarySent ? "Bilan envoyé à pi-sim. Touche : liste" : "Une touche : retour à la liste")
     : (m_status->summarySent ? "Bilan envoyé à pi-sim. Touche : continuer" : "Une touche pour continuer");
-  drawCentered(ctx, hint,
-               bounds().height() - line - 6, width, small, k_dim);
+  drawCentered(ctx, hint, hintTop, width, small, k_dim);
 }
 
-/* La ligne de mesures, en petite police (TinyFont, 6 × 10) pour tout
- * faire tenir ; textes sans accent (TinyFont n'a pas les accents
- * décomposés) */
-void VideoView::BannerView::drawRect(KDContext * ctx, KDRect rect) const {
-  const Stats * s = m_status->stats;
-  Text t;
-  if (m_status->paused) {
-    t.add("En pause  OK : reprendre");
+/* La ligne de mesures, en petite police (TinyFont, 6 × 10) ; textes sans
+ * accent (TinyFont n'a pas les accents décomposés). Morceaux :
+ * « 29,9 i/s », « 320 Ko/s », « pertes 0 », « sauts 71 », « USB 12% »,
+ * « CPU Pi 225% » ; sur une ligne si tout tient (CPU à droite), sinon sur
+ * plusieurs, coupées entre deux morceaux. */
+namespace {
+constexpr int k_bannerPieces = 6;
+struct BannerText {
+  Text pieces[k_bannerPieces];
+  const char * texts[k_bannerPieces];
+  int count;
+};
+}
+
+static void bannerText(const Status * status, BannerText * out) {
+  const Stats * s = status->stats;
+  for (int i = 0; i < k_bannerPieces; i++) {
+    out->pieces[i].clear();
+  }
+  Text * p = out->pieces;
+  if (status->paused) {
+    p[0].add("En pause");
+    p[1].add("OK : reprendre");
+    if (status->hasPosition) {
+      char text[12];
+      FormatDuration(status->position.positionMs, text);
+      p[5].add(text).add("/");
+      FormatDuration(status->position.durationMs, text);
+      p[5].add(text);
+    }
   } else {
-    t.tenths(s->windowFps10()).add(" i/s ").number(s->windowKiloBytesPerSecond()).add(" Ko/s  pertes ")
-     .number(s->lostTiles()).add("  sauts ").number(s->skipped()).add("  USB ").number(m_status->usbPercent).add("%");
+    p[0].tenths(s->windowFps10()).add(" i/s");
+    p[1].number(s->windowKiloBytesPerSecond()).add(" Ko/s");
+    p[2].add("pertes ").number(s->lostTiles());
+    p[3].add("sauts ").number(s->skipped());
+    p[4].add("USB ").number(status->usbPercent).add("%");
+    if (status->hasUsage) {
+      p[5].add("CPU Pi ").number((status->usage.cpu10 + 5) / 10).add("%");
+    }
   }
-  Text right;
-  if (m_status->paused && m_status->hasPosition) {
-    char text[12];
-    FormatDuration(m_status->position.positionMs, text);
-    right.add(text).add("/");
-    FormatDuration(m_status->position.durationMs, text);
-    right.add(text);
-  } else if (m_status->hasUsage) {
-    right.add("CPU Pi ").number((m_status->usage.cpu10 + 5) / 10).add("%");
+  for (int i = 0; i < k_bannerPieces; i++) {
+    out->texts[i] = p[i].text();
   }
+  out->count = k_bannerPieces;
+}
+
+static constexpr const char * k_bannerSeparator = "  ";
+
+int VideoView::BannerView::linesNeeded(KDCoordinate width) const {
+  BannerText text;
+  bannerText(m_status, &text);
+  return countPieceLines(text.texts, text.count, k_bannerSeparator, width - 8, KDFont::TinyFont,
+                         VideoView::k_maxBannerLines);
+}
+
+void VideoView::BannerView::drawRect(KDContext * ctx, KDRect rect) const {
   const KDFont * font = KDFont::TinyFont;
-  // Une passe : le fond autour des textes, puis les textes avec leur fond
-  paintBand(ctx, bounds(), k_bannerBackground, 4, {t.text(), font, m_status->paused ? k_accent : k_text},
-            {right.text(), font, k_dim});
+  BannerText text;
+  bannerText(m_status, &text);
+  KDCoordinate width = bounds().width();
+  KDColor color = m_status->paused ? k_accent : k_text;
+  PieceLines lines;
+  WrapPieces(text.texts, text.count, k_bannerSeparator, font, width - 8, &lines, VideoView::k_maxBannerLines);
+  int available = (bounds().height() - VideoView::k_bannerPadding) / VideoView::k_bannerLineHeight;
+  if (lines.count == 1 && available <= 1) {
+    // Tout tient : la dernière mesure (CPU du Pi, ou la position) alignée à droite
+    const char * last = text.texts[text.count - 1];
+    PieceLines left = lines;
+    left.first[1] = text.count - 1;
+    char line[128];
+    JoinPieces(text.texts, left, 0, k_bannerSeparator, line, sizeof(line));
+    paintBand(ctx, bounds(), k_bannerBackground, 4, {line, font, color}, {last, font, k_dim});
+    return;
+  }
+  // Plusieurs lignes : 3 pixels de marge en haut, puis une bande par ligne
+  KDCoordinate top = 3;
+  ctx->fillRect(KDRect(0, 0, width, top), k_bannerBackground);
+  KDCoordinate y = top;
+  for (int i = 0; i < available; i++) {
+    char line[128];
+    line[0] = 0;
+    if (i < lines.count) {
+      JoinPieces(text.texts, lines, i, k_bannerSeparator, line, sizeof(line));
+    }
+    paintBand(ctx, KDRect(0, y, width, VideoView::k_bannerLineHeight), k_bannerBackground, 4, {line, font, color});
+    y += VideoView::k_bannerLineHeight;
+  }
+  if (y < bounds().height()) {
+    ctx->fillRect(KDRect(0, y, width, bounds().height() - y), k_bannerBackground);
+  }
 }
 
 }

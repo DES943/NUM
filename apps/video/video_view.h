@@ -83,9 +83,13 @@ struct Status {
  * lignes concernées, et chaque pixel n'est peint qu'une fois. */
 class VideoView : public View {
 public:
-  static constexpr KDCoordinate k_bannerHeight = 16;
+  // Ligne de mesures : une ligne de TinyFont, ou plus si tout ne tient pas
+  static constexpr KDCoordinate k_bannerLineHeight = 11;
+  static constexpr KDCoordinate k_bannerPadding = 5;
+  static constexpr int k_maxBannerLines = 4;
   static constexpr KDCoordinate k_headerHeight = 30;
-  static constexpr KDCoordinate k_rowHeight = 36;
+  static constexpr KDCoordinate k_rowHeight = 36;        // nom sur une ligne ; +k_nameLineHeight sur deux
+  static constexpr KDCoordinate k_nameLineHeight = 17;
   static constexpr KDCoordinate k_settingRowHeight = 22;
   static constexpr int k_visibleRows = 5;
   static constexpr KDCoordinate k_footerTop = k_headerHeight + k_visibleRows * k_rowHeight;
@@ -100,8 +104,12 @@ public:
   void reloadList();             // en-tête, lignes et pied de la liste
   void reloadFooter();
   void reloadCenter();           // texte de préparation
+  void streamStarted();          // ligne de mesures remise à une ligne
   // Les tuiles ne descendent pas sous cette ligne (la ligne de mesures)
   KDCoordinate videoBottom() const;
+  // Liste : hauteur d'une ligne (nom long : deux lignes), dernière ligne entièrement visible depuis top
+  KDCoordinate rowHeight(int index) const;
+  int lastVisibleRow(int top) const;
 
 private:
   class BannerView : public View {
@@ -109,6 +117,7 @@ private:
     BannerView(const Status * status) : View(), m_status(status) {}
     void drawRect(KDContext * ctx, KDRect rect) const override;
     void reload() { markRectAsDirty(bounds()); }
+    int linesNeeded(KDCoordinate width) const;
   private:
     const Status * m_status;
   };
@@ -123,12 +132,15 @@ private:
   void drawPreparation(KDContext * ctx, KDRect rect) const;
   void drawList(KDContext * ctx, KDRect rect) const;
   void drawRow(KDContext * ctx, int index, KDCoordinate y) const;
-  KDRect rowFrame(int line) const;
+  KDRect rowFrame(int line) const;    // accueil
+  KDRect listRowFrame(int index) const;  // liste : KDRectZero si la ligne n'est pas visible
   KDRect settingFrame(int line) const;
   KDRect centerFrame() const;
+  KDCoordinate bannerHeight() const;
 
   const Status * m_status;
   BannerView m_banner;
+  int m_bannerLines;             // ne diminue pas pendant un flux (rien ne clignote)
 };
 
 }

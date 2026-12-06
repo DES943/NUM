@@ -215,8 +215,11 @@ void VideoController::select(int index) {
   if (index < m_status.top) {
     m_status.top = index;
     m_view.reloadList();
-  } else if (index >= m_status.top + VideoView::k_visibleRows) {
-    m_status.top = index - VideoView::k_visibleRows + 1;
+  } else if (index > m_view.lastVisibleRow(m_status.top)) {
+    // Lignes de hauteurs différentes (noms sur deux lignes) : on descend jusqu'à la voir
+    while (m_status.top < index && index > m_view.lastVisibleRow(m_status.top)) {
+      m_status.top++;
+    }
     m_view.reloadList();
   } else {
     // Seules les deux lignes changent
@@ -501,6 +504,7 @@ void VideoController::startStream(uint64_t now) {
   m_status.memoryMaxMb = 0;
   m_status.bannerVisible = m_settings->banner;
   m_status.mode = Mode::Streaming;
+  m_view.streamStarted();
   m_view.reload();                     // écran noir (dessiné avant la première tuile)
   AppsContainer::sharedAppsContainer()->redrawWindow();
 }
