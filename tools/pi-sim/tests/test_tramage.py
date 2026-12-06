@@ -180,3 +180,23 @@ def test_streamer_lowers_fps_then_quality(tmp_path, monkeypatch):
     assert result["quality_max"] >= 1
     assert result["stride"] >= 1
     cache.close()
+
+
+def test_keyframe_request_for_a_band(tmp_path):
+    """Barre de lecture cachée : seules les tuiles de sa bande repartent
+    (lignes en pixels de l'écran ; 160x120 agrandi deux fois)."""
+    path = make_gif(str(tmp_path / "bande.gif"), [gradient(shift=i) for i in range(5)])
+    cache = convert.Cache(50, log=lambda _: None, smooth="non", tolerance=0)
+    entry, _ = cache.open(path, "160x120-16bits", 10, True, "none", 0.5)
+    while not entry.complete:
+        time.sleep(0.02)
+    tiles = convert.MemoryTiles(cache, entry)
+    t = 0.0
+    while tiles.payloads_at(t) is not None and t < 0.45:
+        t = round(t + 0.1, 3)
+    tiles.request_keyframe(rows=(214, 227))          # lignes 107 à 113 du format : la rangée y = 105
+    payloads = tiles.payloads_at(t)
+    rows = {p[7] | p[8] << 8 for p in payloads}
+    assert rows == {105} and len(payloads) == 5
+    tiles.close()
+    cache.close()

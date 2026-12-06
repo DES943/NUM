@@ -2,6 +2,7 @@
 #define VIDEO_VIDEO_VIEW_H
 
 #include <escher.h>
+#include "progress.h"
 #include "stream.h"
 
 namespace Video {
@@ -53,6 +54,8 @@ struct Status {
   Position position;
   bool preparing;           // pi-sim convertit encore : « Préparation n % »
   uint8_t preparePercent;
+  bool progressVisible;     // barre de lecture, au-dessus de la ligne de mesures
+  ProgressState progress;
   // Charge de pi-sim (CONSO), pour la ligne de mesures et le bilan
   bool hasUsage;
   Usage usage;
@@ -104,9 +107,15 @@ public:
   void reloadList();             // en-tête, lignes et pied de la liste
   void reloadFooter();
   void reloadCenter();           // texte de préparation
+  void reloadProgress();         // nouvelles valeurs de la barre de lecture
+  /* Barre montrée ou cachée. Cachée : ses pixels restent jusqu'à ce que
+   * les tuiles de cette bande (demandées au Pi) les recouvrent, au lieu
+   * d'un passage par le noir ; renvoie la bande libérée (vide sinon) */
+  KDRect progressVisibilityChanged();
   void streamStarted();          // ligne de mesures remise à une ligne
-  // Les tuiles ne descendent pas sous cette ligne (la ligne de mesures)
+  // Les tuiles ne descendent pas sous cette ligne (barre de lecture, ligne de mesures)
   KDCoordinate videoBottom() const;
+  static constexpr KDCoordinate k_progressHeight = 13;
   // Liste : hauteur d'une ligne (nom long : deux lignes), dernière ligne entièrement visible depuis top
   KDCoordinate rowHeight(int index) const;
   int lastVisibleRow(int top) const;
@@ -122,8 +131,22 @@ private:
     const Status * m_status;
   };
 
-  int numberOfSubviews() const override { return 1; }
-  View * subviewAtIndex(int index) override { return &m_banner; }
+  class ProgressView : public View {
+  public:
+    ProgressView(const Status * status) : View(), m_status(status) {}
+    void drawRect(KDContext * ctx, KDRect rect) const override;
+    void reload() { markRectAsDirty(bounds()); }
+  private:
+    void paintTrack(KDContext * ctx, KDCoordinate from, KDCoordinate to, KDCoordinate barX) const;
+    const Status * m_status;
+  };
+
+  int numberOfSubviews() const override { return 2; }
+  View * subviewAtIndex(int index) override {
+    return index == 0 ? static_cast<View *>(&m_banner) : static_cast<View *>(&m_progress);
+  }
+  KDRect progressFrame() const;
+  KDRect progressStrip() const;   // où la barre est (ou serait) montrée
   void layoutSubviews(bool force = false) override;
   void drawWaiting(KDContext * ctx) const;
   void drawSummary(KDContext * ctx) const;
@@ -140,7 +163,9 @@ private:
 
   const Status * m_status;
   BannerView m_banner;
+  ProgressView m_progress;
   int m_bannerLines;             // ne diminue pas pendant un flux (rien ne clignote)
+  mutable KDRect m_keptStrip;    // bande de la barre cachée : pas repeinte en noir
 };
 
 }

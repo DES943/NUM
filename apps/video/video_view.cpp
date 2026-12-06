@@ -12,6 +12,10 @@ static const KDColor k_bannerBackground = KDColor::RGB24(0x202A33);
 static const KDColor k_selection = KDColor::RGB24(0x2F4F6F);
 static const KDColor k_separator = KDColor::RGB24(0x26323D);
 static const KDColor k_errorColor = KDColor::RGB24(0xFF6B5B);
+// Barre de lecture (couleurs de YouTube)
+static const KDColor k_played = KDColor::RGB24(0xFF1E1E);
+static const KDColor k_buffered = KDColor::RGB24(0xB4B4B4);
+static const KDColor k_track = KDColor::RGB24(0x505050);
 
 /* Pas de printf sur la calculatrice : les textes sont composés à la main.
  * Les chaînes de ce fichier sont décomposées (NFKD, comme les fichiers
@@ -165,7 +169,9 @@ VideoView::VideoView(const Status * status) :
   View(),
   m_status(status),
   m_banner(status),
-  m_bannerLines(1)
+  m_progress(status),
+  m_bannerLines(1),
+  m_keptStrip(KDRectZero)
 {
 }
 
@@ -269,13 +275,37 @@ void VideoView::reloadCenter() {
   markRectAsDirty(centerFrame());
 }
 
+void VideoView::reloadProgress() {
+  m_progress.reload();
+}
+
+KDRect VideoView::progressStrip() const {
+  KDCoordinate bottom = m_status->bannerVisible ? bounds().height() - bannerHeight() : bounds().height();
+  return KDRect(0, bottom - k_progressHeight, bounds().width(), k_progressHeight);
+}
+
+KDRect VideoView::progressFrame() const {
+  if (m_status->mode != Mode::Streaming || !m_status->progressVisible) {
+    return KDRectZero;
+  }
+  return progressStrip();
+}
+
+KDRect VideoView::progressVisibilityChanged() {
+  KDRect freed = m_status->progressVisible ? KDRectZero : progressStrip();
+  m_keptStrip = freed;
+  layoutSubviews();
+  return freed;
+}
+
 void VideoView::bannerVisibilityChanged() {
   // Ligne de mesures masquée : son ancien cadre est repeint en noir par la vue
   layoutSubviews();
 }
 
 KDCoordinate VideoView::videoBottom() const {
-  return m_status->bannerVisible ? bounds().height() - bannerHeight() : bounds().height();
+  KDCoordinate bottom = m_status->bannerVisible ? bounds().height() - bannerHeight() : bounds().height();
+  return m_status->mode == Mode::Streaming && m_status->progressVisible ? bottom - k_progressHeight : bottom;
 }
 
 void VideoView::layoutSubviews(bool force) {
@@ -289,6 +319,7 @@ void VideoView::layoutSubviews(bool force) {
   KDCoordinate height = bounds().height();
   KDCoordinate banner = bannerHeight();
   m_banner.setFrame(visible ? KDRect(0, height - banner, bounds().width(), banner) : KDRectZero, force);
+  m_progress.setFrame(progressFrame(), force);
 }
 
 void VideoView::drawRect(KDContext * ctx, KDRect rect) const {
@@ -297,9 +328,12 @@ void VideoView::drawRect(KDContext * ctx, KDRect rect) const {
       // Début du flux, préparation ou bandeau masqué : du noir, les tuiles viendront dessus
       if (m_status->preparing) {
         drawPreparation(ctx, rect);
+      } else if (!m_keptStrip.isEmpty() && m_keptStrip.containsRect(rect)) {
+        // Barre cachée : l'ancienne reste visible jusqu'aux tuiles (pas de noir entre les deux)
       } else {
         ctx->fillRect(rect, KDColorBlack);
       }
+      m_keptStrip = KDRectZero;
       return;
     case Mode::Home:
       drawHome(ctx, rect);
@@ -841,6 +875,81 @@ int VideoView::BannerView::linesNeeded(KDCoordinate width) const {
   bannerText(m_status, &text);
   return countPieceLines(text.texts, text.count, k_bannerSeparator, width - 8, KDFont::TinyFont,
                          VideoView::k_maxBannerLines);
+}
+
+/* Barre de lecture : temps écoulé | piste (lu en rouge, converti en gris
+ * clair, reste en gris foncé) avec un repère rond | « -restant / durée ».
+ * Chaque pixel n'est peint qu'une fois (pas de fond sous la piste ni sous
+ * le repère) : rien ne clignote quand elle avance. */
+static constexpr KDCoordinate k_trackTop = 5;
+static constexpr KDCoordinate k_trackHeight = 3;
+static constexpr KDCoordinate k_markerCenter = 6;
+static constexpr KDCoordinate k_markerHalf[7] = {1, 2, 3, 3, 3, 2, 1};
+
+void VideoView::ProgressView::paintTrack(KDContext * ctx, KDCoordinate from, KDCoordinate to, KDCoordinate barX) const {
+  const ProgressState & s = m_status->progress;
+  KDCoordinate height = bounds().height();
+  KDCoordinate bounds3[3] = {static_cast<KDCoordinate>(barX + s.played),
+                             static_cast<KDCoordinate>(barX + s.buffered), to};
+  KDColor colors[3] = {k_played, k_buffered, k_track};
+  KDCoordinate x = from;
+  for (int i = 0; i < 3 && x < to; i++) {
+    KDCoordinate end = bounds3[i] < to ? bounds3[i] : to;
+    if (end <= x) {
+      continue;
+    }
+    KDCoordinate w = end - x;
+    ctx->fillRect(KDRect(x, 0, w, k_trackTop), KDColorBlack);
+    ctx->fillRect(KDRect(x, k_trackTop, w, k_trackHeight), colors[i]);
+    ctx->fillRect(KDRect(x, k_trackTop + k_trackHeight, w, height - k_trackTop - k_trackHeight), KDColorBlack);
+    x = end;
+  }
+}
+
+void VideoView::ProgressView::drawRect(KDContext * ctx, KDRect rect) const {
+  const ProgressState & s = m_status->progress;
+  const KDFont * font = KDFont::TinyFont;
+  KDCoordinate width = bounds().width();
+  KDCoordinate height = bounds().height();
+  ProgressLayout layout = LayoutProgress(width, s.hours);
+  char left[12];
+  FormatClock(s.elapsedS, left, sizeof(left));
+  char right[32];
+  if (s.known) {
+    right[0] = '-';
+    size_t n = 1 + FormatClock(s.remainingS, right + 1, sizeof(right) - 1);
+    memcpy(right + n, " / ", 3);
+    n += 3;
+    FormatClock(s.totalS, right + n, sizeof(right) - n);
+  } else {
+    memcpy(right, "--:--", 6);
+  }
+  KDCoordinate barEnd = layout.barX + layout.barWidth;
+  paintBand(ctx, KDRect(0, 0, layout.barX, height), KDColorBlack, layout.leftX, {left, font, k_text});
+  paintBand(ctx, KDRect(barEnd, 0, width - barEnd, height), KDColorBlack, layout.leftX,
+            {"", font, k_text}, {right, font, k_dim});
+  if (!s.known || layout.barWidth < 8) {
+    paintTrack(ctx, layout.barX, barEnd, layout.barX);    // piste vide (rien de lu)
+    return;
+  }
+  // Repère : centré sur la position, sans sortir de la piste
+  KDCoordinate marker = layout.barX + s.played;
+  if (marker < layout.barX + 3) {
+    marker = layout.barX + 3;
+  }
+  if (marker > barEnd - 4) {
+    marker = barEnd - 4;
+  }
+  paintTrack(ctx, layout.barX, marker - 3, layout.barX);
+  for (int c = 0; c < 7; c++) {
+    KDCoordinate x = marker - 3 + c;
+    KDCoordinate top = k_markerCenter - k_markerHalf[c];
+    KDCoordinate bottom = k_markerCenter + k_markerHalf[c] + 1;
+    ctx->fillRect(KDRect(x, 0, 1, top), KDColorBlack);
+    ctx->fillRect(KDRect(x, top, 1, bottom - top), k_played);
+    ctx->fillRect(KDRect(x, bottom, 1, height - bottom), KDColorBlack);
+  }
+  paintTrack(ctx, marker + 4, barEnd, layout.barX);
 }
 
 void VideoView::BannerView::drawRect(KDContext * ctx, KDRect rect) const {

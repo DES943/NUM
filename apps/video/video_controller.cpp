@@ -22,7 +22,10 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_windowStart(0),
   m_decodeCycles(0),
   m_drawCycles(0),
-  m_listRequested(false)
+  m_listRequested(false),
+  m_progressVisibility(),
+  m_positionAt(0),
+  m_bufferedMs(k_unknownMs)
 {
   m_status.mode = Mode::Waiting;
   m_status.bannerVisible = true;
@@ -150,8 +153,18 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
       }
     } else {
       m_stats.resume(now);
+      m_progressVisibility.show(now);           // encore quelques secondes après la reprise
     }
     m_view.reloadBanner();
+    updateProgress(now);
+    return true;
+  }
+  if (event == Ion::Events::Toolbox) {
+    m_progressVisibility.togglePinned();
+    if (!m_progressVisibility.pinned()) {
+      m_progressVisibility.show(now);
+    }
+    updateProgress(now);
     return true;
   }
   if (event == Ion::Events::Up || event == Ion::Events::Down) {
@@ -169,6 +182,8 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     uint8_t message[3];
     size_t length = EncodeSeek(event == Ion::Events::Left ? -k_seekSeconds : k_seekSeconds, message);
     sendCatalog(message, length);
+    m_progressVisibility.show(now);             // reste tant qu'on avance ou recule
+    updateProgress(now);
     return true;
   }
   if (event == Ion::Events::Back) {
@@ -341,6 +356,40 @@ void VideoController::setPreparing(bool preparing, uint64_t now) {
   }
 }
 
+uint32_t VideoController::estimatedPosition(uint64_t now) const {
+  if (!m_status.hasPosition) {
+    return 0;
+  }
+  bool running = !m_status.paused && !m_status.preparing;
+  return EstimatePosition(m_status.position.positionMs, m_status.position.durationMs, m_positionAt, now, running);
+}
+
+void VideoController::updateProgress(uint64_t now) {
+  if (m_status.mode != Mode::Streaming) {
+    return;
+  }
+  bool visible = m_progressVisibility.visible(now, m_status.paused, m_status.preparing);
+  if (visible != m_status.progressVisible) {
+    m_status.progressVisible = visible;
+    KDRect freed = m_view.progressVisibilityChanged();
+    if (!freed.isEmpty()) {
+      // Les tuiles de cette bande (la calculatrice n'a pas de copie de l'image)
+      uint8_t request[5];
+      size_t length = EncodeKeyframeRequest(freed.y(), freed.y() + freed.height(), request);
+      m_session->sendNormal(k_port, request, length);
+    }
+  }
+  if (!visible) {
+    return;
+  }
+  uint32_t duration = m_status.hasPosition ? m_status.position.durationMs : 0;
+  ProgressState state = ComputeProgress(estimatedPosition(now), duration, m_bufferedMs, Ion::Display::Width);
+  if (state != m_status.progress) {
+    m_status.progress = state;
+    m_view.reloadProgress();
+  }
+}
+
 void VideoController::setMessage(const char * text) {
   size_t length = strlen(text);
   if (length > sizeof(m_status.message) - 1) {
@@ -427,6 +476,10 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       }
       m_status.usage = usage;
       m_status.hasUsage = true;
+      if (m_status.mode == Mode::Streaming && usage.buffer10 != 0xFFFF) {
+        // Avance de la conversion sur la lecture : la barre la montre en gris clair
+        m_bufferedMs = estimatedPosition(Ion::Timing::millis()) + usage.buffer10 * 100u;
+      }
       if (m_status.mode == Mode::Streaming) {
         m_status.cpuSum10 += usage.cpu10;
         m_status.usageCount++;
@@ -446,6 +499,7 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       }
       m_status.position = position;
       m_status.hasPosition = true;
+      m_positionAt = Ion::Timing::millis();
       if (m_status.mode == Mode::Streaming && position.hasSkipped) {
         m_stats.setSkipped(position.skipped);
       }
@@ -503,6 +557,10 @@ void VideoController::startStream(uint64_t now) {
   m_status.usageCount = 0;
   m_status.memoryMaxMb = 0;
   m_status.bannerVisible = m_settings->banner;
+  m_status.progressVisible = false;
+  m_status.progress = ProgressState();
+  m_bufferedMs = k_unknownMs;
+  m_progressVisibility.show(now);      // quelques secondes au début
   m_status.mode = Mode::Streaming;
   m_view.streamStarted();
   m_view.reload();                     // écran noir (dessiné avant la première tuile)
@@ -605,6 +663,9 @@ void VideoController::frame() {
   }
   if (connected && !m_listRequested && m_status.mode != Mode::Streaming) {
     requestList();             // pi-sim sans bibliothèque ne répond pas : rien ne change
+  }
+  if (m_status.mode == Mode::Streaming) {
+    updateProgress(now);
   }
   if (m_status.mode == Mode::Streaming && m_stats.tick(now)) {
     uint32_t busy = usbBusyMs();

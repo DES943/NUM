@@ -1257,7 +1257,14 @@ class Streamer:
                 continue
             if port == PORT_VIDEO:
                 if data[0] == KEYFRAME and self.source is not None:
-                    self.source.request_keyframe()
+                    rows = None
+                    if len(data) >= 5:
+                        # Une bande de l'écran (barre de lecture cachée), en pixels de l'écran
+                        rows = (int.from_bytes(data[1:3], "little"), int.from_bytes(data[3:5], "little"))
+                    try:
+                        self.source.request_keyframe(rows=rows) if rows else self.source.request_keyframe()
+                    except TypeError:           # source sans bandes : tout l'écran
+                        self.source.request_keyframe()
                 elif data[0] == SUMMARY:
                     self.summary = parse_summary(data)
             elif port == PORT_CATALOG:

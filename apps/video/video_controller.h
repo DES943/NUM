@@ -3,6 +3,7 @@
 
 #include <escher.h>
 #include <apps/shared/link/session.h>
+#include "progress.h"
 #include "stream.h"
 #include "video_view.h"
 
@@ -13,10 +14,11 @@ namespace Video {
  * À la connexion, la calculatrice demande la LISTE et montre l'accueil
  * (Vidéos, Réglages). OK sur une vidéo envoie LIRE avec les réglages, et
  * le Pi répond par un DÉBUT, des PRÉPARATION tant qu'il convertit, puis
- * les tuiles. Pendant la
- * lecture : OK pause/reprise, ←/→ recul/avance de 5 s, ↑/↓ bandeau,
- * Retour STOP (bilan, puis liste). Home quitte : le BILAN part avant le BYE
- * (prepareToClose).
+ * les tuiles. Pendant la lecture : OK pause/reprise, ←/→ recul/avance
+ * de 5 s, ↑/↓ bandeau, Boîte à outils barre de lecture en permanence,
+ * Retour STOP (bilan, puis liste). La barre de lecture se montre quelques
+ * secondes au début, après une reprise et à chaque ←/→, et pendant toute
+ * la pause. Home quitte : le BILAN part avant le BYE (prepareToClose).
  *
  * Les tuiles arrivent pendant Session::update (FastHandler) et sont
  * dessinées aussitôt, directement à l'écran, ligne par ligne : pas de tampon
@@ -60,6 +62,8 @@ private:
   void selectSetting(int index);
   void changeSetting(int direction);
   void setPreparing(bool preparing, uint64_t now);
+  void updateProgress(uint64_t now);
+  uint32_t estimatedPosition(uint64_t now) const;
   bool handleStreamingEvent(Ion::Events::Event event);
   void setMessage(const char * text);
 
@@ -76,6 +80,9 @@ private:
   uint64_t m_decodeCycles;     // drawTile : décodage (LZ4, couleurs)
   uint64_t m_drawCycles;       // drawTile : lignes envoyées à l'écran
   bool m_listRequested;
+  ProgressVisibility m_progressVisibility;
+  uint64_t m_positionAt;       // réception de la dernière POSITION
+  uint32_t m_bufferedMs;       // converti jusque-là (k_unknownMs : on ne sait pas)
   uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée
 };
 

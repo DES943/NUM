@@ -1065,7 +1065,7 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 | `0x12` PALETTE | Pi → calculatrice | premier index u8, nombre n u8, puis n couleurs RGB565 u16 (premier + n ≤ 256 ; 100 couleurs au plus par message, donc 3 messages pour 256) ; s'applique aux tuiles qui suivent |
 | `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms), images sautées u32 (facultatif, @13) |
 | `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) ; depuis la partie 3, 45 octets : images sautées u32 @33 (selon le Pi), décodage u32 @37 et écran u32 @41 (µs par image reçue). `pi-sim` lit aussi l'ancien BILAN de 33 octets |
-| `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) |
+| `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) ; avec haut u16 et bas u16 (lignes de l'écran, bas exclu), seulement les tuiles de cette bande (barre de lecture cachée) ; un Pi d'avant renvoie tout l'écran |
 
 - `pi-sim` attend l'accusé de réception du DÉBUT avant la première tuile.
   Des tuiles sans DÉBUT (app ouverte en plein flux) démarrent quand même un
@@ -1083,12 +1083,28 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   pi-sim… » sans bibliothèque ; pendant le flux, plein écran, avec un
   bandeau en bas (images/s, Ko/s, tuiles perdues, % USB, position) que
   ↑/↓ masque ou affiche ; OK/EXE pause et reprise (« En pause » dans le
-  bandeau), ←/→ recul/avance de 5 s, Retour arrête (STOP) ; à la fin,
+  bandeau), ←/→ recul/avance de 5 s, Boîte à outils garde la barre de
+  lecture affichée (un second appui la laisse se cacher), Retour arrête
+  (STOP) ; à la fin,
   l'écran **Bilan** (raison, durée, images reçues et sautées, images/s
   moyen et minimal, Ko/s moyen, tuiles perdues en nombre et en %, format
   et résolution, % USB, temps de décodage et d'écran par image) jusqu'à un appui, puis la liste. Home quitte en un
   appui (Retour aussi, depuis la liste). La liaison n'est ouverte que tant
   que l'app est à l'écran.
+- **Barre de lecture** (comme YouTube, `progress.*`, `ProgressView`) :
+  13 pixels au-dessus de la ligne de mesures (ou en bas de l'écran si
+  elle est masquée) : temps écoulé, piste (lu en rouge, déjà converti en
+  gris clair, reste en gris foncé) avec un repère rond, temps restant et
+  durée totale (mm:ss, h:mm:ss au-delà d'une heure). Position : POSITION
+  (une par seconde), avancée entre deux avec l'horloge de la calculatrice
+  pendant la lecture ; converti : position + avance de CONSO. Elle se
+  montre 3 s au début, après une reprise et à chaque ←/→ (elle reste tant
+  qu'on avance ou recule, et pendant la préparation qui suit), toute la
+  pause, ou en permanence (Boîte à outils). Redessinée seulement quand
+  une seconde ou un pixel change, chaque pixel peint une fois. Cachée :
+  ses pixels restent jusqu'à ce que les tuiles de sa bande, demandées
+  par IMAGE COMPLÈTE avec bande, les recouvrent (pas de passage par le
+  noir) ; les tuiles ne descendent pas sous elle tant qu'elle est là.
 - **Coût de calcul** : la calculatrice chronomètre chaque tuile au
   compteur de cycles (`Ion::Timing::cycleCount`, DWT à 216 MHz ; le
   simulateur compte en nanosecondes) : décodage (LZ4 et conversion des

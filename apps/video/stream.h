@@ -311,6 +311,9 @@ bool ParsePosition(const uint8_t * payload, size_t length, Position * position);
 size_t EncodePlay(const char * name, uint8_t * out, size_t outSize, const Settings * settings = nullptr);
 // AVANCE + secondes (négatif : recule) ; 3 octets
 size_t EncodeSeek(int16_t seconds, uint8_t * out);
+/* IMAGE COMPLÈTE limitée à une bande de l'écran (lignes top à bottom - 1,
+ * en pixels de l'écran) : 5 octets. Un Pi d'avant envoie tout l'écran. */
+size_t EncodeKeyframeRequest(uint16_t top, uint16_t bottom, uint8_t * out);
 // FIN : images sautées (champ facultatif @13) ; false s'il n'y est pas
 bool ParseEndSkipped(const uint8_t * payload, size_t length, uint32_t * skipped);
 // « 1:23 » (ou « 1:02:03 ») dans out (au moins 12 octets)

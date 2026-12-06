@@ -360,12 +360,25 @@ class NumvTiles:
         self._image = (self._image + 1) & 0xFFFF
         return payloads
 
-    def request_keyframe(self):
-        # Tout l'écran, du plus ancien au plus récent (une moitié de tuile
-        # plus récente passe après la tuile entière qu'elle recouvre)
-        self._pending = OrderedDict(self._screen)
-        self._shown.clear()             # écran recouvert (préparation) ou à refaire
-        self._waiting.clear()
+    def request_keyframe(self, rows=None):
+        """Tout l'écran, ou les tuiles qui touchent les lignes rows = (haut,
+        bas exclu) en pixels de l'écran ; du plus ancien au plus récent
+        (une moitié de tuile plus récente passe après la tuile entière
+        qu'elle recouvre)."""
+        if rows is None:
+            self._pending = OrderedDict(self._screen)
+            self._shown.clear()         # écran recouvert (préparation) ou à refaire
+            self._waiting.clear()
+            return
+        scale = self.fmt.scale
+        top, bottom = rows[0] // scale, -(-rows[1] // scale)
+        for key, body in self._screen.items():
+            y, h = key[1], body[5]
+            if y < bottom and y + h > top:
+                self._pending[key] = body
+                self._pending.move_to_end(key)
+                self._shown.pop(key, None)
+                self._waiting.pop(key, None)
 
     def seek(self, t: float) -> float:
         """Repart de l'image clé qui précède t ; renvoie son instant."""

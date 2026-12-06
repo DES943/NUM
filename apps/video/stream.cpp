@@ -492,6 +492,15 @@ size_t EncodePlay(const char * name, uint8_t * out, size_t outSize, const Settin
   return length + 1 + extra;
 }
 
+size_t EncodeKeyframeRequest(uint16_t top, uint16_t bottom, uint8_t * out) {
+  out[0] = k_keyframe;
+  out[1] = top & 0xFF;
+  out[2] = top >> 8;
+  out[3] = bottom & 0xFF;
+  out[4] = bottom >> 8;
+  return 5;
+}
+
 size_t EncodeSeek(int16_t seconds, uint8_t * out) {
   out[0] = k_seek;
   put16(out + 1, static_cast<uint16_t>(seconds));
