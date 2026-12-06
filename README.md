@@ -148,6 +148,7 @@ cd tools/pi-sim
 Dans le simulateur, ouvrir **Chat** (touche `8` deux fois depuis le menu). pi-sim affiche `connecté à « NUM »`. Ensuite :
 - une ligne tapée dans le terminal de pi-sim, puis Entrée, s'affiche sur la calculatrice ;
 - un message envoyé avec EXE sur la calculatrice s'affiche dans le terminal (`calculatrice : …`) ;
+- `/ls`, `/send`, `/get`, `/rm` gèrent les fichiers de la calculatrice sans quitter le chat (voir « Fichiers » ci-dessous) ;
 - `/quit` ou Ctrl+C ferme pi-sim.
 
 L'ordre de lancement n'a pas d'importance : le simulateur retente la connexion toutes les secondes. En quittant Chat, la session est fermée proprement (`session fermée` dans pi-sim).
@@ -166,6 +167,23 @@ Si le port est changé, le simulateur doit utiliser la même valeur. Il faut alo
 NUM_LINK_PORT=6000 ./output/release/simulator/macos/epsilon.app/Contents/MacOS/Epsilon
 ```
 (`NUM_LINK_HOST` change l'adresse, par défaut `127.0.0.1`.)
+
+**Fichiers** (service fichiers, port 2, canal 1 fiable : `docs/protocole.md`, §8.2). Tant que Discussion est ouverte, pi-sim peut lister, envoyer, récupérer et supprimer des fichiers ; le chat continue de marcher pendant un transfert :
+```bash
+cd tools/pi-sim
+.venv/bin/python -m pisim ls --link tcp                 # tous les fichiers (taille, nom)
+.venv/bin/python -m pisim ls py --link tcp              # seulement les scripts
+.venv/bin/python -m pisim send mon_script.py --link tcp # envoie (remplace s'il existe)
+.venv/bin/python -m pisim send a.py --name essai.py --link tcp
+.venv/bin/python -m pisim get mon_script.py copie.py --link tcp
+.venv/bin/python -m pisim rm mon_script.py --link tcp
+```
+Sans `--link tcp`, c'est l'USB (vraie calculatrice). Dans la console du chat : `/ls py`, `/send chemin/vers/a.py`, `/get a.py`, `/rm a.py`.
+
+- La calculatrice n'accepte que des **scripts Python** au nom valide pour l'app Python : minuscules, chiffres et `_`, puis `.py` (`mon_script.py`, pas `Mon Script.py`). Les autres sont refusés (`échec : refusé`).
+- Avant d'accepter, elle vérifie la place (64 Ko en tout pour tous les fichiers) : sinon `échec : plus de place sur la calculatrice`.
+- Un fichier n'apparaît sous son nom qu'une fois reçu en entier et vérifié (CRC-32) ; en cas d'échec, de câble arraché ou de sortie de Discussion, la copie partielle est supprimée et l'ancienne version reste.
+- `get` peut récupérer n'importe quel fichier ; pour un script, seul le texte est transmis.
 
 **Tests** :
 ```bash
@@ -195,7 +213,7 @@ Sur l'écran de la calculatrice :
 ```bat
 py -m pisim bench
 ```
-pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets). Options : `--pings 200`, `--duration 5`, `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
+pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets), puis un transfert de fichier (canal 1) : envoi et relecture d'un script `numbench.py` de 32 Ko (plus petit s'il n'y a pas la place), supprimé à la fin. Options : `--pings 200`, `--duration 5`, `--file-size 8192` (`0` : pas de mesure fichier), `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
 
 Résultats sur la vraie calculatrice (N0110, Windows, pi-sim en USB, MTU 512, fenêtre 4), avant et après la correction du service USB (`docs/protocole.md`, §6.4) :
 
@@ -214,6 +232,10 @@ cd tools\pi-sim
 py -m pip install --user -r requirements.txt
 py -m pisim usb
 py -m pisim bench
+py -m pisim ls py
+py -m pisim send C:\chemin\vers\mon_script.py
+py -m pisim get mon_script.py C:\chemin\vers\copie.py
+py -m pisim rm mon_script.py
 ```
 - On n'utilise pas de venv : sur certains PC, Windows (Device Guard) bloque les exécutables du venv (`.venv\Scripts\pip.exe`, `python.exe`). `py -m pip install --user` installe pyusb et libusb dans le dossier de l'utilisateur, sans droits administrateur.
 - `py -m pisim …` doit être lancé depuis `tools\pi-sim` (c'est là que Python trouve le module `pisim`).
@@ -265,7 +287,7 @@ Ne jamais débrancher la calculatrice pendant un flash.
 | `chat_view.*` | affichage |
 | `chat_state.h` | état de la conversation |
 | `transport.h` | interface commune à tous les modes de transport |
-| `link_transport.h` | transport NUM Link : USB sur la calculatrice, TCP vers pi-sim sur le simulateur |
+| `link_transport.h` | transport NUM Link : USB sur la calculatrice, TCP vers pi-sim sur le simulateur ; fait aussi tourner le service fichiers (`apps/shared/link/file_service.*`) |
 | `loopback_transport.h` | transport de test en boucle locale |
 | `utf8.h` | gestion du texte UTF-8 |
 | `base.*.i18n` | textes traduits (un fichier par langue) |

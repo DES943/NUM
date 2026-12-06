@@ -15,6 +15,7 @@ public:
   void update(uint64_t nowMs) override;
   bool isOpen() const override { return m_socket >= 0; }
   bool write(const uint8_t * data, size_t length) override;
+  size_t writeSpace() const override { return m_socket >= 0 ? sizeof(m_tx) - m_txLength : 0; }
   size_t read(uint8_t * buffer, size_t bufferSize) override;
   void close() override;
 private:

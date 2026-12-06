@@ -183,6 +183,18 @@ Pour qu'un transfert de fichier ne soit jamais bloqué par un jeu, le canal 1
 a droit à **au moins une trame sur quatre** quand il a des données en
 attente. Les `ACK` partent toujours en priorité contrôle.
 
+**Mise en œuvre.**
+- Calculatrice : le contrôle, les `ACK` et le canal 2 sont écrits tout de
+  suite dans le tampon d'émission (USB : 2048 octets). Les canaux 1 et 3
+  n'écrivent une trame que s'il reste ensuite au moins **320 octets** libres
+  (`Session::k_priorityReserve`, `ByteLink::writeSpace()`) : un message du
+  chat et quelques `ACK` passent toujours, même pendant un transfert ou un
+  flux.
+- `pi-sim` en USB : les trames attendent dans une file par canal
+  (`FrameQueue`, `link_usb.py`), servies dans l'ordre ci-dessus avec la règle
+  « une sur quatre » ; chaque lot écrit respecte la place libre annoncée par
+  la calculatrice. En TCP, tout part tout de suite.
+
 ### 5.1 Canal 0 — contrôle et session
 
 **Ouverture.** Le Pi (ou `pi-sim`) envoie `HELLO` dès que la liaison est
@@ -244,6 +256,25 @@ Fenêtre glissante « go-back-N » avec accusés cumulés et contrôle de flux.
 découpée : `FIRST` sur la première trame, `LAST` sur la dernière, les deux
 sur une trame unique. Taille maximale d'un message : 64 Ko (au-delà, utiliser
 le transfert de fichier, §8.2, qui découpe en blocs).
+
+**Mise en œuvre** (`apps/shared/link/session.cpp`, `tools/pi-sim/pisim/reliable.py`).
+- Fenêtre proposée : 4 des deux côtés. La calculatrice garde au plus 4
+  trames de taille MTU en émission (~2 Ko) ; rien n'est alloué.
+- La calculatrice n'a **pas de tampon de réception** pour ce canal : chaque
+  trame attendue est livrée tout de suite au service (le service fichiers),
+  qui l'écrit directement dans le stockage. Le crédit annoncé est donc
+  toujours plein. Si le service ne peut pas la prendre (pas de place dans la
+  fenêtre pour sa réponse), la trame n'est pas confirmée et l'émetteur la
+  renverra.
+- La calculatrice ne reçoit que des messages d'une seule trame
+  (`FIRST|LAST`) ; elle peut en émettre en plusieurs (`LISTE`). `pi-sim`
+  réassemble jusqu'à 64 Ko.
+- La calculatrice envoie un seul `ACK` cumulé par passage dans sa boucle
+  (toutes les 20 ms au plus, §6.4), après avoir lu tout ce qui est arrivé ;
+  `pi-sim` confirme chaque trame.
+- RTO, renvois et `RESET` comme ci-dessus, des deux côtés. Un `RESET` (reçu
+  ou envoyé), un `HELLO` ou une session perdue abandonnent les transferts en
+  cours ; la calculatrice supprime alors le fichier partiel (§8.2).
 
 ### 5.3 Canal 2 — normal (chat)
 
@@ -429,9 +460,15 @@ pas, seule la liaison change.
 - Fermeture de la socket = session perdue (§5.1). Inversement, une session
   perdue (3 s sans trame) ferme la socket : la reconnexion repart d'un
   `HELLO` neuf.
-- Le simulateur macOS doit être compilé avec le transport TCP (aujourd'hui
-  réservé à Linux dans `apps/chat/Makefile`). Le simulateur Windows n'est pas
-  visé : sous Windows, `pi-sim` parle à la vraie calculatrice en USB.
+- Le simulateur macOS et Linux est compilé avec le transport TCP
+  (`apps/chat/Makefile`). Le simulateur Windows n'est pas visé : sous
+  Windows, `pi-sim` parle à la vraie calculatrice en USB.
+- Comme en USB (§6.4), tant que la liaison TCP est ouverte, la boucle
+  d'événements du simulateur réveille l'application toutes les 20 ms
+  (`Ion::Events::LinkData`) : elle ne dépend pas de son minuteur de 300 ms.
+  En mode `--headless`, le simulateur ne s'arrête plus à la fin des touches
+  rejouées tant que la liaison est ouverte (pi-sim peut encore le faire
+  avancer) : on l'arrête de l'extérieur.
 
 ---
 
@@ -455,31 +492,78 @@ l'expéditeur est implicite (c'est l'autre bout du lien).
 
 ### 8.2 Fichiers (port 2, canal 1)
 
-Chaque message commence par un octet de commande :
+Chaque message commence par un octet de commande. Un « nom » est toujours
+précédé de sa longueur : longueur u8 + UTF-8 (1 à 255 octets).
 
 | Code | Commande | Contenu | Sens |
 |---|---|---|---|
-| `0x01` | OFFRE | id (u8), taille (u32), CRC-32 (u32), nom (longueur u8 + UTF-8) | celui qui envoie |
+| `0x01` | OFFRE | id (u8), taille (u32), CRC-32 (u32), nom | celui qui envoie |
 | `0x02` | ACCEPTE | id | celui qui reçoit |
 | `0x03` | REFUSE | id, code (§5.1 : `3` plus de place, `4` refusé) | celui qui reçoit |
 | `0x04` | BLOC | id, position (u32), données | celui qui envoie |
 | `0x05` | FIN | id | celui qui envoie |
 | `0x06` | RÉSULTAT | id, `0` ok / `1` CRC faux / `2` écriture impossible | celui qui reçoit |
-| `0x07` | LISTE? | filtre d'extension (ex. `py`), vide = tout | Pi → calculatrice |
+| `0x07` | LISTE? | filtre d'extension (ex. `py`, sans longueur), vide = tout | Pi → calculatrice |
 | `0x08` | LISTE | suite de (taille u32, nom) | calculatrice → Pi |
 | `0x09` | DEMANDE | nom | Pi → calculatrice (la calculatrice répond par une OFFRE) |
 | `0x0A` | ANNULE | id | les deux |
+| `0x0B` | SUPPRIME | nom | Pi → calculatrice (réponse : RÉSULTAT id `0`, `0` supprimé / `2` absent) — **ajout de NUM** |
 
-- CRC-32 : IEEE 802.3 (celui de `zlib.crc32` en Python).
+- CRC-32 : IEEE 802.3 (celui de `zlib.crc32` en Python). Sur la
+  calculatrice, `Link::Crc32` (`frame.h`) ; `Ion::crc32Byte` n'est **pas** le
+  même.
+- **Identifiants** : choisis par celui qui fait l'OFFRE, de 1 à 255 (jamais
+  0), propres à chaque sens. Un BLOC, une FIN ou un RÉSULTAT désigne donc
+  sans ambiguïté le transfert de l'un ou l'autre sens ; ANNULE est comparé
+  aux deux.
 - Les noms sont ceux du stockage de la calculatrice (`script.py`,
-  `f.func`…). La calculatrice refuse les extensions qu'elle ne sait pas
-  gérer.
+  `f.func`…).
+- **Un seul transfert à la fois par sens** (v1). Une nouvelle OFFRE du Pi
+  remplace une réception en cours (la copie partielle est supprimée). Une
+  DEMANDE pendant un envoi de la calculatrice, ou d'un fichier absent, reçoit
+  REFUSE avec l'id `0` et le code `4`.
+
+**Calculatrice : réception** (`apps/shared/link/file_service.cpp`).
+- Elle n'accepte que des **scripts Python** dont le nom est valide pour
+  l'application Python : `([a-z_][a-z0-9_]*)\.py`, au plus 63 octets. Le
+  reste reçoit REFUSE `4`.
+- Un script est stocké comme dans l'application Python : un octet d'état
+  (`0x01`, import automatique dans la console ; celui de l'ancienne version
+  s'il y en a une), le texte, puis `\0`. **Sur la liaison, seul le texte
+  circule** : la taille et le CRC de l'OFFRE portent sur le texte.
 - **Contrainte calculatrice** : le stockage utilisateur fait 64 Ko en tout.
-  À l'OFFRE, la calculatrice vérifie la place libre et répond REFUSE `3` si
-  elle manque. Sinon elle crée tout de suite l'enregistrement à sa taille
-  finale et écrit chaque BLOC à sa position ; en cas d'échec ou d'ANNULE,
-  elle le supprime. Pas de tampon de la taille du fichier en RAM.
-- Un seul transfert à la fois par sens en v1.
+  À l'OFFRE, la calculatrice vérifie la place libre (en-tête et nom de
+  l'enregistrement compris) et répond REFUSE `3` si elle manque. Sinon elle
+  crée tout de suite l'enregistrement temporaire `numlink.tmp` à sa taille
+  finale (sans tampon en RAM : il prend d'abord toute la place libre, puis
+  rend le surplus) et écrit chaque BLOC à sa position.
+- Les BLOC doivent arriver dans l'ordre (le canal 1 le garantit) et ne pas
+  dépasser la taille annoncée ; sinon RÉSULTAT `2` et la copie est
+  supprimée.
+- À la FIN : si la taille reçue ou le CRC-32 ne correspondent pas, RÉSULTAT
+  `2` ou `1` et la copie est supprimée. Sinon l'ancienne version (s'il y en
+  a une) est supprimée, la copie prend le nom définitif, RÉSULTAT `0`.
+- Pas assez de place pour la copie et l'ancienne version ensemble, mais
+  assez en supprimant l'ancienne : l'ancienne est supprimée à l'OFFRE et le
+  fichier est écrit directement sous son nom (en cas d'échec, il n'y a alors
+  plus de version du tout).
+- En cas d'ANNULE, de `RESET` du canal 1, de session perdue ou de sortie de
+  l'application, la copie partielle est supprimée. Un `numlink.tmp` resté
+  après un redémarrage est supprimé à la prochaine ouverture de la liaison.
+
+**Calculatrice : émission.** Sur DEMANDE : OFFRE (taille et CRC du texte
+pour un script, de l'enregistrement brut sinon), puis après ACCEPTE les BLOC
+(MTU − 6 octets de données chacun), puis FIN ; le transfert se termine au
+RÉSULTAT. Si le fichier change ou disparaît en cours de route : ANNULE.
+LISTE? reçoit une LISTE, en plusieurs trames si besoin (`numlink.tmp`
+n'y figure pas ; taille du texte pour un script). Les envois longs (BLOC,
+LISTE) laissent toujours une place libre dans la fenêtre du canal 1 pour les
+réponses.
+
+**`pi-sim`** (`pisim/files.py`) : `python -m pisim ls [ext]`,
+`send FICHIER [--name NOM]`, `get NOM [DESTINATION]`, `rm NOM`, ou `/ls`,
+`/send`, `/get`, `/rm` dans la console du chat. Il garde au plus deux
+fenêtres de BLOC d'avance ; le chat continue pendant un transfert.
 
 ### 8.3 Console (port 3, canal 2)
 
@@ -512,11 +596,19 @@ trous de numérotation u32. Pour `82` : ce que la calculatrice a reçu sur le
 canal 3, port 4, depuis la remise à zéro. Pour `83` : ce qu'elle a envoyé
 (trous = 0).
 
-La latence se mesure avec `PING`/`PONG` (§5.1).
+La latence se mesure avec `PING`/`PONG` (§5.1). Le débit du canal 1 se
+mesure avec le service fichiers (§8.2) : `pi-sim` envoie puis relit un
+script `numbench.py` (32 Ko par défaut, divisé par deux tant que la
+calculatrice répond REFUSE `3`), compare, puis le supprime (SUPPRIME).
 
 ---
 
-## 9. Implémentation prévue (pour validation, rien n'est codé)
+## 9. Implémentation prévue
+
+> État (décembre 2026) : les canaux 0, 1 et 2, le banc de mesure et le
+> service fichiers sont codés et testés (calculatrice et `pi-sim`), ainsi
+> que les liaisons USB et TCP. Le reste de cette partie est le plan de
+> départ, gardé pour mémoire.
 
 ### 9.1 Calculatrice
 

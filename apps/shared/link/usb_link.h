@@ -23,6 +23,7 @@ public:
   bool write(const uint8_t * data, size_t length) override {
     return Ion::USB::Link::write(data, length);
   }
+  size_t writeSpace() const override { return Ion::USB::Link::writeSpace(); }
   size_t read(uint8_t * buffer, size_t bufferSize) override {
     return Ion::USB::Link::read(buffer, bufferSize);
   }

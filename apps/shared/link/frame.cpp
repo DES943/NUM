@@ -13,6 +13,18 @@ uint16_t Crc16(const uint8_t * data, size_t length, uint16_t crc) {
   return crc;
 }
 
+uint32_t Crc32(const uint8_t * data, size_t length, uint32_t crc) {
+  // Sans table (1 Ko de moins) : assez rapide pour 64 Ko
+  crc = ~crc;
+  for (size_t i = 0; i < length; i++) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; bit++) {
+      crc = (crc >> 1) ^ (0xEDB88320 & (0u - (crc & 1)));
+    }
+  }
+  return ~crc;
+}
+
 size_t Encode(const Frame & frame, uint8_t * buffer, size_t bufferSize) {
   size_t total = k_headerSize + frame.length + k_crcSize;
   if (total > bufferSize) {

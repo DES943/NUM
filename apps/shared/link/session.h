@@ -4,10 +4,11 @@
 #include "byte_link.h"
 #include "frame.h"
 
-/* NUM Link, côté calculatrice : canal 0 (session) et canal 2 (normal, chat).
- * docs/protocole.md, §5.1 et §5.3. Les canaux 1 et 3 viendront ensuite.
+/* NUM Link, côté calculatrice : canal 0 (session), canal 1 (fiable,
+ * fichiers) et canal 2 (normal, chat). docs/protocole.md, §5.1 à §5.3. Le
+ * canal 3 ne sert pour l'instant qu'au banc de mesure.
  *
- * Aucune allocation : tout tient dans l'objet (environ 4 Ko). */
+ * Aucune allocation : tout tient dans l'objet (environ 6 Ko). */
 
 namespace Link {
 
@@ -16,10 +17,27 @@ constexpr uint8_t k_portFiles = 2;
 constexpr uint8_t k_portConsole = 3;
 constexpr uint8_t k_portBench = 4;      // banc de mesure (§8.5)
 
+/* Destinataire des messages du canal 1 (le service fichiers, §8.2). Les
+ * messages sont livrés au fil de l'eau, pendant Session::update : la
+ * calculatrice n'a pas de tampon de réception pour ce canal. */
+class ReliableHandler {
+public:
+  /* Une trame reçue dans l'ordre. false : le destinataire ne peut pas la
+   * prendre maintenant (pas de place pour sa réponse) ; elle n'est pas
+   * confirmée et l'émetteur la renverra. */
+  virtual bool reliableReceived(uint8_t port, uint8_t flags, const uint8_t * data, size_t length) = 0;
+  /* Canal 1 remis à zéro (session perdue ou rouverte, RESET) : les
+   * transferts en cours sont abandonnés. */
+  virtual void reliableReset() = 0;
+  // Appelé à chaque update quand la session est ouverte : émettre la suite
+  virtual void reliablePump() = 0;
+};
+
 class Session {
 public:
   static constexpr uint8_t k_roleCalculator = 1;
   static constexpr uint8_t k_rolePi = 2;
+  static constexpr uint16_t k_capabilityFiles = 1 << 0;
   static constexpr uint16_t k_capabilityChat = 1 << 1;
   static constexpr uint64_t k_pingAfterMs = 1000;
   static constexpr uint64_t k_lostAfterMs = 3000;
@@ -27,6 +45,14 @@ public:
   static constexpr int k_normalQueue = 4;
   static constexpr uint64_t k_normalRtoMs = 1000;
   static constexpr int k_normalMaxRetries = 3;
+  // Canal 1 (§5.2)
+  static constexpr int k_reliableWindow = 4;
+  static constexpr uint64_t k_reliableRtoMs = 500;
+  static constexpr uint64_t k_reliableMaxRtoMs = 4000;
+  static constexpr int k_reliableMaxRetries = 8;
+  /* Place laissée dans la liaison au contrôle et au canal 2 quand les canaux
+   * 1 et 3 émettent (§5.0) : une trame du chat et quelques ACK. */
+  static constexpr size_t k_priorityReserve = 320;
 
   Session(ByteLink * link, const char * name);
   void update(uint64_t nowMs);
@@ -42,6 +68,15 @@ public:
   bool receiveNormal(uint8_t * port, uint8_t * buffer, size_t bufferSize, size_t * length);
   // Nombre de messages abandonnés depuis le dernier appel (remis à 0)
   int takeFailedCount();
+
+  // Canal 1
+  void setReliableHandler(ReliableHandler * handler) { m_reliableHandler = handler; }
+  uint16_t mtu() const { return m_mtu; }
+  // Trames que sendReliable accepterait encore
+  int reliableFreeSlots() const { return m_connected ? m_reliableWindowSize - m_reliableCount : 0; }
+  /* Confie une trame au canal 1 (flags : FIRST, LAST). false si non connecté,
+   * trop longue ou fenêtre pleine. */
+  bool sendReliable(uint8_t port, uint8_t flags, const uint8_t * data, size_t length);
 
   // Banc de mesure (§8.5) : commandes reçues sur le canal 2, port 4
   static constexpr uint8_t k_benchReset = 0x01;
@@ -78,6 +113,9 @@ private:
   void handle(const Frame & frame);
   void handleControl(const Frame & frame);
   void handleNormal(const Frame & frame);
+  void handleReliable(const Frame & frame);
+  void resetReliable();
+  void pumpReliable();
   void send(Channel channel, Type type, uint8_t flags, uint8_t port, uint8_t seq, const uint8_t * payload, uint16_t length);
   void sendControl(Type type, const uint8_t * payload = nullptr, uint16_t length = 0) {
     send(Channel::Control, type, 0, 0, 0, payload, length);
@@ -113,7 +151,31 @@ private:
   bool m_hasLastDelivered;
   uint8_t m_lastDelivered;
 
-  uint8_t m_frameBuffer[k_headerSize + k_normalMaxPayload + k_crcSize];
+  // Canal 1, émission : fenêtre de trames non confirmées, la plus ancienne en tête
+  struct ReliableFrame {
+    uint8_t port;
+    uint8_t flags;
+    uint16_t length;
+    uint8_t data[k_mtu];
+  };
+  ReliableFrame m_reliableTx[k_reliableWindow];
+  int m_reliableFirst;
+  int m_reliableCount;
+  int m_reliableSent;          // trames de la fenêtre déjà émises (depuis le dernier renvoi)
+  int m_reliableWindowSize;    // négociée
+  uint8_t m_reliableBase;      // seq de la plus ancienne
+  uint8_t m_reliableCredit;    // crédit annoncé par l'autre côté
+  bool m_reliableProbe;        // crédit 0 : sonder avec la plus ancienne
+  uint64_t m_reliableSentAt;
+  uint64_t m_reliableRto;
+  int m_reliableRetries;
+  // Canal 1, réception
+  uint8_t m_reliableExpected;
+  bool m_reliableAckPending;
+  uint8_t m_reliableAckPort;
+  ReliableHandler * m_reliableHandler;
+
+  uint8_t m_frameBuffer[k_maxFrameSize];
 
   // Banc de mesure
   uint32_t m_benchRxBytes;

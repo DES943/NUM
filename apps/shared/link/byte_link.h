@@ -7,7 +7,7 @@
 namespace Link {
 
 /* Liaison d'octets bruts sous le protocole (docs/protocole.md, §2) : TCP sur
- * le simulateur, USB sur la calculatrice (à venir). Rien ne bloque. */
+ * le simulateur, USB sur la calculatrice. Rien ne bloque. */
 class ByteLink {
 public:
   virtual ~ByteLink() = default;
@@ -16,6 +16,9 @@ public:
   virtual bool isOpen() const = 0;
   // Tout ou rien : false si la place manque ou si la liaison est fermée
   virtual bool write(const uint8_t * data, size_t length) = 0;
+  /* Octets que write accepterait maintenant. Sert aux priorités (§5.0) : les
+   * canaux 1 et 3 laissent une réserve au contrôle et au chat. */
+  virtual size_t writeSpace() const = 0;
   // Octets reçus, 0 s'il n'y a rien
   virtual size_t read(uint8_t * buffer, size_t bufferSize) = 0;
   // Coupe la liaison en cours (elle pourra se rouvrir plus tard)

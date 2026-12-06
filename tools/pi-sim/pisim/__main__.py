@@ -1,15 +1,20 @@
-"""pi-sim : python -m pisim {tcp,usb,bench} [--echo] [--say TEXTE]
+"""pi-sim : python -m pisim {tcp,usb,bench,ls,send,get,rm} ...
 
 tcp : avec le simulateur (pi-sim écoute, le simulateur se connecte).
 usb : avec la vraie calculatrice branchée en USB (app Discussion ouverte).
 bench : mesure la latence et le débit de la liaison (USB par défaut).
+ls [extension], send FICHIER [--name NOM], get NOM [DESTINATION], rm NOM :
+  fichiers de la calculatrice (USB par défaut, --link tcp pour le simulateur).
 
 Console de chat : chaque ligne tapée part sur le canal 2 (port chat). Les
-messages reçus s'affichent. Commandes : /quit.
+messages reçus s'affichent. Commandes : /ls [ext], /send FICHIER [NOM],
+/get NOM [DESTINATION], /rm NOM, /quit.
 """
 
 import argparse
+import os
 import queue
+import shlex
 import sys
 import threading
 import time
@@ -17,6 +22,7 @@ import time
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
 from . import bench
+from .files import FileClient, FileError, script_name_ok
 from .session import PORT_CHAT, Session
 
 
@@ -30,19 +36,124 @@ def _read_stdin(lines: "queue.Queue") -> None:
     lines.put(None)
 
 
-def run_bench(args) -> int:
+def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT):
+    """(liaison, session) prêtes à être servies par link.poll() et session.tick()."""
     link = None
     session = Session(send_bytes=lambda data: link.send(data),
                       close_link=lambda: link.close_client(), log=_log)
-    if args.link == "tcp":
-        link = TcpServerLink(session, args.host, args.port, log=_log)
+    if kind == "tcp":
+        link = TcpServerLink(session, host, port, log=_log)
         _log(f"pi-sim écoute sur {link.address[0]}:{link.address[1]} "
              "(lancer le simulateur et ouvrir Discussion)")
     else:
         link = UsbHostLink(session, log=_log)
         _log("pi-sim cherche la calculatrice en USB (ouvrir Discussion)")
+    return link, session
+
+
+def _progress(what: str):
+    """Affiche l'avancement d'un transfert (une ligne qui se réécrit)."""
+    state = {"last": 0.0, "start": time.monotonic()}
+
+    def show(done: int, total: int) -> None:
+        now = time.monotonic()
+        if done < total and now - state["last"] < 0.2:
+            return
+        state["last"] = now
+        rate = done / max(now - state["start"], 1e-6) / 1024
+        percent = 100 * done // total if total else 100
+        end = "\n" if done >= total else ""
+        print(f"\r  {what} : {done}/{total} octets ({percent} %, {rate:.1f} Ko/s)",
+              end=end, flush=True)
+    return show
+
+
+def _file_command(client: FileClient, words) -> None:
+    """Commande fichiers (ls, send, get, rm) ; lève FileError."""
+    command, rest = words[0], words[1:]
+    if command == "ls":
+        entries = client.list(rest[0] if rest else "")
+        if not entries:
+            _log("aucun fichier")
+        for name, size in sorted(entries):
+            print(f"  {size:>6}  {name}", flush=True)
+    elif command == "send":
+        if not rest:
+            raise FileError("send FICHIER [NOM]")
+        path = rest[0]
+        name = rest[1] if len(rest) > 1 and rest[1] else os.path.basename(path)
+        if not script_name_ok(name):
+            _log(f"attention : « {name} » n'est pas un nom de script valide "
+                 "(minuscules, chiffres, _ et .py) : la calculatrice va le refuser")
+        with open(path, "rb") as source:
+            data = source.read()
+        start = time.monotonic()
+        client.send(name, data, progress=_progress(f"envoi de {name}"))
+        _log(f"{name} envoyé ({len(data)} octets en {time.monotonic() - start:.2f} s)")
+    elif command == "get":
+        if not rest:
+            raise FileError("get NOM [DESTINATION]")
+        name = rest[0]
+        destination = rest[1] if len(rest) > 1 else name
+        if os.path.isdir(destination):
+            destination = os.path.join(destination, name)
+        start = time.monotonic()
+        data = client.get(name, progress=_progress(f"réception de {name}"))
+        with open(destination, "wb") as target:
+            target.write(data)
+        _log(f"{name} reçu ({len(data)} octets en {time.monotonic() - start:.2f} s) "
+             f"-> {destination}")
+    elif command == "rm":
+        if not rest:
+            raise FileError("rm NOM")
+        if client.delete(rest[0]):
+            _log(f"{rest[0]} supprimé")
+        else:
+            raise FileError(f"{rest[0]} : fichier absent")
+    else:
+        raise FileError(f"commande inconnue : {command}")
+
+
+def run_files(args) -> int:
+    link, session = _open(args.link, args.host, args.port)
+
+    def pump():
+        link.poll()
+        session.tick()
+        # Le chat continue d'arriver pendant un transfert
+        while (message := session.receive_normal()) is not None:
+            port, data = message
+            if port == PORT_CHAT:
+                _log(f"calculatrice : {data.decode('utf-8', errors='replace')}")
+    client = FileClient(session, pump)
     try:
-        return bench.run(link, session, _log, pings=args.pings, duration=args.duration)
+        end = time.monotonic() + args.timeout
+        while not session.connected:
+            if time.monotonic() > end:
+                _log("pas de calculatrice (ouvrir l'app Discussion)")
+                return 1
+            pump()
+            time.sleep(0.002)
+        link.always_active = True      # interroger vite pendant le transfert
+        words = [args.command] + [w for w in args.operands if w is not None]
+        _file_command(client, words)
+        return 0
+    except (FileError, OSError) as error:
+        _log(f"échec : {error}")
+        return 1
+    except KeyboardInterrupt:
+        return 1
+    finally:
+        link.always_active = False
+        session.close()
+        link.close()
+
+
+def run_bench(args) -> int:
+    link, session = _open(args.link, args.host, args.port)
+    try:
+        return bench.run(link, session, _log, pings=args.pings, duration=args.duration,
+                         file_size=args.file_size)
     except KeyboardInterrupt:
         return 1
     finally:
@@ -51,22 +162,37 @@ def run_bench(args) -> int:
 
 
 def run(args) -> int:
-    link = None
-    session = Session(send_bytes=lambda data: link.send(data),
-                      close_link=lambda: link.close_client(), log=_log)
     if args.link == "tcp":
-        link = TcpServerLink(session, args.host, args.port, log=_log)
-        _log(f"pi-sim écoute sur {link.address[0]}:{link.address[1]} "
-             "(lancer le simulateur et ouvrir Discussion)")
+        link, session = _open("tcp", args.host, args.port)
     else:
-        link = UsbHostLink(session, log=_log)
-        _log("pi-sim cherche la calculatrice en USB")
+        link, session = _open("usb")
 
     lines = queue.Queue()
     if not args.no_input:
         threading.Thread(target=_read_stdin, args=(lines,), daemon=True).start()
     pending_say = list(args.say or [])
     deadline = time.monotonic() + args.duration if args.duration else None
+
+    def pump():
+        link.poll()
+        session.tick()
+        show_messages()
+
+    def show_messages():
+        while True:
+            message = session.receive_normal()
+            if message is None:
+                break
+            port, data = message
+            text = data.decode("utf-8", errors="replace")
+            if port == PORT_CHAT:
+                _log(f"calculatrice : {text}")
+                if args.echo:
+                    session.send_chat(f"Echo: {text}")
+            else:
+                _log(f"port {port} : {data!r}")
+
+    client = FileClient(session, pump)
 
     try:
         while deadline is None or time.monotonic() < deadline:
@@ -75,18 +201,7 @@ def run(args) -> int:
             if session.connected and pending_say:
                 if session.send_chat(pending_say[0]):
                     _log(f"moi : {pending_say.pop(0)}")
-            while True:
-                message = session.receive_normal()
-                if message is None:
-                    break
-                port, data = message
-                text = data.decode("utf-8", errors="replace")
-                if port == PORT_CHAT:
-                    _log(f"calculatrice : {text}")
-                    if args.echo:
-                        session.send_chat(f"Echo: {text}")
-                else:
-                    _log(f"port {port} : {data!r}")
+            show_messages()
             while session.failed:
                 port, data = session.failed.popleft()
                 _log(f"non remis (port {port}) : "
@@ -97,6 +212,22 @@ def run(args) -> int:
                 line = ""
             if line is None or line == "/quit":
                 break
+            if line.startswith("/"):
+                try:
+                    words = shlex.split(line[1:])
+                except ValueError as error:
+                    _log(f"commande illisible : {error}")
+                    continue
+                if not words:
+                    continue
+                link.always_active = True
+                try:
+                    _file_command(client, words)
+                except (FileError, OSError) as error:
+                    _log(f"échec : {error}")
+                finally:
+                    link.always_active = False
+                continue
             if line:
                 if not session.connected:
                     _log("pas connecté : message non envoyé")
@@ -128,11 +259,38 @@ def main(argv=None) -> int:
     measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
     measure.add_argument("--duration", type=float, default=10.0,
                          help="durée de chaque mesure de débit, en s (10)")
+    measure.add_argument("--file-size", type=int, default=32768,
+                         help="taille du fichier de test, en octets (32768 ; 0 = pas de mesure)")
     measure.add_argument("--host", default=DEFAULT_HOST)
     measure.add_argument("--port", type=int, default=DEFAULT_PORT)
+
+    link_options = argparse.ArgumentParser(add_help=False)
+    link_options.add_argument("--link", choices=["usb", "tcp"], default="usb",
+                              help="usb (vraie calculatrice, par défaut) ou tcp (simulateur)")
+    link_options.add_argument("--host", default=DEFAULT_HOST)
+    link_options.add_argument("--port", type=int, default=DEFAULT_PORT)
+    link_options.add_argument("--timeout", type=float, default=15.0,
+                              help="attente de la calculatrice, en s (15)")
+    listing = sub.add_parser("ls", parents=[link_options], help="lister les fichiers")
+    listing.add_argument("operands", nargs="*", metavar="EXTENSION", help="py, par exemple")
+    sending = sub.add_parser("send", parents=[link_options], help="envoyer un script")
+    sending.add_argument("operands", nargs=1, metavar="FICHIER")
+    sending.add_argument("--name", help="nom sur la calculatrice (par défaut, celui du fichier)")
+    getting = sub.add_parser("get", parents=[link_options], help="récupérer un fichier")
+    getting.add_argument("name", metavar="NOM")
+    getting.add_argument("destination", nargs="?", metavar="DESTINATION",
+                         help="fichier ou dossier (par défaut : NOM, dans le dossier courant)")
+    removing = sub.add_parser("rm", parents=[link_options], help="supprimer un fichier")
+    removing.add_argument("operands", nargs=1, metavar="NOM")
     args = parser.parse_args(argv)
     if args.command == "bench":
         return run_bench(args)
+    if args.command in ("ls", "send", "get", "rm"):
+        if args.command == "send" and args.name:
+            args.operands = args.operands + [args.name]
+        if args.command == "get":
+            args.operands = [args.name, args.destination]
+        return run_files(args)
     args.link = args.command
     return run(args)
 

@@ -8,6 +8,8 @@
 
 #include <assert.h>
 #include <ion/events.h>
+#include <ion/timing.h>
+#include <ion/usb.h>
 #include <ion/unicode/utf8_helper.h>
 #include <SDL.h>
 #include <string.h>
@@ -129,6 +131,17 @@ static Event eventFromSDLTextInputEvent(SDL_TextInputEvent event) {
 }
 
 Event getPlatformEvent() {
+  /* NUM Link en TCP : comme sur la calculatrice (§6.4), l'application est
+   * réveillée toutes les 20 ms tant que la liaison est ouverte, pour lire et
+   * émettre sans attendre son minuteur de 300 ms. */
+  if (USB::Link::isActive()) {
+    static uint64_t sLastLinkData = 0;
+    uint64_t now = Timing::millis();
+    if (now - sLastLinkData >= 20) {
+      sLastLinkData = now;
+      return Events::LinkData;
+    }
+  }
   SDL_Event event;
   Event result = None;
   while (SDL_PollEvent(&event)) { // That "while" is important: it'll do a fast-pass over all useless SDL events
@@ -183,7 +196,10 @@ Event getPlatformEvent() {
      * the subsequent ones. */
     SDL_FlushEvents(0, UINT32_MAX);
   }
-  if (Simulator::Window::isHeadless()) {
+  /* NUM : tant que la liaison TCP est ouverte, pi-sim peut encore faire
+   * avancer l'application ; on reste en vie (le processus est arrêté de
+   * l'extérieur). */
+  if (Simulator::Window::isHeadless() && !USB::Link::isActive()) {
     if (Simulator::Journal::replayJournal() == nullptr || Simulator::Journal::replayJournal()->isEmpty()) {
       /* We don't want to keep the simulator process alive if there's no chance
        * we're ever going to provide it with new events to process. */

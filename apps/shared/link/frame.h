@@ -54,6 +54,10 @@ struct Frame {
 };
 
 uint16_t Crc16(const uint8_t * data, size_t length, uint16_t crc = 0xFFFF);
+/* CRC-32 IEEE 802.3, celui de zlib.crc32 (service fichiers, §8.2).
+ * Incrémental : Crc32(b, n2, Crc32(a, n1)) == Crc32(a + b). À ne pas confondre
+ * avec Ion::crc32Byte, qui n'est pas le même. */
+uint32_t Crc32(const uint8_t * data, size_t length, uint32_t crc = 0);
 
 /* Écrit la trame dans buffer. Renvoie sa taille, ou 0 si buffer est trop
  * petit. */

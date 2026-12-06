@@ -5,6 +5,9 @@
    (10 par défaut) ; la calculatrice compte ce qu'elle reçoit et le rapporte.
 3. Débit calculatrice -> Pi : on demande à la calculatrice d'envoyer des
    trames de taille MTU pendant D s ; on compte ce qui arrive.
+4. Transfert de fichier (canal 1, §8.2) : envoi puis lecture d'un script
+   numbench.py (32 Ko par défaut, moins s'il n'y a pas la place), comparé
+   octet par octet, puis supprimé.
 
 Les commandes passent par le canal 2, port 4 (confirmées) ; les données par le
 canal 3 (sans ACK). La calculatrice répond quelle que soit l'application qui a
@@ -14,6 +17,7 @@ ouvert la liaison (Discussion, pour l'instant).
 import statistics
 import time
 
+from .files import REFUSE_NO_SPACE, FileClient, FileError
 from .session import PORT_BENCH
 
 BENCH_RESET = 0x01
@@ -171,6 +175,36 @@ class Bench:
         }
 
 
+    def files(self, size: int) -> dict:
+        """Envoi puis lecture d'un script de size octets (canal 1)."""
+        client = FileClient(self.session, self.pump, clock=self._clock, sleep=self._sleep)
+        name = "numbench.py"
+        while True:
+            data = bytes(10 if i % 64 == 63 else 97 + i * 7 % 26 for i in range(size))
+            start = self._clock()
+            try:
+                client.send(name, data)
+                break
+            except FileError as error:
+                if error.code != REFUSE_NO_SPACE or size <= 1024:
+                    raise BenchError(f"envoi du fichier : {error}")
+                size //= 2         # pas la place : plus petit
+        up = self._clock() - start
+        start = self._clock()
+        try:
+            back = client.get(name)
+        except FileError as error:
+            raise BenchError(f"lecture du fichier : {error}")
+        down = self._clock() - start
+        try:
+            client.delete(name)
+        except FileError:
+            pass
+        if back != data:
+            raise BenchError("le fichier relu ne correspond pas")
+        return {"size": size, "up": up, "down": down}
+
+
 def _rate(result: dict) -> str:
     seconds = result["seconds"]
     useful = result["bytes"] / seconds / 1024
@@ -180,7 +214,7 @@ def _rate(result: dict) -> str:
 
 
 def run(link, session, log, pings: int = 100, duration: float = 10.0,
-        connect_timeout: float = 15.0) -> int:
+        connect_timeout: float = 15.0, file_size: int = 32768) -> int:
     bench = Bench(link, session, log=log)
 
     def timeouts(before):
@@ -213,6 +247,17 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
         log(f"  {_rate(down)}")
         log(f"  {down['frames']} trames reçues sur {down['sent_frames']} envoyées")
         timeouts(before)
+
+        if file_size > 0:
+            log(f"fichier (canal 1) : envoi puis lecture de numbench.py ({file_size} octets)…")
+            before = link.timeouts
+            result = bench.files(file_size)
+            size = result["size"]
+            log(f"  envoi   : {size / result['up'] / 1024:.1f} Ko/s "
+                f"({size} octets en {result['up']:.2f} s)")
+            log(f"  lecture : {size / result['down'] / 1024:.1f} Ko/s "
+                f"({size} octets en {result['down']:.2f} s), contenu identique")
+            timeouts(before)
     except BenchError as error:
         log(f"échec : {error}")
         return 1

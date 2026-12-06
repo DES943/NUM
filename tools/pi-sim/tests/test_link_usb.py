@@ -198,3 +198,22 @@ def test_idle_polling_is_slow():
     rig.run(0.5)
     reads = rig.calc.requests.count(REQUEST_READ)
     assert reads <= 0.5 / IDLE_PERIOD + 3
+
+
+def test_frame_queue_priorities_and_reliable_share():
+    from pisim.link_usb import FrameQueue
+
+    def frame(channel, kind=Type.DATA):
+        return encode(Frame(Channel(channel), kind, 3, 1, 0, b"x"))
+    queue = FrameQueue()
+    for _ in range(6):
+        queue.append(frame(1))           # fichier
+    for _ in range(6):
+        queue.append(frame(3))           # jeu
+    queue.append(frame(2))               # chat
+    queue.append(frame(1, Type.ACK))     # ACK du canal 1 : priorité contrôle
+    taken = [channel for channel, _ in queue.take(10000)]
+    # Contrôle, puis chat, puis jeu ; mais le canal 1 a au moins une trame
+    # sur quatre tant qu'il attend
+    assert taken == [0, 2, 3, 1, 3, 3, 3, 1, 3, 3, 1, 1, 1, 1]
+    assert len(queue) == 0

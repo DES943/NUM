@@ -2,6 +2,7 @@
 #define CHAT_LINK_TRANSPORT_H
 
 #include "transport.h"
+#include <apps/shared/link/file_service.h>
 #include <apps/shared/link/session.h>
 #if CHAT_LINK_USB
 #include <apps/shared/link/usb_link.h>
@@ -14,10 +15,14 @@
 namespace Chat {
 
 /* Transport NUM Link (docs/protocole.md) : le chat passe par le canal 2,
- * port 1. Sur la calculatrice en USB, sur le simulateur en TCP vers pi-sim. */
+ * port 1. Sur la calculatrice en USB, sur le simulateur en TCP vers pi-sim.
+ * Tant que Discussion est ouverte, le service fichiers (port 2, canal 1)
+ * répond aussi : pi-sim peut lister, envoyer et récupérer des scripts. */
 class LinkTransport : public Transport {
 public:
-  LinkTransport() : m_session(&m_link, "NUM") {}
+  LinkTransport() : m_session(&m_link, "NUM"), m_files(&m_session) {
+    m_session.setReliableHandler(&m_files);
+  }
   ~LinkTransport() { m_session.close(); }
 
   bool isConnected() const override { return m_session.isConnected(); }
@@ -62,6 +67,7 @@ private:
   Link::TcpLink m_link;
 #endif
   Link::Session m_session;
+  Link::FileService m_files;
 };
 
 }

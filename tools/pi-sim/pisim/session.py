@@ -1,6 +1,7 @@
-"""Session NUM Link : canal 0 (contrôle) et canal 2 (normal).
+"""Session NUM Link : canal 0 (contrôle), canal 1 (fiable), canal 2 (normal)
+et canal 3 (rapide, envoi simple).
 
-docs/protocole.md, §5.1 et §5.3. Les canaux 1 et 3 viendront ensuite.
+docs/protocole.md, §5.1 à §5.4.
 
 La session ne fait aucune entrée-sortie : elle reçoit des octets par feed(),
 émet des octets par la fonction send_bytes qu'on lui donne, et avance ses
@@ -13,6 +14,7 @@ import time
 
 from .frame import (DEFAULT_MTU, FIRST_LAST, Channel, Decoder, Frame, Type,
                     encode)
+from .reliable import ReliableChannel
 
 PROTOCOL_VERSION = 1
 
@@ -47,7 +49,7 @@ class Hello:
     role: int = ROLE_PI
     mtu: int = DEFAULT_MTU
     window: int = 4
-    capabilities: int = CAP_CHAT
+    capabilities: int = CAP_FILES | CAP_CHAT
     name: str = "pi-sim"
 
     def encode(self) -> bytes:
@@ -171,6 +173,8 @@ class Session:
         self.local_hello = hello or Hello()
         self.remote_hello = None
         self.normal = NormalChannel(clock)
+        self.reliable = ReliableChannel(clock, self.local_hello.window)
+        self.reliable_resets = 0    # réinitialisations du canal 1 (session comprise)
         self.failed = deque()       # messages du canal 2 abandonnés
         self.link_open = False
         self.connected = False      # poignée de main faite
@@ -212,6 +216,9 @@ class Session:
         self._last_ping = None
         self._fast_seq = 0
         self.normal.reset()
+        self.reliable.set_window(self.local_hello.window)
+        self.reliable.reset()
+        self.reliable_resets += 1   # un transfert en cours est perdu
 
     # --- Réception ---
 
@@ -234,10 +241,15 @@ class Session:
             elif frame.type == Type.ACK:
                 if self.normal.on_ack(frame):
                     self._pump()  # message suivant tout de suite
+        elif frame.channel == Channel.RELIABLE:
+            if frame.type == Type.DATA:
+                self._send(self.reliable.on_data(frame))
+            elif frame.type == Type.ACK:
+                self.reliable.on_ack(frame)
+                self._pump()      # la fenêtre a peut-être avancé
         elif frame.channel == Channel.FAST and frame.type == Type.DATA:
             if self.on_fast is not None:
                 self.on_fast(frame)
-        # Canal 1 : pas encore géré, trames ignorées
 
     def _handle_control(self, frame: Frame) -> None:
         kind = frame.type
@@ -263,6 +275,7 @@ class Session:
             self.remote_hello = remote
             self.mtu = min(self.local_hello.mtu, remote.mtu)
             self.window = max(1, min(self.local_hello.window, remote.window))
+            self.reliable.set_window(self.window)
             self.connected = True
             self._log(f"connecté à « {remote.name} » (MTU {self.mtu}, "
                       f"fenêtre {self.window})")
@@ -277,6 +290,9 @@ class Session:
         elif kind == Type.RESET:
             if frame.payload[:1] == bytes([Channel.NORMAL]):
                 self.normal.reset()
+            elif frame.payload[:1] == bytes([Channel.RELIABLE]):
+                self._log("canal 1 réinitialisé par l'autre côté")
+                self._reset_reliable()
         elif kind == Type.ERROR:
             code = frame.payload[0] if frame.payload else 255
             self._log(f"erreur reçue : {code}")
@@ -297,6 +313,23 @@ class Session:
             return False
         self._pump()
         return True
+
+    def send_reliable(self, port: int, data: bytes) -> bool:
+        """Canal 1 : message d'au plus 64 Ko, découpé au MTU."""
+        if not self.connected:
+            return False
+        if not self.reliable.queue(port, data, self.mtu):
+            return False
+        self._pump()
+        return True
+
+    def receive_reliable(self):
+        """(port, message) du plus ancien message reçu sur le canal 1, ou None."""
+        return self.reliable.rx.popleft() if self.reliable.rx else None
+
+    def _reset_reliable(self) -> None:
+        self.reliable.reset()
+        self.reliable_resets += 1
 
     def ping(self) -> None:
         """PING immédiat (la réponse incrémente pongs)."""
@@ -320,6 +353,14 @@ class Session:
         for frame in frames:
             self._send(frame)
         self.failed.extend(failed)
+        frames, reset = self.reliable.poll()
+        for frame in frames:
+            self._send(frame)
+        if reset:
+            # 8 renvois sans progrès : on repart de zéro des deux côtés
+            self._log("canal 1 : plus de réponse, réinitialisation")
+            self._send(Frame(Channel.CONTROL, Type.RESET, payload=bytes([Channel.RELIABLE])))
+            self._reset_reliable()
 
     # --- Minuteurs ---
 

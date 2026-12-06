@@ -93,6 +93,7 @@ public:
     return n;
   }
   void close() override { m_open = false; }
+  size_t writeSpace() const override { return m_open ? sizeof(m_out) - m_outLength : 0; }
   void inject(const Frame & frame) {
     m_inLength += Encode(frame, m_in + m_inLength, sizeof(m_in) - m_inLength);
   }

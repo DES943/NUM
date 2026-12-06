@@ -1,4 +1,5 @@
 #include "tcp_link.h"
+#include <ion/usb.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -28,10 +29,13 @@ TcpLink::TcpLink() :
   if (port) {
     m_port = atoi(port);
   }
+  // Réveils réguliers de l'application (Ion::Events::LinkData)
+  Ion::USB::Link::start(nullptr, 0);
 }
 
 TcpLink::~TcpLink() {
   close();
+  Ion::USB::Link::stop();
 }
 
 void TcpLink::update(uint64_t nowMs) {

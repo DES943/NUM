@@ -13,6 +13,7 @@ Tout est non bloquant du point de vue de la boucle principale : poll() fait
 au plus une série de requêtes, à la cadence du §6.3.
 """
 
+from collections import deque
 import time
 
 VENDOR_ID = 0x0483
@@ -40,6 +41,62 @@ def carries_data(data: bytes) -> bool:
             return True
         offset += 12 + int.from_bytes(data[offset + 8:offset + 10], "little")
     return False
+
+
+class FrameQueue:
+    """Trames en attente d'écriture, servies selon les priorités du §5.0 :
+    contrôle (et tous les ACK) > normal (2) > rapide (3) > fiable (1), mais le
+    canal 1 a au moins une trame sur quatre quand il attend. Ainsi un
+    transfert de fichier ne retarde pas le chat, et un jeu ne bloque pas un
+    transfert."""
+
+    ORDER = (0, 2, 3, 1)
+
+    def __init__(self):
+        self._queues = {channel: deque() for channel in self.ORDER}
+        self._since_reliable = 0
+
+    def append(self, frame: bytes) -> None:
+        channel = frame[3] if len(frame) > 4 else 0
+        if len(frame) > 4 and frame[4] == 0x02:     # ACK : priorité contrôle
+            channel = 0
+        self._queues.get(channel, self._queues[0]).append(frame)
+
+    def __len__(self) -> int:
+        return sum(len(queue) for queue in self._queues.values())
+
+    def clear(self) -> None:
+        for queue in self._queues.values():
+            queue.clear()
+
+    def _next_channel(self):
+        if self._queues[1] and self._since_reliable >= 3:
+            return 1
+        for channel in self.ORDER:
+            if self._queues[channel]:
+                return channel
+        return None
+
+    def take(self, budget: int):
+        """Autant de trames entières que budget le permet, dans l'ordre des
+        priorités (on s'arrête à la première qui ne tient pas). Renvoie
+        [(canal, trame)], à rendre par restore() si l'écriture échoue."""
+        taken, size = [], 0
+        while True:
+            channel = self._next_channel()
+            if channel is None or size + len(self._queues[channel][0]) > budget:
+                return taken
+            frame = self._queues[channel].popleft()
+            taken.append((channel, frame))
+            size += len(frame)
+            if channel == 1:
+                self._since_reliable = 0
+            elif self._queues[1]:
+                self._since_reliable += 1
+
+    def restore(self, taken) -> None:
+        for channel, frame in reversed(taken):
+            self._queues[channel].appendleft(frame)
 
 
 class UsbTimeout(Exception):
@@ -138,7 +195,7 @@ class UsbHostLink:
         self._clock = clock
         self._finder = finder or (lambda: find_calculator(self._log))
         self._device = None
-        self._frames = []          # trames entières à écrire, dans l'ordre
+        self._frames = FrameQueue()  # trames entières à écrire
         self._retry_at = 0.0
         self._next_poll = 0.0
         self._last_traffic = 0.0
@@ -237,17 +294,14 @@ class UsbHostLink:
         if self._frames:
             status = Status(self._device.ctrl_in(REQUEST_STATUS, 8))
             self._note_rejected(status)
-            budget = min(MAX_TRANSFER, status.free)
-            batch = bytearray()
-            count = 0
-            for frame in self._frames:
-                if len(batch) + len(frame) > budget:
-                    break
-                batch += frame
-                count += 1
-            if count:
-                self._device.ctrl_out(REQUEST_WRITE, bytes(batch))
-                del self._frames[:count]
+            taken = self._frames.take(min(MAX_TRANSFER, status.free))
+            if taken:
+                batch = b"".join(frame for _, frame in taken)
+                try:
+                    self._device.ctrl_out(REQUEST_WRITE, batch)
+                except UsbTimeout:
+                    self._frames.restore(taken)   # on réessaiera
+                    raise
                 if carries_data(batch):
                     self._last_traffic = self._clock()
         # 2. Lire ce que la calculatrice a préparé (réponse vide = rien)

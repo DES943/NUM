@@ -137,6 +137,13 @@ bool write(const unsigned char * data, unsigned int length) {
   return s_device->toHost()->append(data, length);
 }
 
+unsigned int writeSpace() {
+  if (!hostIsConnected()) {
+    return 0;
+  }
+  return s_device->toHost()->freeSpace();
+}
+
 unsigned int read(unsigned char * buffer, unsigned int bufferSize) {
   if (s_device == nullptr) {
     return 0;

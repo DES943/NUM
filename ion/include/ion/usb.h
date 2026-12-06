@@ -33,6 +33,8 @@ bool service();
 bool hostIsConnected();       // le PC a fait une requête depuis moins de 2 s
 // Tout ou rien : false s'il n'y a pas la place
 bool write(const unsigned char * data, unsigned int length);
+// Place libre pour write (0 si le PC n'est pas là)
+unsigned int writeSpace();
 // Octets reçus du PC, 0 s'il n'y a rien
 unsigned int read(unsigned char * buffer, unsigned int bufferSize);
 void flush();                 // vide les deux tampons

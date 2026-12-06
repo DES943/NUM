@@ -29,7 +29,8 @@ Session::Session(ByteLink * link, const char * name) :
   m_decoder(k_mtu),
   m_now(0),
   m_linkOpen(false),
-  m_failed(0)
+  m_failed(0),
+  m_reliableHandler(nullptr)
 {
   resetState();
 }
@@ -49,6 +50,8 @@ void Session::resetState() {
   m_normalRx.clear();
   m_hasLastDelivered = false;
   m_lastDelivered = 0;
+  m_reliableWindowSize = k_reliableWindow;
+  resetReliable();
   resetBench();
   m_benchSending = false;
   m_benchReplyPending = 0;
@@ -113,6 +116,12 @@ void Session::update(uint64_t nowMs) {
       }
     }
   }
+  // Un seul ACK cumulé du canal 1 pour tout ce qui vient d'arriver (§5.2)
+  if (m_reliableAckPending) {
+    m_reliableAckPending = false;
+    uint8_t credit = static_cast<uint8_t>(k_reliableWindow);
+    send(Channel::Reliable, Type::Ack, 0, m_reliableAckPort, m_reliableExpected, &credit, 1);
+  }
   // Présence (§5.1)
   uint64_t silence = m_now - m_lastRx;
   if (silence >= k_lostAfterMs) {
@@ -126,6 +135,10 @@ void Session::update(uint64_t nowMs) {
   }
   if (m_connected) {
     pumpNormal();
+    if (m_reliableHandler != nullptr) {
+      m_reliableHandler->reliablePump();
+    }
+    pumpReliable();
     pumpBench();
   }
 }
@@ -144,8 +157,9 @@ void Session::handle(const Frame & frame) {
     handleNormal(frame);
   } else if (frame.channel == Channel::Fast) {
     handleFast(frame);
+  } else if (frame.channel == Channel::Reliable) {
+    handleReliable(frame);
   }
-  // Canal 1 : pas encore géré
 }
 
 void Session::handleControl(const Frame & frame) {
@@ -174,6 +188,12 @@ void Session::handleControl(const Frame & frame) {
       }
       uint16_t remoteMtu = frame.payload[2] | (frame.payload[3] << 8);
       m_mtu = remoteMtu < k_mtu ? remoteMtu : k_mtu;
+      if (m_mtu < 16) {
+        m_mtu = 16;         // valeur absurde : on garde de quoi travailler
+      }
+      int remoteWindow = frame.payload[4];
+      m_reliableWindowSize = remoteWindow < 1 ? 1 : (remoteWindow < k_reliableWindow ? remoteWindow : k_reliableWindow);
+      m_reliableCredit = static_cast<uint8_t>(m_reliableWindowSize);
       m_connected = true;
       return;
     }
@@ -185,6 +205,9 @@ void Session::handleControl(const Frame & frame) {
       m_link->close();
       return;
     case Type::Reset:
+      if (frame.length >= 1 && frame.payload[0] == static_cast<uint8_t>(Channel::Reliable)) {
+        resetReliable();
+      }
       if (frame.length >= 1 && frame.payload[0] == static_cast<uint8_t>(Channel::Normal)) {
         m_normalTx.clear();
         m_inFlight = false;
@@ -249,9 +272,10 @@ uint16_t Session::helloPayload(uint8_t * buffer) const {
   buffer[1] = k_roleCalculator;
   buffer[2] = k_mtu & 0xFF;
   buffer[3] = k_mtu >> 8;
-  buffer[4] = 4;            // fenêtre du canal 1 (pas encore géré)
-  buffer[5] = k_capabilityChat & 0xFF;
-  buffer[6] = k_capabilityChat >> 8;
+  constexpr uint16_t capabilities = k_capabilityFiles | k_capabilityChat;
+  buffer[4] = k_reliableWindow;
+  buffer[5] = capabilities & 0xFF;
+  buffer[6] = capabilities >> 8;
   size_t nameLength = strlen(m_name);
   if (nameLength > 32) {
     nameLength = 32;
@@ -322,6 +346,113 @@ int Session::takeFailedCount() {
   return failed;
 }
 
+/* ---------- Canal 1 : fiable (§5.2) ---------- */
+
+void Session::resetReliable() {
+  m_reliableFirst = 0;
+  m_reliableCount = 0;
+  m_reliableSent = 0;
+  m_reliableBase = 0;
+  m_reliableCredit = static_cast<uint8_t>(m_reliableWindowSize);
+  m_reliableProbe = false;
+  m_reliableSentAt = m_now;
+  m_reliableRto = k_reliableRtoMs;
+  m_reliableRetries = 0;
+  m_reliableExpected = 0;
+  m_reliableAckPending = false;
+  m_reliableAckPort = 0;
+  if (m_reliableHandler != nullptr) {
+    m_reliableHandler->reliableReset();
+  }
+}
+
+bool Session::sendReliable(uint8_t port, uint8_t flags, const uint8_t * data, size_t length) {
+  if (!m_connected || length > m_mtu || m_reliableCount >= m_reliableWindowSize) {
+    return false;
+  }
+  ReliableFrame * slot = &m_reliableTx[(m_reliableFirst + m_reliableCount) % k_reliableWindow];
+  slot->port = port;
+  slot->flags = flags;
+  slot->length = static_cast<uint16_t>(length);
+  memcpy(slot->data, data, length);
+  m_reliableCount++;
+  return true;
+}
+
+void Session::handleReliable(const Frame & frame) {
+  if (frame.type == Type::Data) {
+    /* Go-back-N : seule la trame attendue est prise, le reste (doublon,
+     * trame en avance) est jeté. Dans tous les cas on dit où on en est. */
+    if (frame.seq == m_reliableExpected) {
+      bool taken = m_reliableHandler == nullptr  // personne : jetée, mais confirmée
+        || m_reliableHandler->reliableReceived(frame.port, frame.flags, frame.payload, frame.length);
+      if (taken) {
+        m_reliableExpected++;
+      }
+    }
+    m_reliableAckPending = true;
+    m_reliableAckPort = frame.port;
+  } else if (frame.type == Type::Ack) {
+    // seq = prochain attendu par l'autre côté : tout ce qui précède est reçu
+    uint8_t acked = static_cast<uint8_t>(frame.seq - m_reliableBase);
+    if (acked > m_reliableCount) {
+      return;               // ACK en retard ou incohérent
+    }
+    if (frame.length >= 1) {
+      m_reliableCredit = frame.payload[0];
+    }
+    if (acked > 0) {
+      m_reliableFirst = (m_reliableFirst + acked) % k_reliableWindow;
+      m_reliableCount -= acked;
+      m_reliableSent = m_reliableSent > acked ? m_reliableSent - acked : 0;
+      m_reliableBase = static_cast<uint8_t>(m_reliableBase + acked);
+      m_reliableRto = k_reliableRtoMs;
+      m_reliableRetries = 0;
+      m_reliableSentAt = m_now;
+      m_reliableProbe = false;
+    }
+  }
+}
+
+void Session::pumpReliable() {
+  if (m_reliableCount == 0) {
+    return;
+  }
+  // Rien de confirmé depuis un RTO : on renvoie tout depuis la plus ancienne
+  bool waiting = m_reliableSent > 0 || m_reliableCredit == 0;
+  if (waiting && m_now - m_reliableSentAt >= m_reliableRto) {
+    if (m_reliableRetries >= k_reliableMaxRetries) {
+      // L'autre côté ne suit plus : RESET du canal, transferts abandonnés
+      uint8_t channel = static_cast<uint8_t>(Channel::Reliable);
+      sendControl(Type::Reset, &channel, 1);
+      resetReliable();
+      return;
+    }
+    m_reliableRetries++;
+    m_reliableRto = m_reliableRto * 2 < k_reliableMaxRtoMs ? m_reliableRto * 2 : k_reliableMaxRtoMs;
+    m_reliableSent = 0;
+    m_reliableProbe = m_reliableCredit == 0;
+    m_reliableSentAt = m_now;
+  }
+  int limit = m_reliableCredit < m_reliableCount ? m_reliableCredit : m_reliableCount;
+  if (limit == 0 && m_reliableProbe) {
+    limit = 1;
+  }
+  while (m_reliableSent < limit) {
+    const ReliableFrame & slot = m_reliableTx[(m_reliableFirst + m_reliableSent) % k_reliableWindow];
+    // Priorités (§5.0) : on laisse de la place au contrôle et au chat
+    if (m_link->writeSpace() < k_headerSize + slot.length + k_crcSize + k_priorityReserve) {
+      break;
+    }
+    if (m_reliableSent == 0) {
+      m_reliableSentAt = m_now;
+    }
+    send(Channel::Reliable, Type::Data, slot.flags, slot.port, static_cast<uint8_t>(m_reliableBase + m_reliableSent), slot.data, slot.length);
+    m_reliableSent++;
+    m_reliableProbe = false;
+  }
+}
+
 /* ---------- Banc de mesure (§8.5) ---------- */
 
 static void putU32(uint8_t * buffer, uint32_t value) {
@@ -381,7 +512,8 @@ void Session::pumpBench() {
       /* Autant de trames de taille MTU que la liaison en accepte. Leur
        * contenu ne compte pas : des zéros. */
       static const uint8_t k_zeros[k_mtu] = {};
-      while (true) {
+      // Réserve (§5.0) : le chat et les ACK passent pendant la mesure
+      while (m_link->writeSpace() >= k_headerSize + m_mtu + k_crcSize + k_priorityReserve) {
         Frame frame = {Channel::Fast, Type::Data, k_flagFirstLast, k_portBench, m_benchTxSeq, m_mtu, k_zeros};
         size_t size = Encode(frame, m_benchFrame, sizeof(m_benchFrame));
         if (size == 0 || !m_link->write(m_benchFrame, size)) {
