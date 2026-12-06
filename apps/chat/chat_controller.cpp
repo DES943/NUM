@@ -104,6 +104,11 @@ void ChatController::addMessage(const char * text, Kind kind) {
 /* ---------- Clavier ---------- */
 
 bool ChatController::handleEvent(Ion::Events::Event event) {
+  if (event == Ion::Events::LinkData) {
+    // Trames arrivées ou parties en USB : on n'attend pas le minuteur
+    fire();
+    return true;
+  }
   const char * banner = m_state.banner;
   m_state.banner = nullptr;           // le bandeau disparait a la touche suivante
   if (event == Ion::Events::EXE || event == Ion::Events::OK) {

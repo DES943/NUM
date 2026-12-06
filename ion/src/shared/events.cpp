@@ -56,7 +56,7 @@ bool Event::isDefined() const  {
   if (isKeyboardEvent()) {
     return s_dataForEvent[m_id].isDefined();
   } else {
-    return (*this == None || *this == Termination || *this == USBEnumeration || *this == USBPlug || *this == BatteryCharging || *this == ExternalText);
+    return (*this == None || *this == Termination || *this == USBEnumeration || *this == USBPlug || *this == BatteryCharging || *this == ExternalText || *this == LinkData);
   }
 }
 

@@ -93,7 +93,7 @@ There is **no dynamic allocation on device**. Large buffers live inside app obje
 
 - `frame.*` (encoding, CRC-16, resynchronising decoder), `session.*` (channel 0 and channel 2 so far), `byte_link.h` (byte-stream interface), `usb_link.h` (device) and `tcp_link.*` (simulator client, `NUM_LINK_HOST`/`NUM_LINK_PORT`, default 127.0.0.1:5555).
 - The quiz tests are in `apps/shared/link/test/link.cpp`; they use the §10 vectors of `docs/protocole.md`, as the pytest tests do.
-- pi-sim: `cd tools/pi-sim && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `.venv/bin/python -m pytest`, or `.venv/bin/python -m pisim tcp|usb [--echo] [--say TEXTE]` and open Discussion (simulator for `tcp`, real calculator for `usb`). `link_usb.py` (pyusb + libusb-package) is tested against a fake calculator in `tests/test_link_usb.py`.
+- pi-sim: `cd tools/pi-sim && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `.venv/bin/python -m pytest`, or `.venv/bin/python -m pisim tcp|usb [--echo] [--say TEXTE]` and open Discussion (simulator for `tcp`, real calculator for `usb`). `link_usb.py` (pyusb + libusb-package) is tested against a fake calculator in `tests/test_link_usb.py`. `python -m pisim bench [--link tcp]` measures PING/PONG latency and throughput through the bench service (port 4, §8.5), which `Link::Session` answers itself.
 
 ### USB link (`ion/src/device/shared/usb/link*.cpp`)
 
@@ -101,7 +101,8 @@ There is **no dynamic allocation on device**. Large buffers live inside app obje
 - `start()` soft-disconnects USB, then builds a `LinkDevice` (VID 0x0483, PID 0xC4A7, bcdDevice 0x0200) with placement-new into memory **provided by the app**: `k_storageSize` bytes in `Link::UsbLink::m_storage`, guarded by a `static_assert`.
 - Vendor requests on endpoint 0: 0x70 write, 0x71 read (whole frames only), 0x72 status (§6.2). Two 2048-byte buffers; an oversized write is dropped whole and counted in the status.
 - While the link is active the calculator is not a DFU device; `stop()` restores normal USB, and `AppsContainer` ignores `USBEnumeration` while `isActive()`.
-- The USB stack has no interrupts: `getPlatformEvent` (device) calls `service()` (3 ms of polling) every 10 ms while waiting for a key.
+- The USB stack has no interrupts: `getPlatformEvent` (device) calls `service()` (3 ms of polling) every 10 ms while waiting for a key, and returns `Ion::Events::LinkData` (at most every 20 ms) when bytes moved; the Chat handles it like its timer. `innerGetEvent` now subtracts the elapsed time from `timeout` when it returns a platform event, otherwise RunLoop timers stall.
+- Cable plugged after the app opened: `service()` detects it and, like `start()`, enables USB and polls continuously until configured (Windows gives up on slow enumeration).
 - The simulator gets stub implementations from `ion/src/shared/dummy/usb.cpp`.
 
 ## Git

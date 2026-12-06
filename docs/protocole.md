@@ -356,7 +356,10 @@ service. Le protocole demande donc :
 
 - un appel de service **à chaque tour de la boucle d'événements** tant que le
   lien est ouvert, pas seulement toutes les 300 ms (fait : Ion sert la pile
-  pendant 3 ms toutes les 10 ms quand il attend une touche) ;
+  pendant 3 ms toutes les 10 ms quand il attend une touche, et émet
+  l'événement `Ion::Events::LinkData`, au plus toutes les 20 ms, quand des
+  octets sont arrivés ou partis : l'application fait alors avancer le
+  protocole sans attendre son minuteur) ;
 - un appel régulier depuis les boucles qui bloquent l'interface (jeux,
   scripts Python) ;
 - pendant chaque service, traiter toutes les requêtes en attente (quelques
@@ -398,6 +401,7 @@ pas, seule la liaison change.
 | 1 | chat | 2 |
 | 2 | fichiers | 1 |
 | 3 | console / commandes (`ping`, version, infos) | 2 |
+| 4 | banc de mesure (§8.5) | 2 (commandes) et 3 (données) |
 | 16–31 | jeux et flux (choisis par l'application) | 3 |
 | 32–63 | scripts Python (module `link`, plus tard) | 1, 2 ou 3 |
 | 64–255 | libres pour la suite | — |
@@ -444,6 +448,29 @@ Lignes de texte UTF-8 : `ping` → `pong`, `version` → version de NUM,
 
 Format libre, défini par chaque application. Recommandation : premier octet
 = type de message de l'application.
+
+---
+
+### 8.5 Banc de mesure (port 4)
+
+Sert à mesurer la liaison (`python -m pisim bench`). La session de la
+calculatrice y répond elle-même, quelle que soit l'application qui a ouvert
+la liaison ; les commandes ne sont pas livrées à l'application.
+
+Commandes, du Pi vers la calculatrice, sur le canal 2 :
+
+| Charge | Effet |
+|---|---|
+| `01` | remet à zéro les compteurs |
+| `02` | demande un rapport de réception : réponse `82` |
+| `03` + durée u16 (ms, ≤ 60 000) | la calculatrice envoie des trames du canal 3, port 4, de taille MTU, aussi vite que la liaison les prend, pendant cette durée ; puis réponse `83` |
+
+Réponses, sur le canal 2, port 4 : code (1 octet), octets u32, trames u32,
+trous de numérotation u32. Pour `82` : ce que la calculatrice a reçu sur le
+canal 3, port 4, depuis la remise à zéro. Pour `83` : ce qu'elle a envoyé
+(trous = 0).
+
+La latence se mesure avec `PING`/`PONG` (§5.1).
 
 ---
 

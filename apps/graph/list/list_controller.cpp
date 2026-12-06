@@ -115,10 +115,11 @@ KDRect ListController::inPlaceEditionFrame() {
   }
   KDRect main = static_cast<FunctionCell *>(cell)->mainFrame();
   /* Après la barre de couleur, une barre grise (la cellule surlignée), puis le
-   * champ ; son texte tombe à k_textLeftMargin. On garde la séparation du
-   * bas. */
+   * champ, puis à nouveau la barre grise ; le texte tombe à k_textLeftMargin.
+   * On garde la séparation du bas. */
   KDCoordinate x = FunctionCell::k_colorBarWidth + FunctionCell::k_editionBarWidth;
-  KDRect frame(x, main.y(), main.x() + main.width() - x, main.height() - 1);
+  KDCoordinate right = main.x() + main.width() - FunctionCell::k_editionBarWidth;
+  KDRect frame(x, main.y(), right - x, main.height() - 1);
   return frameOfViewInInputController(cell, frame);
 }
 

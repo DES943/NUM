@@ -15,12 +15,13 @@ class ListController;
 class FunctionModelsController : public ViewController, public ListViewDataSource, public SelectableTableViewDataSource {
 public:
   FunctionModelsController(Responder * parentResponder, ListController * listController);
-  void setRecord(Ion::Storage::Record record) { m_record = record; }
+  void setRecord(Ion::Storage::Record record) { m_record = record; clearLayouts(); }
   // Affiche la fenêtre par-dessus l'application
   void present();
   const char * title() override;
   View * view() override { return &m_contentView; }
   void viewWillAppear() override;
+  void viewDidDisappear() override;
   void didBecomeFirstResponder() override;
   bool handleEvent(Ion::Events::Event event) override;
 
@@ -55,11 +56,21 @@ private:
   static const Model k_models[k_numberOfModels];
   void dismiss();
   Poincare::Layout layoutForModel(int index);
+  void computeRowHeights();
+  void clearLayouts();
   SelectableTableView m_selectableTableView;
   ContentView m_contentView;
   ExpressionTableCellWithPointer m_cells[k_maxNumberOfDisplayedRows];
   ListController * m_listController;
   Ion::Storage::Record m_record;
+  /* Hauteurs des lignes, calculées une fois : la liste les demande à chaque
+   * défilement, et chacune demande d'analyser et de mettre en page une
+   * expression. 0 = pas encore calculées. */
+  KDCoordinate m_rowHeights[k_numberOfModels];
+  KDCoordinate m_cumulatedHeights[k_numberOfModels + 1];
+  /* Mises en page des modèles, gardées pendant que la fenêtre est ouverte
+   * (libérées à la fermeture pour rendre la place au pool de Poincaré). */
+  Poincare::Layout m_layouts[k_numberOfModels];
 };
 
 }

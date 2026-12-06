@@ -222,3 +222,66 @@ QUIZ_CASE(link_session_ping_and_loss) {
   CHECK(!session.isConnected());
   CHECK(!link.m_open);               // la liaison est coupée
 }
+
+static bool findFrame(Frame * frames, int count, Channel channel, uint8_t port, Frame * found) {
+  for (int i = 0; i < count; i++) {
+    if (frames[i].channel == channel && frames[i].type == Type::Data && frames[i].port == port) {
+      *found = frames[i];
+      return true;
+    }
+  }
+  return false;
+}
+
+static uint32_t u32(const uint8_t * data) {
+  return data[0] | (data[1] << 8) | (data[2] << 16) | (static_cast<uint32_t>(data[3]) << 24);
+}
+
+QUIZ_CASE(link_session_bench) {
+  FakeLink link;
+  Session session(&link, "NUM");
+  uint8_t storage[1024];
+  Frame out[8];
+  Frame found;
+  uint64_t now = 1000;
+  session.update(now);
+  injectHello(&link);
+  session.update(now);
+  link.takeOut(out, 8, storage);
+
+  // Pi -> calculatrice : deux trames du canal 3, une perdue entre les deux
+  const uint8_t data[100] = {};
+  link.inject(Frame{Channel::Fast, Type::Data, k_flagFirstLast, k_portBench, 0, 100, data});
+  link.inject(Frame{Channel::Fast, Type::Data, k_flagFirstLast, k_portBench, 2, 100, data});
+  const uint8_t report[] = {Session::k_benchReport};
+  link.inject(Frame{Channel::Normal, Type::Data, k_flagFirstLast, k_portBench, 0, 1, report});
+  session.update(now);
+  int n = link.takeOut(out, 8, storage);
+  CHECK(findFrame(out, n, Channel::Normal, k_portBench, &found));
+  CHECK(found.length == 13 && found.payload[0] == Session::k_benchReportReply);
+  CHECK(u32(found.payload + 1) == 200 && u32(found.payload + 5) == 2 && u32(found.payload + 9) == 1);
+  // La commande n'est pas livrée à l'application
+  uint8_t port;
+  uint8_t buffer[32];
+  size_t length;
+  CHECK(!session.receiveNormal(&port, buffer, sizeof(buffer), &length));
+  link.inject(Frame{Channel::Normal, Type::Ack, 0, k_portBench, 1, 0, nullptr});
+
+  // Calculatrice -> Pi : trames de taille MTU pendant 100 ms
+  const uint8_t send[] = {Session::k_benchSend, 100, 0};
+  link.inject(Frame{Channel::Normal, Type::Data, k_flagFirstLast, k_portBench, 1, 3, send});
+  session.update(now);
+  n = link.takeOut(out, 8, storage);
+  CHECK(findFrame(out, n, Channel::Fast, k_portBench, &found));
+  CHECK(found.length == k_mtu);
+  now += 50;
+  session.update(now);
+  n = link.takeOut(out, 8, storage);
+  CHECK(findFrame(out, n, Channel::Fast, k_portBench, &found));
+  now += 60;
+  session.update(now);
+  n = link.takeOut(out, 8, storage);
+  CHECK(findFrame(out, n, Channel::Normal, k_portBench, &found));
+  CHECK(found.payload[0] == Session::k_benchSendDone);
+  CHECK(u32(found.payload + 1) == 2u * k_mtu && u32(found.payload + 5) == 2);
+}

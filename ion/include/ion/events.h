@@ -283,6 +283,10 @@ constexpr Event BatteryCharging = Event::Special(5);
 /* This event is only used in the simulator, to handle text that cannot be
  * associated with a key. */
 constexpr Event ExternalText = Event::Special(6);
+/* NUM Link : des octets sont arrivés ou partis sur la liaison USB
+ * (Ion::USB::Link). L'application qui a ouvert la liaison fait alors avancer
+ * le protocole sans attendre son minuteur. */
+constexpr Event LinkData = Event::Special(7);
 
 }
 }

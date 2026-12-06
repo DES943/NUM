@@ -33,8 +33,9 @@ protected:
    * de la vue du contrôleur de saisie. Par défaut, toute la cellule
    * sélectionnée : l'édition se fait sur place, comme dans Epsilon. */
   virtual KDRect inPlaceEditionFrame();
-  // Largeur de la barre grise laissée visible à gauche du champ d'édition
-  static constexpr KDCoordinate k_inPlaceEditionBarWidth = 7;
+  /* Largeur de la barre grise laissée visible à gauche et à droite du champ
+   * d'édition */
+  static constexpr KDCoordinate k_inPlaceEditionBarWidth = 3;
   // La ligne éditée reste surlignée sous le champ (barre grise)
   void highlightEditedCell();
   KDRect frameOfViewInInputController(View * v, KDRect rectInView);

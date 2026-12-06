@@ -57,9 +57,16 @@ static inline Event innerGetEvent(int * timeout) {
   int time = 0;
   uint64_t keysSeenUp = 0;
   uint64_t keysSeenTransitioningFromUpToDown = 0;
+  /* NUM : le temps passé ici doit être décompté de timeout, sinon les
+   * minuteurs de la RunLoop s'arrêtent quand des événements de plate-forme
+   * arrivent sans cesse (Ion::Events::LinkData). */
+  const int initialTimeout = *timeout;
+  const uint64_t start = Timing::millis();
   while (true) {
     Event platformEvent = getPlatformEvent();
     if (platformEvent != None) {
+      int elapsed = static_cast<int>(Timing::millis() - start);
+      *timeout = elapsed < initialTimeout ? initialTimeout - elapsed : 0;
       return platformEvent;
     }
 

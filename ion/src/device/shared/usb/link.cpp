@@ -20,6 +20,20 @@ static constexpr uint64_t k_hostTimeoutMs = 2000;
 /* Durée d'un service : assez pour un lot de 2048 octets (une trentaine de
  * paquets de 64 octets), sans bloquer l'interface. */
 static constexpr uint64_t k_serviceMs = 3;
+/* Énumération : Windows abandonne si le périphérique répond trop lentement
+ * (et ne réessaie qu'au prochain branchement). On sert donc la pile en
+ * continu jusqu'à la configuration. */
+static constexpr uint64_t k_enumerationMs = 3000;
+static bool s_wasPlugged = false;
+
+static void connectAndWaitForConfiguration() {
+  Ion::USB::enable();
+  uint64_t start = Ion::Timing::millis();
+  while (!s_device->isConfigured() && Ion::USB::isPlugged()
+         && Ion::Timing::millis() - start < k_enumerationMs) {
+    s_device->poll();
+  }
+}
 
 void start(void * storage, unsigned int storageSize) {
   if (s_device != nullptr || storageSize < sizeof(LinkDevice)) {
@@ -32,13 +46,10 @@ void start(void * storage, unsigned int storageSize) {
   Ion::Device::SerialNumber::copy(s_serialNumber);
   s_device = new (storage) LinkDevice(s_serialNumber);
   // 3. On se reconnecte : le PC énumère ce nouveau périphérique.
-  //    On répond à l'énumération en continu pendant 2 s au plus.
-  if (Ion::USB::isPlugged()) {
-    Ion::USB::enable();
-    uint64_t start = Ion::Timing::millis();
-    while (!s_device->isConfigured() && Ion::Timing::millis() - start < 2000) {
-      s_device->poll();
-    }
+  //    Sinon, ce sera fait au branchement du câble (service()).
+  s_wasPlugged = Ion::USB::isPlugged();
+  if (s_wasPlugged) {
+    connectAndWaitForConfiguration();
   }
 }
 
@@ -60,24 +71,35 @@ bool isActive() {
   return s_device != nullptr;
 }
 
-void service() {
+bool service() {
   if (s_device == nullptr) {
-    return;
+    return false;
   }
   if (!Ion::USB::isPlugged()) {
     // Au rebranchement, le PC devra énumérer et configurer à nouveau
     s_device->unconfigure();
-    return;
+    s_wasPlugged = false;
+    return false;
+  }
+  if (!s_wasPlugged) {
+    /* Câble branché alors que l'application était déjà ouverte : comme à
+     * l'ouverture, on répond à l'énumération sans interruption. */
+    s_wasPlugged = true;
+    connectAndWaitForConfiguration();
   }
   /* Câble branché mais pas encore configuré par le PC (câble rebranché,
    * pilote qui s'installe) : l'énumération demande des réponses rapides,
    * on écoute donc plus longtemps (au prix d'un clavier un peu lent tant
    * que le câble est branché sur un simple chargeur). */
   uint64_t duration = s_device->isConfigured() ? k_serviceMs : 100;
+  size_t received = s_device->fromHost()->length();
+  size_t pending = s_device->toHost()->length();
   uint64_t start = Ion::Timing::millis();
   do {
     s_device->poll();
   } while (Ion::Timing::millis() - start < duration);
+  // Activité : des octets sont arrivés, ou le PC a lu ce qui attendait
+  return s_device->fromHost()->length() > received || s_device->toHost()->length() < pending;
 }
 
 bool hostIsConnected() {

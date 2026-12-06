@@ -237,11 +237,11 @@ StackViewController * ListController::stackController() const {
 }
 
 KDRect ListController::inPlaceEditionFrame() {
-  /* Toute la largeur de la ligne, après une barre grise (la cellule
-   * sélectionnée), comme dans Epsilon. */
+  /* Toute la largeur de la ligne, entre deux barres grises (la cellule
+   * sélectionnée). */
   KDRect frame = Shared::ExpressionModelListController::inPlaceEditionFrame();
   constexpr KDCoordinate barWidth = k_inPlaceEditionBarWidth;
-  return frame.isEmpty() ? frame : KDRect(frame.x() + barWidth, frame.y(), frame.width() - barWidth, frame.height());
+  return frame.isEmpty() ? frame : KDRect(frame.x() + barWidth, frame.y(), frame.width() - 2 * barWidth, frame.height());
 }
 
 InputViewController * ListController::inputController() {

@@ -36,9 +36,9 @@ public:
   void drawRect(KDContext * ctx, KDRect rect) const override;
 
   static constexpr KDCoordinate k_colorBarWidth = 4;
-  /* Pendant l'édition, une barre grise de cette largeur reste visible entre la
-   * barre de couleur et le champ, comme dans Epsilon. */
-  static constexpr KDCoordinate k_editionBarWidth = 7;
+  /* Pendant l'édition, une barre grise de cette largeur reste visible de
+   * chaque côté du champ (après la barre de couleur, et avant le bouton). */
+  static constexpr KDCoordinate k_editionBarWidth = 3;
   // Le champ d'édition a une marge de 5 pixels : le texte commence ici
   static constexpr KDCoordinate k_textLeftMargin = k_colorBarWidth + k_editionBarWidth + 5;
 private:

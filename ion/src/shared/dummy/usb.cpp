@@ -28,7 +28,7 @@ namespace Link {
 void start(void *, unsigned int) {}
 void stop() {}
 bool isActive() { return false; }
-void service() {}
+bool service() { return false; }
 bool hostIsConnected() { return false; }
 bool write(const unsigned char *, unsigned int) { return false; }
 unsigned int read(unsigned char *, unsigned int) { return 0; }

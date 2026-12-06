@@ -143,6 +143,8 @@ class UsbHostLink:
         self._rejected = 0
         self._warned_old = False
         self._warned_missing = False
+        # Banc de mesure : interroger au rythme rapide même sans données
+        self.always_active = False
 
     # Branchés sur la session
 
@@ -167,6 +169,14 @@ class UsbHostLink:
     def is_open(self) -> bool:
         return self._device is not None
 
+    @property
+    def queued_frames(self) -> int:
+        """Trames en attente d'écriture vers la calculatrice."""
+        return len(self._frames)
+
+    def drop_queued(self) -> None:
+        self._frames.clear()
+
     # Boucle principale
 
     def poll(self) -> None:
@@ -176,7 +186,7 @@ class UsbHostLink:
                 self._retry_at = now + RETRY_PERIOD
                 self._open()
             return
-        if now < self._next_poll and not self._frames:
+        if now < self._next_poll and not self._frames and not self.always_active:
             return
         try:
             self._exchange()
@@ -185,7 +195,7 @@ class UsbHostLink:
         except UsbGone as error:
             self._drop(f"calculatrice déconnectée ({error})")
             return
-        active = self._clock() - self._last_traffic < ACTIVE_FOR
+        active = self.always_active or self._clock() - self._last_traffic < ACTIVE_FOR
         self._next_poll = self._clock() + (ACTIVE_PERIOD if active else IDLE_PERIOD)
 
     def _open(self) -> None:

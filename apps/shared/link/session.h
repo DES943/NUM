@@ -14,6 +14,7 @@ namespace Link {
 constexpr uint8_t k_portChat = 1;
 constexpr uint8_t k_portFiles = 2;
 constexpr uint8_t k_portConsole = 3;
+constexpr uint8_t k_portBench = 4;      // banc de mesure (§8.5)
 
 class Session {
 public:
@@ -41,6 +42,14 @@ public:
   bool receiveNormal(uint8_t * port, uint8_t * buffer, size_t bufferSize, size_t * length);
   // Nombre de messages abandonnés depuis le dernier appel (remis à 0)
   int takeFailedCount();
+
+  // Banc de mesure (§8.5) : commandes reçues sur le canal 2, port 4
+  static constexpr uint8_t k_benchReset = 0x01;
+  static constexpr uint8_t k_benchReport = 0x02;
+  static constexpr uint8_t k_benchSend = 0x03;
+  static constexpr uint8_t k_benchReportReply = 0x82;
+  static constexpr uint8_t k_benchSendDone = 0x83;
+  static constexpr uint16_t k_benchMaxDurationMs = 60000;
 
 private:
   struct Message {
@@ -76,6 +85,10 @@ private:
   uint16_t helloPayload(uint8_t * buffer) const;
   void pumpNormal();
   void sendInFlight();
+  void handleBenchCommand(const uint8_t * data, size_t length);
+  void handleFast(const Frame & frame);
+  void pumpBench();
+  void resetBench();
 
   ByteLink * m_link;
   const char * m_name;
@@ -101,6 +114,20 @@ private:
   uint8_t m_lastDelivered;
 
   uint8_t m_frameBuffer[k_headerSize + k_normalMaxPayload + k_crcSize];
+
+  // Banc de mesure
+  uint32_t m_benchRxBytes;
+  uint32_t m_benchRxFrames;
+  uint32_t m_benchRxLost;
+  bool m_benchHasLastSeq;
+  uint8_t m_benchLastSeq;
+  bool m_benchSending;
+  uint64_t m_benchSendUntil;
+  uint32_t m_benchTxBytes;
+  uint32_t m_benchTxFrames;
+  uint8_t m_benchTxSeq;
+  uint8_t m_benchReplyPending;   // 0, ou le code de la réponse à envoyer
+  uint8_t m_benchFrame[k_maxFrameSize];
 };
 
 }

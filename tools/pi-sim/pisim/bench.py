@@ -1,0 +1,210 @@
+"""Banc de mesure de la liaison (docs/protocole.md, §8.5).
+
+1. Latence aller-retour : PING, attente du PONG, N fois (100 par défaut).
+2. Débit Pi -> calculatrice : trames du canal 3 de taille MTU pendant D s
+   (10 par défaut) ; la calculatrice compte ce qu'elle reçoit et le rapporte.
+3. Débit calculatrice -> Pi : on demande à la calculatrice d'envoyer des
+   trames de taille MTU pendant D s ; on compte ce qui arrive.
+
+Les commandes passent par le canal 2, port 4 (confirmées) ; les données par le
+canal 3 (sans ACK). La calculatrice répond quelle que soit l'application qui a
+ouvert la liaison (Discussion, pour l'instant).
+"""
+
+import statistics
+import time
+
+from .session import PORT_BENCH
+
+BENCH_RESET = 0x01
+BENCH_REPORT = 0x02
+BENCH_SEND = 0x03
+BENCH_REPORT_REPLY = 0x82
+BENCH_SEND_DONE = 0x83
+
+PING_TIMEOUT = 1.0
+UPLOAD_QUEUE = 8          # trames gardées en attente côté pi-sim
+
+
+class BenchError(Exception):
+    pass
+
+
+def _u32(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset:offset + 4], "little")
+
+
+class Bench:
+    def __init__(self, link, session, log=print, clock=time.perf_counter, sleep=time.sleep):
+        self.link = link
+        self.session = session
+        self._log = log
+        self._clock = clock
+        self._sleep = sleep
+        self._fast_bytes = 0
+        self._fast_frames = 0
+        self._fast_first = None
+        self._fast_last = None
+
+    # --- Outils ---
+
+    def pump(self) -> None:
+        self.link.poll()
+        self.session.tick()
+
+    def _wait(self, condition, timeout: float, what: str):
+        end = self._clock() + timeout
+        while self._clock() < end:
+            self.pump()
+            result = condition()
+            if result:
+                return result
+            self._sleep(0.0002)
+        raise BenchError(f"pas de réponse : {what}")
+
+    def _command(self, payload: bytes) -> None:
+        if not self.session.send_normal(PORT_BENCH, payload):
+            raise BenchError("impossible d'envoyer la commande (file pleine ?)")
+        # Confirmée (ACK) : la calculatrice l'a reçue
+        self._wait(lambda: self.session.normal.pending == 0, 5.0, "ACK de la commande")
+
+    def _reply(self, code: int, timeout: float) -> bytes:
+        found = []
+
+        def check():
+            while True:
+                message = self.session.receive_normal()
+                if message is None:
+                    return bool(found)
+                port, data = message
+                if port == PORT_BENCH and data[:1] == bytes([code]):
+                    found.append(data)
+        self._wait(check, timeout, f"réponse 0x{code:02x}")
+        return found[0]
+
+    def _on_fast(self, frame) -> None:
+        if frame.port != PORT_BENCH:
+            return
+        now = self._clock()
+        if self._fast_first is None:
+            self._fast_first = now
+        self._fast_last = now
+        self._fast_bytes += len(frame.payload)
+        self._fast_frames += 1
+
+    # --- Mesures ---
+
+    def connect(self, timeout: float) -> None:
+        self._log("connexion…")
+        self._wait(lambda: self.session.connected, timeout,
+                   "calculatrice (ouvrir l'app Discussion)")
+        self.link.always_active = True
+        self.session.on_fast = self._on_fast
+        remote = self.session.remote_hello
+        self._log(f"connecté à « {remote.name} », MTU {self.session.mtu} octets")
+
+    def latency(self, count: int) -> dict:
+        samples, lost = [], 0
+        # On laisse passer ce qui reste de la connexion
+        end = self._clock() + 0.2
+        while self._clock() < end:
+            self.pump()
+        for _ in range(count):
+            before = self.session.pongs
+            start = self._clock()
+            self.session.ping()
+            try:
+                self._wait(lambda: self.session.pongs > before, PING_TIMEOUT, "PONG")
+            except BenchError:
+                lost += 1
+                continue
+            samples.append((self._clock() - start) * 1000)
+        if not samples:
+            raise BenchError("aucun PONG reçu")
+        return {
+            "count": count, "lost": lost,
+            "mean": statistics.mean(samples), "max": max(samples),
+            "min": min(samples), "median": statistics.median(samples),
+        }
+
+    def upload(self, duration: float) -> dict:
+        """Pi -> calculatrice."""
+        mtu = self.session.mtu
+        payload = bytes(mtu)
+        self._command(bytes([BENCH_RESET]))
+        sent_frames = 0
+        start = self._clock()
+        while self._clock() - start < duration:
+            while self.link.queued_frames < UPLOAD_QUEUE:
+                if not self.session.send_fast(PORT_BENCH, payload):
+                    raise BenchError("session perdue pendant l'envoi")
+                sent_frames += 1
+                if self.link.queued_frames == 0:
+                    break         # TCP : envoi direct, pas de file
+            self.pump()
+        elapsed = self._clock() - start
+        unsent = self.link.queued_frames
+        self.link.drop_queued()   # ce qui n'est pas parti ne compte pas
+        self._command(bytes([BENCH_REPORT]))
+        reply = self._reply(BENCH_REPORT_REPLY, 5.0)
+        received, frames, lost = _u32(reply, 1), _u32(reply, 5), _u32(reply, 9)
+        return {
+            "seconds": elapsed, "bytes": received, "frames": frames,
+            "sent_frames": sent_frames - unsent, "lost": lost, "mtu": mtu,
+        }
+
+    def download(self, duration: float) -> dict:
+        """Calculatrice -> Pi."""
+        self._fast_bytes = self._fast_frames = 0
+        self._fast_first = self._fast_last = None
+        milliseconds = int(duration * 1000)
+        self._command(bytes([BENCH_SEND]) + milliseconds.to_bytes(2, "little"))
+        reply = self._reply(BENCH_SEND_DONE, duration + 10.0)
+        # Les dernières trames peuvent arriver juste après la réponse
+        end = self._clock() + 0.3
+        while self._clock() < end:
+            self.pump()
+        sent, sent_frames = _u32(reply, 1), _u32(reply, 5)
+        return {
+            "seconds": duration, "bytes": self._fast_bytes, "frames": self._fast_frames,
+            "sent_bytes": sent, "sent_frames": sent_frames, "mtu": self.session.mtu,
+        }
+
+
+def _rate(result: dict) -> str:
+    seconds = result["seconds"]
+    useful = result["bytes"] / seconds / 1024
+    raw = (result["bytes"] + 12 * result["frames"]) / seconds / 1024
+    return (f"{useful:.1f} Ko/s utiles ({raw:.1f} Ko/s avec les en-têtes), "
+            f"{result['frames'] / seconds:.0f} trames/s")
+
+
+def run(link, session, log, pings: int = 100, duration: float = 10.0,
+        connect_timeout: float = 15.0) -> int:
+    bench = Bench(link, session, log=log)
+    try:
+        bench.connect(connect_timeout)
+
+        log(f"latence aller-retour (PING/PONG, {pings} essais)…")
+        lat = bench.latency(pings)
+        log(f"  moyenne {lat['mean']:.1f} ms, max {lat['max']:.1f} ms "
+            f"(min {lat['min']:.1f}, médiane {lat['median']:.1f}), "
+            f"perdus {lat['lost']}/{lat['count']}")
+
+        log(f"débit Pi -> calculatrice ({duration:g} s, trames de {session.mtu} octets)…")
+        up = bench.upload(duration)
+        log(f"  {_rate(up)}")
+        log(f"  {up['frames']} trames reçues sur {up['sent_frames']} envoyées, "
+            f"{up['lost']} perdues (trous de numérotation)")
+
+        log(f"débit calculatrice -> Pi ({duration:g} s, trames de {session.mtu} octets)…")
+        down = bench.download(duration)
+        log(f"  {_rate(down)}")
+        log(f"  {down['frames']} trames reçues sur {down['sent_frames']} envoyées")
+    except BenchError as error:
+        log(f"échec : {error}")
+        return 1
+    finally:
+        link.always_active = False
+        session.on_fast = None
+    return 0

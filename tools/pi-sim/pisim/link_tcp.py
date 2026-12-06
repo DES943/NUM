@@ -32,6 +32,13 @@ class TcpServerLink:
         except OSError:
             self._drop("liaison coupée pendant l'envoi")
 
+    # Banc de mesure : en TCP, rien n'attend (envoi direct)
+    always_active = False
+    queued_frames = 0
+
+    def drop_queued(self) -> None:
+        pass
+
     def close_client(self) -> None:
         if self._client is not None:
             self._client.close()

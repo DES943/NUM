@@ -27,6 +27,7 @@ CAP_PYTHON = 1 << 3
 PORT_CHAT = 1
 PORT_FILES = 2
 PORT_CONSOLE = 3
+PORT_BENCH = 4       # banc de mesure (§8.5)
 
 PING_AFTER = 1.0     # s sans rien recevoir avant d'envoyer PING
 LOST_AFTER = 3.0     # s sans rien recevoir : session perdue
@@ -173,6 +174,8 @@ class Session:
         self.failed = deque()       # messages du canal 2 abandonnés
         self.link_open = False
         self.connected = False      # poignée de main faite
+        self.pongs = 0              # PONG reçus (mesure de latence)
+        self.on_fast = None         # appelé pour chaque trame DATA du canal 3
         self._reset_state()
 
     # --- Liaison ---
@@ -207,6 +210,7 @@ class Session:
         self._decoder = Decoder(self.local_hello.mtu)
         self._last_rx = self._clock()
         self._last_ping = None
+        self._fast_seq = 0
         self.normal.reset()
 
     # --- Réception ---
@@ -230,7 +234,10 @@ class Session:
             elif frame.type == Type.ACK:
                 if self.normal.on_ack(frame):
                     self._pump()  # message suivant tout de suite
-        # Canaux 1 et 3 : pas encore gérés, trames ignorées
+        elif frame.channel == Channel.FAST and frame.type == Type.DATA:
+            if self.on_fast is not None:
+                self.on_fast(frame)
+        # Canal 1 : pas encore géré, trames ignorées
 
     def _handle_control(self, frame: Frame) -> None:
         kind = frame.type
@@ -261,6 +268,8 @@ class Session:
                       f"fenêtre {self.window})")
         elif kind == Type.PING:
             self._send(Frame(Channel.CONTROL, Type.PONG))
+        elif kind == Type.PONG:
+            self.pongs += 1
         elif kind == Type.BYE:
             self._log("l'autre côté a fermé la session")
             self.link_closed()
@@ -271,7 +280,6 @@ class Session:
         elif kind == Type.ERROR:
             code = frame.payload[0] if frame.payload else 255
             self._log(f"erreur reçue : {code}")
-        # PONG : rien à faire, sa réception a déjà rafraîchi _last_rx
 
     # --- Émission ---
 
@@ -288,6 +296,19 @@ class Session:
         if not self.normal.queue(port, data):
             return False
         self._pump()
+        return True
+
+    def ping(self) -> None:
+        """PING immédiat (la réponse incrémente pongs)."""
+        self._send(Frame(Channel.CONTROL, Type.PING))
+
+    def send_fast(self, port: int, data: bytes) -> bool:
+        """Canal 3 : une trame, sans ACK ni renvoi (§5.4)."""
+        if not self.connected or len(data) > self.mtu:
+            return False
+        self._send(Frame(Channel.FAST, Type.DATA, FIRST_LAST, port,
+                         self._fast_seq, bytes(data)))
+        self._fast_seq = (self._fast_seq + 1) & 0xFF
         return True
 
     def receive_normal(self):

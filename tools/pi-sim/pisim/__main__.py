@@ -1,7 +1,8 @@
-"""pi-sim : python -m pisim {tcp,usb} [--echo] [--say TEXTE]
+"""pi-sim : python -m pisim {tcp,usb,bench} [--echo] [--say TEXTE]
 
 tcp : avec le simulateur (pi-sim écoute, le simulateur se connecte).
 usb : avec la vraie calculatrice branchée en USB (app Discussion ouverte).
+bench : mesure la latence et le débit de la liaison (USB par défaut).
 
 Console de chat : chaque ligne tapée part sur le canal 2 (port chat). Les
 messages reçus s'affichent. Commandes : /quit.
@@ -15,6 +16,7 @@ import time
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
+from . import bench
 from .session import PORT_CHAT, Session
 
 
@@ -26,6 +28,26 @@ def _read_stdin(lines: "queue.Queue") -> None:
     for line in sys.stdin:
         lines.put(line.rstrip("\n"))
     lines.put(None)
+
+
+def run_bench(args) -> int:
+    link = None
+    session = Session(send_bytes=lambda data: link.send(data),
+                      close_link=lambda: link.close_client(), log=_log)
+    if args.link == "tcp":
+        link = TcpServerLink(session, args.host, args.port, log=_log)
+        _log(f"pi-sim écoute sur {link.address[0]}:{link.address[1]} "
+             "(lancer le simulateur et ouvrir Discussion)")
+    else:
+        link = UsbHostLink(session, log=_log)
+        _log("pi-sim cherche la calculatrice en USB (ouvrir Discussion)")
+    try:
+        return bench.run(link, session, _log, pings=args.pings, duration=args.duration)
+    except KeyboardInterrupt:
+        return 1
+    finally:
+        session.close()
+        link.close()
 
 
 def run(args) -> int:
@@ -95,12 +117,23 @@ def main(argv=None) -> int:
     common.add_argument("--say", action="append", help="message à envoyer dès la connexion (répétable)")
     common.add_argument("--no-input", action="store_true", help="ne pas lire le clavier")
     common.add_argument("--duration", type=float, help="s'arrêter après N secondes")
-    sub = parser.add_subparsers(dest="link", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
     tcp = sub.add_parser("tcp", parents=[common], help="avec le simulateur, en TCP")
     tcp.add_argument("--host", default=DEFAULT_HOST)
     tcp.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.add_parser("usb", parents=[common], help="avec la vraie calculatrice, en USB")
+    measure = sub.add_parser("bench", help="mesurer latence et débit de la liaison")
+    measure.add_argument("--link", choices=["usb", "tcp"], default="usb",
+                         help="usb (vraie calculatrice, par défaut) ou tcp (simulateur)")
+    measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
+    measure.add_argument("--duration", type=float, default=10.0,
+                         help="durée de chaque mesure de débit, en s (10)")
+    measure.add_argument("--host", default=DEFAULT_HOST)
+    measure.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)
+    if args.command == "bench":
+        return run_bench(args)
+    args.link = args.command
     return run(args)
 
 

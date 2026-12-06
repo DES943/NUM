@@ -48,7 +48,8 @@ FunctionModelsController::FunctionModelsController(Responder * parentResponder, 
   m_selectableTableView(this, this, this),
   m_contentView(&m_selectableTableView),
   m_listController(listController),
-  m_record()
+  m_record(),
+  m_rowHeights{0}
 {
   m_selectableTableView.setMargins(0);
   m_selectableTableView.setVerticalCellOverlap(0);
@@ -77,8 +78,20 @@ void FunctionModelsController::dismiss() {
 
 void FunctionModelsController::viewWillAppear() {
   ViewController::viewWillAppear();
+  computeRowHeights();
   selectCellAtLocation(0, 0);
   m_selectableTableView.reloadData();
+}
+
+void FunctionModelsController::viewDidDisappear() {
+  clearLayouts();
+  ViewController::viewDidDisappear();
+}
+
+void FunctionModelsController::clearLayouts() {
+  for (int i = 0; i < k_numberOfModels; i++) {
+    m_layouts[i] = Layout();
+  }
 }
 
 void FunctionModelsController::didBecomeFirstResponder() {
@@ -86,6 +99,9 @@ void FunctionModelsController::didBecomeFirstResponder() {
 }
 
 Layout FunctionModelsController::layoutForModel(int index) {
+  if (!m_layouts[index].isUninitialized()) {
+    return m_layouts[index];
+  }
   const Model & model = k_models[index];
   // Nom de la fonction avec la variable du modèle, par exemple « f(θ)= »
   char name[Shared::Function::k_maxNameWithArgumentSize + 2];
@@ -97,26 +113,37 @@ Layout FunctionModelsController::layoutForModel(int index) {
   Layout expressionLayout = e.createLayout(Preferences::PrintFloatMode::Decimal, Preferences::ShortNumberOfSignificantDigits);
   HorizontalLayout result = HorizontalLayout::Builder(LayoutHelper::String(name, strlen(name)));
   result.addOrMergeChildAtIndex(expressionLayout, 1, false);
+  m_layouts[index] = result;
   return std::move(result);
 }
 
+/* La hauteur ne dépend que de l'expression du modèle (pas du nom de la
+ * fonction) : on la calcule une seule fois pour toutes. */
+void FunctionModelsController::computeRowHeights() {
+  if (m_rowHeights[0] != 0) {
+    return;
+  }
+  m_cumulatedHeights[0] = 0;
+  for (int i = 0; i < k_numberOfModels; i++) {
+    m_rowHeights[i] = std::max<KDCoordinate>(Metric::ParameterCellHeight, layoutForModel(i).layoutSize().height() + 16);
+    m_cumulatedHeights[i + 1] = m_cumulatedHeights[i] + m_rowHeights[i];
+  }
+}
+
 KDCoordinate FunctionModelsController::rowHeight(int j) {
-  return std::max<KDCoordinate>(Metric::ParameterCellHeight, layoutForModel(j).layoutSize().height() + 16);
+  computeRowHeights();
+  return m_rowHeights[j];
 }
 
 KDCoordinate FunctionModelsController::cumulatedHeightFromIndex(int j) {
-  KDCoordinate result = 0;
-  for (int i = 0; i < j; i++) {
-    result += rowHeight(i);
-  }
-  return result;
+  computeRowHeights();
+  return m_cumulatedHeights[j];
 }
 
 int FunctionModelsController::indexFromCumulatedHeight(KDCoordinate offsetY) {
-  KDCoordinate cumulated = 0;
+  computeRowHeights();
   for (int i = 0; i < k_numberOfModels; i++) {
-    cumulated += rowHeight(i);
-    if (offsetY < cumulated) {
+    if (offsetY < m_cumulatedHeights[i + 1]) {
       return i;
     }
   }

@@ -197,7 +197,13 @@ Sur l'écran de la calculatrice :
 - « Pas de liaison : message non envoyé » : rien n'est parti, le texte reste dans la saisie ;
 - « Message non remis » dans le fil : le message est parti mais n'a jamais été confirmé (3 renvois sans réponse, ou liaison coupée).
 
-**Si pi-sim reste sur « en attente de la calculatrice »** : vérifier que Discussion est bien ouverte, débrancher/rebrancher le câble, fermer les pages web qui parlent à la calculatrice (webDFU, my.numworks.com). Si pi-sim dit « protocole 0x0100 », la calculatrice a encore l'ancien OS : reflasher le slot A.
+**Mesurer la liaison** (Discussion ouverte sur la calculatrice) :
+```bat
+.venv\Scripts\python -m pisim bench
+```
+pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets). Options : `--pings 200`, `--duration 5`, `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
+
+**Si pi-sim reste sur « en attente de la calculatrice »** : vérifier que Discussion est bien ouverte (le câble peut être branché avant ou après), débrancher/rebrancher le câble, fermer les pages web qui parlent à la calculatrice (webDFU, my.numworks.com). Si pi-sim dit « protocole 0x0100 », la calculatrice a encore l'ancien OS : reflasher le slot A.
 
 ---
 

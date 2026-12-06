@@ -49,6 +49,17 @@ void Session::resetState() {
   m_normalRx.clear();
   m_hasLastDelivered = false;
   m_lastDelivered = 0;
+  resetBench();
+  m_benchSending = false;
+  m_benchReplyPending = 0;
+}
+
+void Session::resetBench() {
+  m_benchRxBytes = m_benchRxFrames = m_benchRxLost = 0;
+  m_benchHasLastSeq = false;
+  m_benchLastSeq = 0;
+  m_benchTxBytes = m_benchTxFrames = 0;
+  m_benchTxSeq = 0;
 }
 
 void Session::linkOpened() {
@@ -115,6 +126,7 @@ void Session::update(uint64_t nowMs) {
   }
   if (m_connected) {
     pumpNormal();
+    pumpBench();
   }
 }
 
@@ -130,8 +142,10 @@ void Session::handle(const Frame & frame) {
   }
   if (frame.channel == Channel::Normal) {
     handleNormal(frame);
+  } else if (frame.channel == Channel::Fast) {
+    handleFast(frame);
   }
-  // Canaux 1 et 3 : pas encore gérés
+  // Canal 1 : pas encore géré
 }
 
 void Session::handleControl(const Frame & frame) {
@@ -188,7 +202,12 @@ void Session::handleNormal(const Frame & frame) {
   if (frame.type == Type::Data) {
     // Tout seq différent du dernier livré est accepté (§5.3)
     bool duplicate = m_hasLastDelivered && frame.seq == m_lastDelivered;
-    if (!duplicate) {
+    if (!duplicate && frame.port == k_portBench) {
+      // Commande du banc de mesure : traitée ici, pas livrée à l'application
+      handleBenchCommand(frame.payload, frame.length);
+      m_hasLastDelivered = true;
+      m_lastDelivered = frame.seq;
+    } else if (!duplicate) {
       Message * slot = m_normalRx.pushBack();
       if (slot == nullptr) {
         return;             // file pleine : pas d'ACK, l'émetteur renverra
@@ -301,6 +320,91 @@ int Session::takeFailedCount() {
   int failed = m_failed;
   m_failed = 0;
   return failed;
+}
+
+/* ---------- Banc de mesure (§8.5) ---------- */
+
+static void putU32(uint8_t * buffer, uint32_t value) {
+  for (int i = 0; i < 4; i++) {
+    buffer[i] = static_cast<uint8_t>(value >> (8 * i));
+  }
+}
+
+void Session::handleBenchCommand(const uint8_t * data, size_t length) {
+  if (length < 1) {
+    return;
+  }
+  switch (data[0]) {
+    case k_benchReset:
+      resetBench();
+      m_benchSending = false;
+      return;
+    case k_benchReport:
+      m_benchReplyPending = k_benchReportReply;
+      return;
+    case k_benchSend:
+    {
+      uint16_t duration = length >= 3 ? static_cast<uint16_t>(data[1] | (data[2] << 8)) : 1000;
+      if (duration > k_benchMaxDurationMs) {
+        duration = k_benchMaxDurationMs;
+      }
+      m_benchTxBytes = m_benchTxFrames = 0;
+      m_benchSending = true;
+      m_benchSendUntil = m_now + duration;
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+// Canal 3 : sans ACK ; on ne fait que compter ce qui arrive sur le port 4
+void Session::handleFast(const Frame & frame) {
+  if (frame.type != Type::Data || frame.port != k_portBench) {
+    return;
+  }
+  if (m_benchHasLastSeq) {
+    m_benchRxLost += static_cast<uint8_t>(frame.seq - m_benchLastSeq - 1);
+  }
+  m_benchHasLastSeq = true;
+  m_benchLastSeq = frame.seq;
+  m_benchRxFrames++;
+  m_benchRxBytes += frame.length;
+}
+
+void Session::pumpBench() {
+  if (m_benchSending) {
+    if (m_now >= m_benchSendUntil) {
+      m_benchSending = false;
+      m_benchReplyPending = k_benchSendDone;
+    } else {
+      /* Autant de trames de taille MTU que la liaison en accepte. Leur
+       * contenu ne compte pas : des zéros. */
+      static const uint8_t k_zeros[k_mtu] = {};
+      while (true) {
+        Frame frame = {Channel::Fast, Type::Data, k_flagFirstLast, k_portBench, m_benchTxSeq, m_mtu, k_zeros};
+        size_t size = Encode(frame, m_benchFrame, sizeof(m_benchFrame));
+        if (size == 0 || !m_link->write(m_benchFrame, size)) {
+          break;
+        }
+        m_benchTxSeq++;
+        m_benchTxFrames++;
+        m_benchTxBytes += m_mtu;
+      }
+    }
+  }
+  if (m_benchReplyPending != 0) {
+    // Réponse : code, puis octets et trames (reçus ou envoyés), puis pertes
+    uint8_t reply[13];
+    bool sent = m_benchReplyPending == k_benchSendDone;
+    reply[0] = m_benchReplyPending;
+    putU32(reply + 1, sent ? m_benchTxBytes : m_benchRxBytes);
+    putU32(reply + 5, sent ? m_benchTxFrames : m_benchRxFrames);
+    putU32(reply + 9, sent ? 0 : m_benchRxLost);
+    if (sendNormal(k_portBench, reply, sizeof(reply))) {
+      m_benchReplyPending = 0;
+    }
+  }
 }
 
 }
