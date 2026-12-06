@@ -9,6 +9,15 @@ uint64_t millis() {
   return ::millis();
 }
 
+// NUM : résolution de la milliseconde seulement
+uint32_t cycleCount() {
+  return static_cast<uint32_t>(millis() * 1000);
+}
+
+uint32_t cyclesPerMicrosecond() {
+  return 1;
+}
+
 void usleep(uint32_t us) {
   os_wait_1ms(us/1000); // sleep_us(us);
 }

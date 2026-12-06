@@ -950,9 +950,11 @@ d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
 | 1 | `160x120-16bits` | 160 × 120 | ×2 | 32 × 15, LZ4 (sinon deux 16 × 15 brutes) | RGB565 |
 | 2 | `160x120-palette` | 160 × 120 | ×2 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette (PALETTE, sinon fixe) |
 | 3 | `320x240-palette` | 320 × 240 | ×1 | 32 × 30, LZ4 (sinon deux 32 × 15 brutes) | index 8 bits, palette (PALETTE, sinon fixe) |
+| 4 | `160x120-yuv420` | 160 × 120 | ×2 | 32 × 16 (dernière rangée 32 × 8), LZ4 (sinon deux 16 × 16 brutes, 384 octets) | YUV 4:2:0, 12 bits par pixel |
+| 5 | `320x240-yuv420` | 320 × 240 | ×1 | 32 × 16, LZ4 (sinon deux 16 × 16 brutes) | YUV 4:2:0 |
 
 Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
-`-320x240-16bits`… choisissent le format (`--format` l'impose ; sinon
+`-320x240-16bits`, `-320x240-yuv420`… choisissent le format (`--format` l'impose ; sinon
 `160x120-palette`).
 
 **Tuile** (canal 3, Pi → calculatrice), en-tête de 12 octets puis les données :
@@ -964,7 +966,7 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 | 3–4 | n° de tuile u16, continu d'une image à l'autre (sert à compter les pertes) |
 | 5–6, 7–8 | x, y u16, en pixels de l'image envoyée (avant agrandissement) |
 | 9, 10 | largeur, hauteur u8 |
-| 11 | codage : bits 0–3 = `0` RGB565 (2 octets par pixel, petit-boutiste), `1` index bruts (1 octet par pixel), `2` index compressés en **bloc LZ4** (sans taille en tête), `3` RGB565 compressé en bloc LZ4 ; bits 4–5 réservés (0) ; bit 6 = agrandi ×2 ; bit 7 = dernière tuile de l'image |
+| 11 | codage : bits 0–3 = `0` RGB565 (2 octets par pixel, petit-boutiste), `1` index bruts (1 octet par pixel), `2` index compressés en **bloc LZ4** (sans taille en tête), `3` RGB565 compressé en bloc LZ4, `4` YUV 4:2:0 (largeur et hauteur paires : Y, largeur × hauteur octets, puis Cb et Cr, (largeur/2) × (hauteur/2) octets chacun, ligne par ligne), `5` YUV 4:2:0 compressé en bloc LZ4 ; bits 4–5 réservés (0) ; bit 6 = agrandi ×2 ; bit 7 = dernière tuile de l'image |
 
 - Les pixels vont ligne par ligne. La tuile doit tenir dans l'écran une
   fois agrandie ; sinon (ou longueur incohérente, codage inconnu, bloc LZ4
@@ -973,7 +975,8 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   remplissent exactement un ÉCRIRE de 2048 octets (§6.3). Une tuile que LZ4
   ne ramène pas sous 488 octets part en deux tuiles brutes : 32 × 30 en
   palette → deux 32 × 15 ; 32 × 15 en RGB565 → deux 16 × 15 (moitiés
-  gauche et droite). Une tuile décompressée fait au plus 960 octets. **MTU** : on reste à 512. Un MTU de ~2000 octets
+  gauche et droite) ; 32 × 16 en YUV → deux 16 × 16. Une tuile
+  décompressée fait au plus 960 octets (768 en YUV). **MTU** : on reste à 512. Un MTU de ~2000 octets
   ferait des tuiles 4 fois plus grosses sans gagner de débit (la limite est
   le nombre de requêtes USB, et un ÉCRIRE porte déjà 2048 octets) ; une
   trame perdue ou écrasée effacerait 4 fois plus d'image, et les tampons
@@ -1005,6 +1008,13 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
     une image complète.
   - L'ancienne palette fixe (tramage ordonné d'amplitude 40) reste pour la
     mire et `video --check --capture` (colonne « avant »).
+- **YUV 4:2:0** (codages 4 et 5) : luminance à pleine résolution,
+  chrominance moyennée sur 2 × 2 pixels, soit 1,5 octet par pixel au lieu
+  de 2. Convention JPEG (BT.601, pleine échelle, comme `YCbCr` de Pillow) ;
+  la calculatrice convertit en RGB565 en virgule fixe 16 bits :
+  R = Y + 1,402 (Cr − 128), V = Y − 0,344 (Cb − 128) − 0,714 (Cr − 128),
+  B = Y + 1,772 (Cb − 128), bornés à 0–255 ; les termes de chrominance
+  servent à deux pixels.
 - **Dessin** : la calculatrice reçoit la tuile pendant `Session::update`
   (livraison directe au gestionnaire du port, sans passer par la file du
   canal 3, qui ne garde que 2 trames). À la première tuile d'une nouvelle
@@ -1013,11 +1023,25 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   envoi. Une tuile perdue laisse l'ancienne en place.
 - **Pertes** : trous dans les n° de tuile (écart de 1 à 32 767) ; une
   tuile en retard ne compte ni comme perte ni comme recul.
-- **`--delta`** : `pi-sim` n'envoie que les tuiles qui ont changé, plus
-  1/30 des autres à chaque image (renouvellement tournant, pour réparer les
-  pertes) ; image complète au début et sur demande (IMAGE COMPLÈTE).
-- Débit côté `pi-sim` : au plus 16 trames en attente en USB, cadence limitée
+- **`--delta`** (par défaut pour `video` et `library`, `--no-delta`
+  l'enlève ; pas pour la mire de `stream`) : `pi-sim` n'envoie que les
+  tuiles qui ont changé (comparées octet à octet avant compression, dans
+  tous les formats), plus 1/30 des autres à chaque image (renouvellement
+  tournant, pour réparer les pertes) ; image complète au début, à chaque
+  palette et sur demande (IMAGE COMPLÈTE).
+- Débit côté `pi-sim` : au plus 64 trames en attente en USB, cadence limitée
   par `--fps` (30 par défaut), images identiques sautées.
+- **Temps réel** (vraies vidéos : `video`, `library`) : l'horloge de la
+  vidéo avance avec le temps réel, jamais plus lentement. `pi-sim` mesure
+  ce que coûte l'envoi d'une image (moyenne glissante : conversion, puis
+  attente de place dans la liaison) ; si c'est plus que la durée d'une
+  image de la source, il n'en envoie qu'**une sur n** (n = 2 à 10), à
+  intervalles réguliers, au lieu de prendre au hasard celle qui se trouve
+  prête ; n redescend quand la liaison suit de nouveau. La cadence de la
+  source est la plus courte durée d'image vue (GIF à 60/70 ms), `--fps`
+  au plus. Les images jamais montrées sont comptées (« images sautées »),
+  annoncées dans POSITION et FIN, et affichées dans le Bilan. La mire de
+  `stream` part toujours au plus vite.
 
 **Messages de contrôle** (canal 2, port 17) :
 
@@ -1025,8 +1049,8 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 |---|---|---|
 | `0x10` DÉBUT | Pi → calculatrice | format u8, largeur u16, hauteur u16, agrandissement u8, drapeaux u8 (bit 0 delta, bit 1 boucle), images/s max u8, longueur du nom u8, nom (UTF-8 NFKD, ≤ 32 octets) |
 | `0x12` PALETTE | Pi → calculatrice | premier index u8, nombre n u8, puis n couleurs RGB565 u16 (premier + n ≤ 256 ; 100 couleurs au plus par message, donc 3 messages pour 256) ; s'applique aux tuiles qui suivent |
-| `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms) |
-| `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) |
+| `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms), images sautées u32 (facultatif, @13) |
+| `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) ; depuis la partie 3, 45 octets : images sautées u32 @33 (selon le Pi), décodage u32 @37 et écran u32 @41 (µs par image reçue). `pi-sim` lit aussi l'ancien BILAN de 33 octets |
 | `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) |
 
 - `pi-sim` attend l'accusé de réception du DÉBUT avant la première tuile.
@@ -1046,14 +1070,24 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   bandeau en bas (images/s, Ko/s, tuiles perdues, % USB, position) que
   ↑/↓ masque ou affiche ; OK/EXE pause et reprise (« En pause » dans le
   bandeau), ←/→ recul/avance de 5 s, Retour arrête (STOP) ; à la fin,
-  l'écran **Bilan** (raison, durée, images reçues, images/s moyen et
-  minimal, Ko/s moyen, tuiles perdues en nombre et en %, format et
-  résolution, % USB) jusqu'à un appui, puis la liste. Home quitte en un
+  l'écran **Bilan** (raison, durée, images reçues et sautées, images/s
+  moyen et minimal, Ko/s moyen, tuiles perdues en nombre et en %, format
+  et résolution, % USB, temps de décodage et d'écran par image) jusqu'à un appui, puis la liste. Home quitte en un
   appui (Retour aussi, depuis la liste). La liaison n'est ouverte que tant
   que l'app est à l'écran.
+- **Coût de calcul** : la calculatrice chronomètre chaque tuile au
+  compteur de cycles (`Ion::Timing::cycleCount`, DWT à 216 MHz ; le
+  simulateur compte en nanosecondes) : décodage (LZ4 et conversion des
+  couleurs : palette, RGB565 ou YUV) d'un côté, envoi des lignes à l'écran
+  de l'autre. Le Bilan et le BILAN donnent les deux en ms par image.
 - `pi-sim` affiche le bilan de la calculatrice à côté de ses propres
-  chiffres ; `stream --bench` passe chaque format 10 s sur la mire, puis
-  affiche un tableau.
+  chiffres. Bancs : `stream --bench` passe chaque format (les six) 10 s sur
+  la mire ; `library --bench [--bench-seconds 10]` passe chaque vidéo de la
+  bibliothèque, en temps réel avec `--delta`, et, pour une source en
+  16 bits, aussi en YUV de même taille (l'app Vidéo ouverte suffit : chaque
+  DÉBUT lance un essai). Les deux finissent par le même tableau : images/s
+  (moyenne, minimum), Ko/s, images sautées, pertes, décodage et écran
+  (ms/image), % USB. `--link ep0` ou `--link bulk` pour comparer.
 
 Mesures (mire, sans `--delta`, `stream --bench`) :
 
@@ -1092,6 +1126,28 @@ avant/après (source | palette fixe | nouvelle conversion) dans
 [--format …] [--dither …]` : `gif-160x120.png`, `gif-320x240.png` (palette
 du GIF) et `png-320x240-{bayer,none,fs}.png` (palette adaptative).
 
+Partie 3, simulateur (TCP, Mac ; décodage et écran < 0,2 ms par image sur
+le Mac, sans valeur pour la calculatrice) :
+
+| Banc | 160x120-16bits | 160x120-yuv420 | 160x120-palette | 320x240-16bits | 320x240-yuv420 | 320x240-palette |
+|---|---|---|---|---|---|---|
+| `stream --bench` (mire, sans delta) | 29,5 images/s, 109 Ko/s | 29,4, 152 Ko/s | 29,4, 62 Ko/s | 29,5, 393 Ko/s | 29,4, 527 Ko/s | 29,5, 216 Ko/s |
+| `library --bench` (échantillons, 15 images/s, delta) | 15,3, 432 Ko/s | 15,3, 319 Ko/s | 15,0, 198 Ko/s (GIF) | 15,2, 1541 Ko/s | 15,3, 1179 Ko/s | 14,9, 669 Ko/s (GIF) |
+
+0 perte, 0 image sautée. Sur une vraie vidéo, le YUV fait 26 % de moins
+que le 16 bits (le gain théorique est de 25 % ; LZ4 compresse un peu
+mieux la luminance seule), pour une image très proche
+([`captures/png-320x240-yuv420.png`](captures/png-320x240-yuv420.png) :
+source | 16 bits | YUV). Sur la mire (aplats de couleurs), LZ4 compresse
+mieux le RGB565 que le YUV : c'est la vraie vidéo qui compte. `.numv`
+de `test-320x240-16bits.png` : 1560 Ko/s en 16 bits, 1168 Ko/s en YUV.
+
+Sur la calculatrice (à mesurer : colonnes « décodage » et « écran » de
+`library --bench`, en ep0 et en bulk) : la conversion YUV coûte une
+quinzaine d'opérations par pixel, attendu de l'ordre de 1 à 2 ms par
+image en 160x120 et de 5 à 8 ms en 320x240, à comparer à l'écran
+(~5 ms pour 320 × 240 pixels).
+
 Avec `--delta` en TCP : 29,9 images/s pour les trois formats (1909, 479 et
 49,6 Ko/s).
 
@@ -1126,7 +1182,7 @@ NFKD).
 |---|---|
 | `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19 |
 | `0xA1` FIN DE LISTE | total u16 |
-| `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
+| `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE ou AVANCE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
 
 - Lecture : LIRE → DÉBUT (§8.6, port 17) → tuiles → FIN → BILAN. Pendant

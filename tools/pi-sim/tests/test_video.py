@@ -33,7 +33,7 @@ def test_full_image_tiles(name):
     fmt = FORMATS[name]
     tiler = Tiler(fmt)
     frame = TestPattern(fmt).next_frame()
-    assert len(frame) == fmt.width * fmt.height * fmt.bpp
+    assert len(frame) == fmt.frame_size
     payloads = tiler.tiles(frame)
     covered = 0
     for i, payload in enumerate(payloads):
@@ -149,7 +149,10 @@ def test_summary_parsing():
 
 def test_position_message():
     message = video.position_message(83.502, 120.0, True)
-    assert message == bytes([video.POSITION]) + (83502).to_bytes(4, "little") + (120000).to_bytes(4, "little") + b"\x01"
+    assert message == (bytes([video.POSITION]) + (83502).to_bytes(4, "little") + (120000).to_bytes(4, "little")
+                       + b"\x01" + bytes(4))
+    assert video.position_message(1.0, None, False, 298)[10:] == (298).to_bytes(4, "little")
+    assert video.end_message(9, 90, 1000, 5)[13:] == (5).to_bytes(4, "little")
     assert video.position_message(-1, None, False)[1:9] == bytes(8)
 
 
@@ -331,3 +334,63 @@ def test_palette_messages():
                                          bytes([video.PALETTE, 200, 56])]
     assert all(len(m) == 3 + 2 * m[2] and len(m) <= 255 for m in messages)
     assert int.from_bytes(messages[1][5:7], "little") == 101
+
+
+def test_yuv420_tiles_roundtrip():
+    """Tuiles YUV : plans découpés comme la calculatrice les lit, couleurs
+    retrouvées à l'arrondi près."""
+    Image = pytest.importorskip("PIL.Image")
+    import lz4.block
+    for name in ("160x120-yuv420", "320x240-yuv420"):
+        fmt = FORMATS[name]
+        image = Image.new("RGB", (fmt.width, fmt.height), (20, 40, 200))
+        image.paste((250, 10, 10), (0, 0, fmt.width // 2, fmt.height))
+        frame = video.PilConverter(fmt).convert(image)
+        assert len(frame) == fmt.frame_size
+        payloads = Tiler(fmt).tiles(frame)
+        covered = 0
+        for p in payloads:
+            h = header(p)
+            assert h["w"] % 2 == 0 and h["h"] % 2 == 0 and len(p) <= MAX_TILE_PAYLOAD
+            coding = h["coding"] & 0x0F
+            data = p[TILE_HEADER:]
+            size = h["w"] * h["h"] * 3 // 2
+            if coding == video.YUV420_LZ4:
+                data = lz4.block.decompress(data, uncompressed_size=size)
+            else:
+                assert coding == video.YUV420
+            assert len(data) == size
+            covered += h["w"] * h["h"]
+            if h["x"] == 0 and h["y"] == 0:
+                y, cb, cr = data[0], data[h["w"] * h["h"]], data[h["w"] * h["h"] + size // 6]
+                # Conversion de la calculatrice (virgule fixe)
+                d, e = cb - 128, cr - 128
+                r = y + ((91881 * e) >> 16)
+                g = y - ((22554 * d + 46802 * e) >> 16)
+                b = y + ((116130 * d) >> 16)
+                assert abs(r - 250) <= 3 and abs(g - 10) <= 3 and abs(b - 10) <= 3
+        assert covered == fmt.width * fmt.height
+        # 160x120 : la dernière rangée de tuiles fait 8 lignes
+        heights = {header(p)["h"] for p in payloads}
+        assert heights == ({16, 8} if fmt.height == 120 else {16})
+        # Delta : rien n'a changé, rien ne part (sauf le renouvellement)
+        tiler = Tiler(fmt, delta=True, refresh=False)
+        tiler.tiles(frame)
+        assert len(tiler.tiles(frame)) == 1
+
+
+def test_delta_16bits_lz4_skips_unchanged_tiles():
+    fmt = FORMATS["320x240-16bits"]
+    tiler = Tiler(fmt, delta=True, refresh=False)
+    frame = bytearray(TestPattern(fmt).next_frame())
+    first = tiler.tiles(bytes(frame))
+    frame[0:2] = b"\x12\x34"                         # un pixel de la première tuile
+    changed = tiler.tiles(bytes(frame))
+    assert len(changed) == 1 and header(changed[0])["x"] == 0 and header(changed[0])["y"] == 0
+    assert header(changed[0])["coding"] & 0x0F == video.RGB565_LZ4
+    assert len(first) >= 160                         # image complète d'abord
+
+
+def test_yuv_format_from_name():
+    assert video.format_from_name("film-320x240-yuv420.mp4") == "320x240-yuv420"
+    assert video.format_from_name("film-160x120-yuv.gif") == "160x120-yuv420"

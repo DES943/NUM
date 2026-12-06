@@ -33,24 +33,44 @@ bool ParseTile(const uint8_t * payload, size_t length, Tile * tile) {
       || (tile->y + tile->height) * scale > k_screenHeight) {
     return false;
   }
+  size_t bytes = TileBytes(tile->encoding, tile->width, tile->height);
+  if (bytes == 0 || bytes > static_cast<size_t>(k_maxTileBytes)) {
+    return false;
+  }
   switch (tile->encoding) {
     case Encoding::Rgb565:
-      return tile->dataLength == static_cast<size_t>(2 * pixels);
     case Encoding::Indexed:
-      return tile->dataLength == static_cast<size_t>(pixels);
-    case Encoding::IndexedLz4:
-    case Encoding::Rgb565Lz4:
-      return tile->dataLength > 0;
+    case Encoding::Yuv420:
+      return tile->dataLength == bytes;
     default:
-      return false;
+      return tile->dataLength > 0;
+  }
+}
+
+size_t TileBytes(Encoding encoding, int width, int height) {
+  size_t pixels = static_cast<size_t>(width) * height;
+  switch (encoding) {
+    case Encoding::Rgb565:
+    case Encoding::Rgb565Lz4:
+      return 2 * pixels;
+    case Encoding::Indexed:
+    case Encoding::IndexedLz4:
+      return pixels;
+    case Encoding::Yuv420:
+    case Encoding::Yuv420Lz4:
+      // Chrominance à demi-résolution : dimensions paires seulement
+      return (width % 2 == 0 && height % 2 == 0) ? pixels + pixels / 2 : 0;
+    default:
+      return 0;
   }
 }
 
 const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchSize) {
-  if (tile.encoding != Encoding::IndexedLz4 && tile.encoding != Encoding::Rgb565Lz4) {
+  if (tile.encoding != Encoding::IndexedLz4 && tile.encoding != Encoding::Rgb565Lz4
+      && tile.encoding != Encoding::Yuv420Lz4) {
     return tile.data;
   }
-  int expected = tile.width * tile.height * (tile.encoding == Encoding::Rgb565Lz4 ? 2 : 1);
+  int expected = static_cast<int>(TileBytes(tile.encoding, tile.width, tile.height));
   if (static_cast<size_t>(expected) > scratchSize) {
     return nullptr;
   }
@@ -59,7 +79,41 @@ const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchS
   return size == expected ? scratch : nullptr;
 }
 
+static inline uint8_t clamp8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+/* YUV 4:2:0 -> RGB565, JPEG pleine échelle (BT.601) en virgule fixe 16
+ * bits : R = Y + 1,402 Cr, G = Y - 0,344 Cb - 0,714 Cr, B = Y + 1,772 Cb.
+ * Les termes de chrominance servent à deux pixels. */
+static void ExpandYuvRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out) {
+  int width = tile.width;
+  int half = width / 2;
+  const uint8_t * y = pixels + row * width;
+  const uint8_t * cb = pixels + width * tile.height + (row / 2) * half;
+  const uint8_t * cr = cb + half * (tile.height / 2);
+  for (int i = 0; i < half; i++) {
+    int d = cb[i] - 128;
+    int e = cr[i] - 128;
+    int red = (91881 * e) >> 16;
+    int green = (22554 * d + 46802 * e) >> 16;
+    int blue = (116130 * d) >> 16;
+    for (int k = 0; k < 2; k++) {
+      int luma = y[2 * i + k];
+      KDColor color = KDColor::RGB888(clamp8(luma + red), clamp8(luma - green), clamp8(luma + blue));
+      if (tile.scale2) {
+        out[4 * i + 2 * k] = color;
+        out[4 * i + 2 * k + 1] = color;
+      } else {
+        out[2 * i + k] = color;
+      }
+    }
+  }
+}
+
 void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out, const KDColor * palette) {
+  if (tile.encoding == Encoding::Yuv420 || tile.encoding == Encoding::Yuv420Lz4) {
+    ExpandYuvRow(tile, pixels, row, out);
+    return;
+  }
   int width = tile.width;
   for (int i = 0; i < width; i++) {
     KDColor color;
@@ -117,6 +171,8 @@ const char * FormatName(uint8_t format) {
     case Format::Half16: return "160x120-16bits";
     case Format::HalfPalette: return "160x120-palette";
     case Format::FullPalette: return "320x240-palette";
+    case Format::HalfYuv: return "160x120-yuv420";
+    case Format::FullYuv: return "320x240-yuv420";
     default: return "?";
   }
 }
@@ -127,6 +183,8 @@ const char * FormatLabel(uint8_t format) {
     case Format::Half16: return "160x120, 16 bits";
     case Format::HalfPalette: return "160x120, 256 couleurs";
     case Format::FullPalette: return "320x240, 256 couleurs";
+    case Format::HalfYuv: return "160x120, YUV 4:2:0";
+    case Format::FullYuv: return "320x240, YUV 4:2:0";
     default: return "?";
   }
 }
@@ -164,6 +222,8 @@ void Stats::reset(uint64_t nowMs) {
   m_images = m_tiles = m_lostTiles = m_bytes = 0;
   m_hasImage = m_hasSerial = false;
   m_lastImage = m_lastSerial = 0;
+  m_skipped = 0;
+  m_decodeMicros = m_drawMicros = 0;
   m_windowStart = nowMs;
   m_windowImages = m_windowBytes = m_windowLostStart = 0;
   m_fullWindows = 0;
@@ -274,6 +334,9 @@ void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t
   put16(out + 26, height);
   put32(out + 28, usbBusyMs);
   out[32] = static_cast<uint8_t>(reason);
+  put32(out + 33, stats.skipped());
+  put32(out + 37, stats.decodeMicrosPerImage());
+  put32(out + 41, stats.drawMicrosPerImage());
 }
 
 /* ---------- Catalogue ---------- */
@@ -314,6 +377,16 @@ bool ParsePosition(const uint8_t * payload, size_t length, Position * position) 
   position->positionMs = get32(payload + 1);
   position->durationMs = get32(payload + 5);
   position->paused = (payload[9] & 1) != 0;
+  position->hasSkipped = length >= 14;
+  position->skipped = position->hasSkipped ? get32(payload + 10) : 0;
+  return true;
+}
+
+bool ParseEndSkipped(const uint8_t * payload, size_t length, uint32_t * skipped) {
+  if (length < 17 || payload[0] != k_end) {
+    return false;
+  }
+  *skipped = get32(payload + 13);
   return true;
 }
 

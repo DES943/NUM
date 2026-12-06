@@ -13,6 +13,13 @@ void msleep(uint32_t ms);
  * On the device, epoch is the boot time. */
 uint64_t millis();
 
+/* NUM : compteur libre (32 bits, fait le tour) pour chronométrer de courtes
+ * durées : (fin - début) / cyclesPerMicrosecond(). Appareil : cycles du
+ * processeur (DWT, à la fréquence normale ; ~19 s avant de faire le tour) ;
+ * simulateur : nanosecondes. */
+uint32_t cycleCount();
+uint32_t cyclesPerMicrosecond();
+
 }
 }
 

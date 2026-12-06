@@ -15,6 +15,15 @@ uint64_t millis() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
 }
 
+// NUM : résolution de la milliseconde seulement
+uint32_t cycleCount() {
+  return static_cast<uint32_t>(millis() * 1000);
+}
+
+uint32_t cyclesPerMicrosecond() {
+  return 1;
+}
+
 void usleep(uint32_t us) {
   sleep_us(us);
 }

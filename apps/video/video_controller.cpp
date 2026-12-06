@@ -18,6 +18,8 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_usbBusyAtStart(0),
   m_usbBusyAtWindow(0),
   m_windowStart(0),
+  m_decodeCycles(0),
+  m_drawCycles(0),
   m_listRequested(false)
 {
   m_status.mode = Mode::Waiting;
@@ -263,6 +265,9 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       }
       m_status.position = position;
       m_status.hasPosition = true;
+      if (m_status.mode == Mode::Streaming && position.hasSkipped) {
+        m_stats.setSkipped(position.skipped);
+      }
       if (m_status.mode == Mode::Streaming) {
         uint64_t now = Ion::Timing::millis();
         if (position.paused != m_status.paused) {
@@ -301,6 +306,7 @@ uint32_t VideoController::usbBusyMs() const {
 
 void VideoController::startStream(uint64_t now) {
   m_stats.reset(now);
+  m_decodeCycles = m_drawCycles = 0;
   m_palette.reset();           // la palette du flux suit le DÉBUT
   m_usbBusyAtStart = m_usbBusyAtWindow = usbBusyMs();
   m_windowStart = now;
@@ -317,6 +323,8 @@ void VideoController::startStream(uint64_t now) {
 
 void VideoController::endStream(EndReason reason, uint64_t now) {
   m_stats.finish(now);
+  uint32_t perMicro = Ion::Timing::cyclesPerMicrosecond();
+  m_stats.setWork(m_decodeCycles / perMicro, m_drawCycles / perMicro);
   m_status.usbBusyMs = usbBusyMs() - m_usbBusyAtStart;
   m_status.endReason = reason;
   m_status.summarySent = false;
@@ -373,6 +381,10 @@ void VideoController::receiveMessages(uint64_t now) {
     } else if (message[0] == k_palette) {
       m_palette.apply(message, length);
     } else if (message[0] == k_end && m_status.mode == Mode::Streaming) {
+      uint32_t skipped;
+      if (ParseEndSkipped(message, length, &skipped)) {
+        m_stats.setSkipped(skipped);
+      }
       endStream(EndReason::EndOfVideo, now);
     }
   }
@@ -430,7 +442,9 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
     // Application ouverte en plein flux : on prend le train en marche
     m_status.hasInfo = false;
     bool rgb = tile.encoding == Encoding::Rgb565 || tile.encoding == Encoding::Rgb565Lz4;
+    bool yuv = tile.encoding == Encoding::Yuv420 || tile.encoding == Encoding::Yuv420Lz4;
     Format format = rgb ? (tile.scale2 ? Format::Half16 : Format::Full16)
+                  : yuv ? (tile.scale2 ? Format::HalfYuv : Format::FullYuv)
                         : (tile.scale2 ? Format::HalfPalette : Format::FullPalette);
     m_status.format = static_cast<uint8_t>(format);
     m_status.width = tile.scale2 ? k_screenWidth / 2 : k_screenWidth;
@@ -447,6 +461,11 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
 }
 
 void VideoController::drawTile(const Tile & tile) {
+  /* Chronométré : décodage (LZ4, couleurs) d'un côté, envoi des lignes à
+   * l'écran de l'autre (bilan : coût de chaque format par image) */
+  uint32_t decodeCycles = 0;
+  uint32_t drawCycles = 0;
+  uint32_t mark = Ion::Timing::cycleCount();
   const uint8_t * pixels = TilePixels(tile, m_scratch, sizeof(m_scratch));
   if (pixels == nullptr) {
     return;                    // bloc LZ4 abîmé : l'ancienne tuile reste
@@ -467,8 +486,15 @@ void VideoController::drawTile(const Tile & tile) {
     if (count == 2) {
       memcpy(rows + width, rows, width * sizeof(KDColor));
     }
+    uint32_t decoded = Ion::Timing::cycleCount();
+    decodeCycles += decoded - mark;
     Ion::Display::pushRect(KDRect(x, y, width, count), rows);
+    mark = Ion::Timing::cycleCount();
+    drawCycles += mark - decoded;
   }
+  decodeCycles += Ion::Timing::cycleCount() - mark;
+  m_decodeCycles += decodeCycles;
+  m_drawCycles += drawCycles;
 }
 
 }

@@ -41,7 +41,7 @@ constexpr size_t k_tileHeaderSize = 12;
  * trames remplissent exactement une écriture USB de 2048 octets (§6). */
 constexpr size_t k_maxTilePayload = 500;
 /* La plus grande tuile, avant LZ4 : 32 × 30 index ou 32 × 15 en RGB565
- * (960 octets dans les deux cas) */
+ * (960 octets dans les deux cas) ; 32 × 16 en YUV 4:2:0 : 768 octets */
 constexpr int k_maxTilePixels = 32 * 30;
 constexpr int k_maxTileBytes = 960;
 constexpr int k_screenWidth = 320;
@@ -52,7 +52,13 @@ enum class Encoding : uint8_t {
   Indexed = 1,      // 1 octet par pixel, palette fixe (Video::PaletteColor)
   IndexedLz4 = 2,   // le même, compressé en bloc LZ4
   Rgb565Lz4 = 3,    // RGB565 compressé en bloc LZ4
+  /* YUV 4:2:0 (JPEG, pleine échelle) : largeur et hauteur paires ; Y
+   * (largeur × hauteur), puis Cb et Cr (moitié × moitié), ligne par ligne */
+  Yuv420 = 4,
+  Yuv420Lz4 = 5,    // le même, compressé en bloc LZ4
 };
+// Octets d'une tuile décompressée (0 si le codage est inconnu)
+size_t TileBytes(Encoding encoding, int width, int height);
 constexpr uint8_t k_encodingMask = 0x0F;   // codage : 4 bits de poids faible
 constexpr uint8_t k_flagScale2 = 0x40;      // pixels agrandis ×2
 constexpr uint8_t k_flagLastOfImage = 0x80; // dernière tuile de l'image
@@ -81,7 +87,7 @@ bool ParseTile(const uint8_t * payload, size_t length, Tile * tile);
 const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchSize);
 
 /* Une ligne de la tuile, en couleurs, agrandie ×2 si besoin : width (ou
- * 2 × width) pixels écrits dans out. */
+ * 2 × width) pixels écrits dans out. YUV : conversion en RGB565 ici. */
 // palette : couleurs des index (nullptr : palette fixe, PaletteColor)
 void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out,
                const KDColor * palette = nullptr);
@@ -93,7 +99,7 @@ KDColor PaletteColor(uint8_t index);
 
 /* Palette du flux : la palette fixe au DÉBUT, puis celle que le Pi envoie
  * (PALETTE : premier index u8, nombre u8, puis les couleurs en RGB565 u16 ;
- * 126 couleurs au plus par message). */
+ * 126 couleurs au plus par message ; pi-sim en met 100). */
 class Palette {
 public:
   Palette() { reset(); }
@@ -110,6 +116,8 @@ enum class Format : uint8_t {
   Half16 = 1,       // 160x120, 16 bits, agrandi ×2
   HalfPalette = 2,  // 160x120, palette, LZ4, agrandi ×2
   FullPalette = 3,  // 320x240, palette, LZ4
+  HalfYuv = 4,      // 160x120, YUV 4:2:0, LZ4, agrandi ×2
+  FullYuv = 5,      // 320x240, YUV 4:2:0, LZ4
 };
 const char * FormatName(uint8_t format);
 // Pour la liste : « 160x120, 256 couleurs »
@@ -161,6 +169,15 @@ public:
   uint32_t windowLostTiles() const { return m_windowLost; }
   bool hasImage() const { return m_hasImage; }
   uint16_t lastImage() const { return m_lastImage; }
+  /* Images de la source que le Pi a sautées pour rester en temps réel
+   * (POSITION, FIN : total depuis le début du flux) */
+  void setSkipped(uint32_t skipped) { if (skipped > m_skipped) { m_skipped = skipped; } }
+  uint32_t skipped() const { return m_skipped; }
+  // Temps passé à décoder (LZ4, couleurs) et à envoyer les lignes à l'écran (totaux, µs)
+  void setWork(uint64_t decodeMicros, uint64_t drawMicros) { m_decodeMicros = decodeMicros; m_drawMicros = drawMicros; }
+  // Par image reçue, en µs
+  uint32_t decodeMicrosPerImage() const { return m_images == 0 ? 0 : static_cast<uint32_t>(m_decodeMicros / m_images); }
+  uint32_t drawMicrosPerImage() const { return m_images == 0 ? 0 : static_cast<uint32_t>(m_drawMicros / m_images); }
 
 private:
   uint64_t m_startMs;
@@ -176,6 +193,9 @@ private:
   uint16_t m_lastImage;
   bool m_hasSerial;
   uint16_t m_lastSerial;
+  uint32_t m_skipped;
+  uint64_t m_decodeMicros;
+  uint64_t m_drawMicros;
   // Fenêtre d'une seconde en cours
   uint64_t m_windowStart;
   uint32_t m_windowImages;
@@ -196,8 +216,9 @@ enum class EndReason : uint8_t {
   LinkClosed = 3,   // BYE ou liaison perdue (bilan non envoyé)
 };
 
-// BILAN (calculatrice -> Pi), §8.6
-constexpr size_t k_summarySize = 33;
+/* BILAN (calculatrice -> Pi), §8.6 : 33 octets, puis images sautées u32
+ * @33, décodage µs/image u32 @37, écran µs/image u32 @41 */
+constexpr size_t k_summarySize = 45;
 void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t height,
                    uint32_t usbBusyMs, EndReason reason, uint8_t * out);
 
@@ -220,6 +241,8 @@ struct Position {
   uint32_t positionMs;
   uint32_t durationMs;
   bool paused;
+  bool hasSkipped;      // champ facultatif @10 : images sautées depuis le début
+  uint32_t skipped;
 };
 bool ParsePosition(const uint8_t * payload, size_t length, Position * position);
 
@@ -227,6 +250,8 @@ bool ParsePosition(const uint8_t * payload, size_t length, Position * position);
 size_t EncodePlay(const char * name, uint8_t * out, size_t outSize);
 // AVANCE + secondes (négatif : recule) ; 3 octets
 size_t EncodeSeek(int16_t seconds, uint8_t * out);
+// FIN : images sautées (champ facultatif @13) ; false s'il n'y est pas
+bool ParseEndSkipped(const uint8_t * payload, size_t length, uint32_t * skipped);
 // « 1:23 » (ou « 1:02:03 ») dans out (au moins 12 octets)
 void FormatDuration(uint32_t milliseconds, char * out);
 

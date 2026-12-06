@@ -13,6 +13,15 @@ uint64_t millis() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
 }
 
+uint32_t cycleCount() {
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+}
+
+uint32_t cyclesPerMicrosecond() {
+  return 1000;
+}
+
 void msleep(uint32_t ms) {
   if (Simulator::Window::isHeadless()) {
     return;

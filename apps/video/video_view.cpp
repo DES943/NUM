@@ -281,6 +281,9 @@ void VideoView::drawSummary(KDContext * ctx) const {
   Text t1; t1.add("Durée : ").tenths(s->durationMs() / 100).add(" s");
   ctx->drawString(t1.text(), KDPoint(x, y), small, k_text, k_background); y += line;
   Text t2; t2.add("Images reçues : ").number(s->images());
+  if (s->skipped() > 0) {
+    t2.add(", sautées : ").number(s->skipped());
+  }
   ctx->drawString(t2.text(), KDPoint(x, y), small, k_text, k_background); y += line;
   Text t3; t3.add("Images/s : ").tenths(s->averageFps10()).add(" (moyenne), ").tenths(s->minimumFps10()).add(" (minimum)");
   ctx->drawString(t3.text(), KDPoint(x, y), small, k_text, k_background); y += line;
@@ -297,6 +300,10 @@ void VideoView::drawSummary(KDContext * ctx) const {
   uint32_t usb = duration == 0 ? 0 : static_cast<uint32_t>(m_status->usbBusyMs * 100ULL / duration);
   Text t7; t7.add("Service USB : ").number(usb).add(" % du temps");
   ctx->drawString(t7.text(), KDPoint(x, y), small, k_text, k_background); y += line;
+  // Coût par image reçue (μs -> dixièmes de ms)
+  Text t9; t9.add("Par image : décodage ").tenths((s->decodeMicrosPerImage() + 50) / 100).add(" ms, écran ")
+                .tenths((s->drawMicrosPerImage() + 50) / 100).add(" ms");
+  ctx->drawString(t9.text(), KDPoint(x, y), small, k_text, k_background); y += line;
   if (m_status->hasInfo && m_status->info.name[0] != 0) {
     Text t8; t8.add("Source : ").add(m_status->info.name);
     ctx->drawString(t8.text(), KDPoint(x, y), small, k_dim, k_background);

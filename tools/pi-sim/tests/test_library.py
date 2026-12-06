@@ -1,6 +1,7 @@
 """Bibliothèque (§8.7) : fichiers .numv, catalogue, commandes de lecture."""
 
 import os
+import time
 import unicodedata
 
 import pytest
@@ -294,3 +295,37 @@ def test_summary_before_bye_is_kept(tmp_path):
     result = streamer.run(tiles, tiles.name, report=False)
     assert not wire.pi.connected
     assert result["summary"] is not None and result["summary"]["reason"] == "app quittée"
+
+
+class SlowSource:
+    """Source à 50 images/s dont chaque image coûte 45 ms à préparer :
+    pi-sim doit n'en envoyer qu'une sur trois, régulièrement."""
+    frame_period = 0.02
+    duration = 10.0
+    palette = None
+
+    def __init__(self):
+        self.asked = []
+        self.skipped = 0
+        self.fmt = FORMATS["160x120-palette"]
+        self.tiler = video.Tiler(self.fmt)
+
+    def payloads_at(self, t):
+        self.asked.append(t)
+        time.sleep(0.045)
+        return self.tiler.tiles(bytes(self.fmt.frame_size))
+
+    def request_keyframe(self):
+        pass
+
+
+def test_realtime_regular_skipping():
+    wire = Wire()
+    source = SlowSource()
+    streamer = video.Streamer(wire, wire.pi, lambda _: None, source.fmt, fps=60)
+    result = streamer.run(source, "lent", duration=1.5, report=False)
+    assert streamer.stride == 3
+    # Après la mise en route : un écart régulier de 3 périodes
+    steps = [round((b - a) / 0.02) for a, b in zip(source.asked[5:], source.asked[6:])]
+    assert steps and all(step == 3 for step in steps)
+    assert result["stride"] == 3

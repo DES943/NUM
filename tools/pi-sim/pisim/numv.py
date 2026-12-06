@@ -202,6 +202,8 @@ class NumvTiles:
         self.fmt = self.header.fmt
         self.name = self.header.name or display_name(path)
         self.duration = self.header.duration_ms / 1000
+        self.frame_period = 1 / max(1, self.header.fps)
+        self.skipped = 0                # images passées sans être envoyées seules (retard)
         self._image = 0                 # numérotation des images envoyées
         self._serial = 0
         self._screen = OrderedDict()    # (x, y) -> corps de tuile ; ordre : du plus ancien au plus récent
@@ -260,11 +262,13 @@ class NumvTiles:
         """Tuiles de l'image de l'instant t (avec celles des images sautées) ;
         [] si rien de nouveau, None à la fin."""
         ms = t * 1000
-        advanced = False
+        advanced = 0
         while self._next is not None and self._next[0] <= ms:
             self._apply(self._next)
             self._next = self._read_image()
-            advanced = True
+            advanced += 1
+        if advanced > 1:
+            self.skipped += advanced - 1
         if not advanced and not self._pending:
             if self._next is None and ms >= self.header.duration_ms:
                 return None

@@ -64,6 +64,8 @@ private:
   uint32_t m_usbBusyAtStart;
   uint32_t m_usbBusyAtWindow;
   uint64_t m_windowStart;
+  uint64_t m_decodeCycles;     // drawTile : décodage (LZ4, couleurs)
+  uint64_t m_drawCycles;       // drawTile : lignes envoyées à l'écran
   bool m_listRequested;
   uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée
 };

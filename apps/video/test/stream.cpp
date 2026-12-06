@@ -161,7 +161,17 @@ QUIZ_CASE(video_summary_and_start) {
   quiz_assert(out[21] == 10 && out[22] == 0);             // 1,0 image/s (moyenne)
   quiz_assert(out[23] == 2 && out[24] == 160 && out[26] == 120);
   quiz_assert(out[28] == 0xBC && out[29] == 0x02);        // 700 ms
-  quiz_assert(k_summarySize == 33 && out[32] == 1);       // arrêtée (STOP)
+  quiz_assert(out[32] == 1);                              // arrêtée (STOP)
+  quiz_assert(k_summarySize == 45 && out[33] == 0 && out[37] == 0 && out[41] == 0);
+  // Images sautées (le plus grand total annoncé), temps de calcul par image
+  stats.setSkipped(7);
+  stats.setSkipped(3);
+  stats.setWork(3000, 5000);
+  EncodeSummary(stats, 5, 320, 240, 0, EndReason::EndOfVideo, out);
+  quiz_assert(stats.skipped() == 7 && out[33] == 7);
+  quiz_assert(out[37] == 0xDC && out[38] == 0x05);        // 1500 µs par image (2 images)
+  quiz_assert(out[41] == 0xC4 && out[42] == 0x09);        // 2500 µs
+  quiz_assert(strcmp(FormatName(5), "320x240-yuv420") == 0 && strcmp(FormatName(4), "160x120-yuv420") == 0);
   // DÉBUT
   uint8_t start[] = {k_start, 2, 160, 0, 120, 0, 2, 3, 30, 4, 'm', 'i', 'r', 'e'};
   StartInfo info;
@@ -227,6 +237,15 @@ QUIZ_CASE(video_catalog_messages) {
   quiz_assert(ParsePosition(position, sizeof(position), &p));
   quiz_assert(p.positionMs == 10000 && p.durationMs == 20000 && p.paused);
   quiz_assert(!ParsePosition(position, 9, &p));
+  ParsePosition(position, sizeof(position), &p);
+  quiz_assert(!p.hasSkipped);
+  const uint8_t position2[] = {k_position, 0x10, 0x27, 0, 0, 0x20, 0x4E, 0, 0, 0, 42, 1, 0, 0};
+  quiz_assert(ParsePosition(position2, sizeof(position2), &p) && p.hasSkipped && p.skipped == 298 && !p.paused);
+  // FIN : images sautées facultatives
+  const uint8_t end[] = {k_end, 9, 0, 0, 0, 90, 0, 0, 0, 0xE8, 0x03, 0, 0, 5, 0, 0, 0};
+  uint32_t skipped = 0;
+  quiz_assert(ParseEndSkipped(end, sizeof(end), &skipped) && skipped == 5);
+  quiz_assert(!ParseEndSkipped(end, 13, &skipped));
   // LIRE, AVANCE
   uint8_t out[16];
   quiz_assert(EncodePlay("chat", out, sizeof(out)) == 5 && out[0] == k_play && memcmp(out + 1, "chat", 4) == 0);
@@ -242,4 +261,40 @@ QUIZ_CASE(video_catalog_messages) {
   quiz_assert(strcmp(text, "12:34") == 0);
   FormatDuration(3723000, text);
   quiz_assert(strcmp(text, "1:02:03") == 0);
+}
+
+QUIZ_CASE(video_yuv420_tile) {
+  /* 4 × 2 : Y = 76 76 128 255 / 76 76 128 255 ; Cb = 85 128, Cr = 255 128
+   * (pixels 0–1 rouges, 2–3 gris) */
+  const uint8_t data[] = {76, 76, 128, 255, 76, 76, 128, 255, 85, 128, 255, 128};
+  uint8_t payload[k_maxTilePayload];
+  size_t n = makeTile(payload, 0, 0, 0, 0, 4, 2, 0x04, data, sizeof(data));
+  Tile tile;
+  quiz_assert(ParseTile(payload, n, &tile) && tile.encoding == Encoding::Yuv420);
+  quiz_assert(!ParseTile(payload, n - 1, &tile));                       // longueur fausse
+  quiz_assert(ParseTile(payload, n, &tile));
+  KDColor row[8];
+  ExpandRow(tile, TilePixels(tile, nullptr, 0), 1, row);
+  quiz_assert(row[0] == KDColor::RGB888(254, 1, 0) && row[1] == row[0]);
+  quiz_assert(row[2] == KDColor::RGB888(128, 128, 128) && row[3] == KDColor::RGB888(255, 255, 255));
+  // ×2 : chaque pixel doublé
+  n = makeTile(payload, 0, 0, 0, 0, 4, 2, 0x04 | k_flagScale2, data, sizeof(data));
+  quiz_assert(ParseTile(payload, n, &tile));
+  ExpandRow(tile, tile.data, 0, row);
+  quiz_assert(row[0] == row[1] && row[3] == KDColor::RGB888(254, 1, 0) && row[4] == KDColor::RGB888(128, 128, 128));
+  quiz_assert(row[7] == KDColor::RGB888(255, 255, 255));
+  // Dimensions impaires : refusées
+  n = makeTile(payload, 0, 0, 0, 0, 3, 2, 0x04, data, 9);
+  quiz_assert(!ParseTile(payload, n, &tile));
+  // 32 × 16 : 768 octets, la plus grande tuile YUV
+  quiz_assert(TileBytes(Encoding::Yuv420Lz4, 32, 16) == 768);
+  quiz_assert(TileBytes(Encoding::Yuv420, 31, 16) == 0);
+  /* LZ4 : 4 × 2 en bloc (littéraux seuls : jeton 0xC0 = 12 octets) */
+  uint8_t block[13] = {0xC0};
+  memcpy(block + 1, data, sizeof(data));
+  n = makeTile(payload, 0, 0, 0, 0, 4, 2, 0x05, block, sizeof(block));
+  quiz_assert(ParseTile(payload, n, &tile) && tile.encoding == Encoding::Yuv420Lz4);
+  static uint8_t scratch[k_maxTileBytes];
+  const uint8_t * pixels = TilePixels(tile, scratch, sizeof(scratch));
+  quiz_assert(pixels == scratch && memcmp(scratch, data, sizeof(data)) == 0);
 }

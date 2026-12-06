@@ -27,6 +27,7 @@ Pendant la lecture, la calculatrice envoie PAUSE, REPRENDRE, AVANCE et STOP
 sur le port du catalogue (§8.7) ; pi-sim répond par des POSITION.
 """
 
+import math
 import os
 import re
 import shutil
@@ -45,9 +46,9 @@ MAX_TILE_PAYLOAD = 500
 MAX_TILE_DATA = MAX_TILE_PAYLOAD - TILE_HEADER
 SCALE2 = 0x40
 LAST_OF_IMAGE = 0x80
-RGB565, INDEXED, INDEXED_LZ4, RGB565_LZ4 = 0, 1, 2, 3
+RGB565, INDEXED, INDEXED_LZ4, RGB565_LZ4, YUV420, YUV420_LZ4 = 0, 1, 2, 3, 4, 5
 CODING_MASK = 0x0F
-SUMMARY_SIZE = 33
+SUMMARY_SIZE = 45                 # 33 avant les images sautées et les temps de calcul
 END_REASONS = {0: "fin de la vidéo", 1: "arrêtée (Retour)", 2: "app quittée", 3: "liaison fermée"}
 
 # Catalogue (§8.7), canal 2
@@ -57,16 +58,23 @@ ENTRY, LIST_END, POSITION, ERROR = 0xA0, 0xA1, 0xA2, 0xA3
 POSITION_PERIOD = 1.0           # POSITION toutes les secondes pendant la lecture
 PALETTE = 0x12                  # Pi -> calculatrice, canal 2, port 17 : couleurs de la palette
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
+MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
 
 
 class Format:
-    def __init__(self, code, name, width, height, scale, bpp, tile, lz4):
+    def __init__(self, code, name, width, height, scale, bpp, tile, lz4, yuv=False):
         self.code, self.name = code, name
         self.width, self.height, self.scale = width, height, scale
-        self.bpp = bpp                  # octets par pixel : 2 (RGB565) ou 1 (index)
+        self.bpp = bpp                  # octets par pixel : 2 (RGB565), 1 (index), 0 (YUV 4:2:0, plans)
         self.tile = tile                # (largeur, hauteur)
         self.lz4 = lz4
+        self.yuv = yuv                  # Y plein, Cb et Cr à demi-résolution : 1,5 octet par pixel
+
+    @property
+    def frame_size(self) -> int:
+        pixels = self.width * self.height
+        return pixels + pixels // 2 if self.yuv else pixels * self.bpp
 
 
 FORMATS = {
@@ -74,6 +82,8 @@ FORMATS = {
     "160x120-16bits": Format(1, "160x120-16bits", 160, 120, 2, 2, (32, 15), True),
     "160x120-palette": Format(2, "160x120-palette", 160, 120, 2, 1, (32, 30), True),
     "320x240-palette": Format(3, "320x240-palette", 320, 240, 1, 1, (32, 30), True),
+    "160x120-yuv420": Format(4, "160x120-yuv420", 160, 120, 2, 0, (32, 16), True, yuv=True),
+    "320x240-yuv420": Format(5, "320x240-yuv420", 320, 240, 1, 0, (32, 16), True, yuv=True),
 }
 FORMAT_NAMES = {f.code: f.name for f in FORMATS.values()}
 FORMAT_BY_CODE = {f.code: f for f in FORMATS.values()}
@@ -83,10 +93,10 @@ DEFAULT_FORMAT = "160x120-palette"
 def format_from_name(name: str):
     """Format écrit dans un nom de fichier (« film-320x240-256c.gif »,
     « film-160x120-16bits.png »…), ou None."""
-    match = re.search(r"(160x120|320x240)[-_ ]?(256c|palette|16bits|16b)", name.lower())
+    match = re.search(r"(160x120|320x240)[-_ ]?(256c|palette|16bits|16b|yuv420|yuv)", name.lower())
     if match is None:
         return None
-    kind = "palette" if match.group(2) in ("256c", "palette") else "16bits"
+    kind = {"256c": "palette", "palette": "palette", "yuv420": "yuv420", "yuv": "yuv420"}.get(match.group(2), "16bits")
     return f"{match.group(1)}-{kind}"
 
 
@@ -122,6 +132,27 @@ def tile_payload(image, serial, x, y, width, height, coding, data) -> bytes:
             + bytes([width, height, coding]) + data)
 
 
+def rgb_to_yuv420(image, Image=None):
+    """Image Pillow RGB (à la taille du format) -> plans Y, Cb, Cr (JPEG,
+    pleine échelle ; chrominance moyennée sur 2 × 2)."""
+    Image = Image or _pil()
+    y, cb, cr = image.convert("YCbCr").split()
+    half = (image.width // 2, image.height // 2)
+    return y.tobytes() + cb.resize(half, Image.BOX).tobytes() + cr.resize(half, Image.BOX).tobytes()
+
+
+def yuv420_to_rgb(frame: bytes, width: int, height: int):
+    """Plans Y, Cb, Cr -> image Pillow RGB (chrominance répétée 2 × 2,
+    comme la calculatrice)."""
+    Image = _pil()
+    pixels, quarter = width * height, (width // 2) * (height // 2)
+    half = (width // 2, height // 2)
+    y = Image.frombytes("L", (width, height), bytes(frame[:pixels]))
+    cb = Image.frombytes("L", half, bytes(frame[pixels:pixels + quarter])).resize((width, height), Image.NEAREST)
+    cr = Image.frombytes("L", half, bytes(frame[pixels + quarter:pixels + 2 * quarter])).resize((width, height), Image.NEAREST)
+    return Image.merge("YCbCr", (y, cb, cr)).convert("RGB")
+
+
 def _lz4():
     try:
         import lz4.block
@@ -148,6 +179,14 @@ class Tiler:
         self._keyframe = True
 
     def _raw(self, frame, x, y, w, h) -> bytes:
+        if self.fmt.yuv:
+            width, height = self.fmt.width, self.fmt.height
+            half = width // 2
+            parts = [frame[(y + r) * width + x:(y + r) * width + x + w] for r in range(h)]
+            for plane in (width * height, width * height + half * (height // 2)):
+                parts += [frame[plane + (y // 2 + r) * half + x // 2:plane + (y // 2 + r) * half + (x + w) // 2]
+                          for r in range(h // 2)]
+            return b"".join(parts)
         stride, bpp = self.fmt.width * self.fmt.bpp, self.fmt.bpp
         return b"".join(frame[(y + r) * stride + x * bpp:(y + r) * stride + (x + w) * bpp]
                         for r in range(h))
@@ -155,6 +194,17 @@ class Tiler:
     def _encode(self, x, y, w, h, raw):
         """[(x, y, w, h, codage, données)] : une tuile, ou deux moitiés."""
         scale = SCALE2 if self.fmt.scale == 2 else 0
+        if self.fmt.yuv:
+            if self._lz4 is not None:
+                packed = self._lz4.compress(raw, store_size=False)
+                if len(packed) <= MAX_TILE_DATA and len(packed) < len(raw):
+                    return [(x, y, w, h, YUV420_LZ4 | scale, packed)]
+            if len(raw) <= MAX_TILE_DATA:
+                return [(x, y, w, h, YUV420 | scale, raw)]
+            # Deux moitiés gauche et droite, brutes (16 × 16 : 384 octets)
+            half = w // 2
+            return (self._encode(x, y, half, h, self._raw(self._frame, x, y, half, h))
+                    + self._encode(x + half, y, w - half, h, self._raw(self._frame, x + half, y, w - half, h)))
         if self.fmt.bpp == 2:
             if self._lz4 is not None:
                 packed = self._lz4.compress(raw, store_size=False)
@@ -180,6 +230,7 @@ class Tiler:
     def tiles(self, frame: bytes):
         """Charges utiles des tuiles d'une image (la dernière marquée)."""
         tw, th = self.fmt.tile
+        self._frame = frame
         chosen = []
         positions = [(x, y) for y in range(0, self.fmt.height, th)
                      for x in range(0, self.fmt.width, tw)]
@@ -242,6 +293,7 @@ class TestPattern:
     def __init__(self, fmt: Format):
         self.fmt = fmt
         self.name = "mire"
+        self._bpp = 3 if fmt.yuv else fmt.bpp   # YUV : mire en RGB, convertie ensuite
         encode = self._encoder()
         self._white, self._black = encode(255, 255, 255), encode(0, 0, 0)
         cycle = b"".join(encode(*_hue(i, self.CYCLE)) for i in range(self.CYCLE))
@@ -255,12 +307,14 @@ class TestPattern:
         self.frame_number = 0
 
     def _encoder(self):
+        if self.fmt.yuv:
+            return lambda r, g, b: bytes((r, g, b))
         if self.fmt.bpp == 2:
             return rgb565
         return lambda r, g, b: bytes([nearest_index(r, g, b)])
 
     def next_frame(self):
-        fmt, bpp = self.fmt, self.fmt.bpp
+        fmt, bpp = self.fmt, self._bpp
         image = bytearray(self._bars)
         offset = (3 * self.frame_number) % self.CYCLE
         for y in range(self._bars_height, fmt.height):
@@ -268,10 +322,15 @@ class TestPattern:
             image += self._long[start:start + fmt.width * bpp]
         self._draw_counter(image)
         self.frame_number += 1
+        if fmt.yuv:
+            Image = _pil()
+            if Image is None:
+                raise VideoError("Pillow manque pour la mire en YUV : python -m pip install pillow")
+            return rgb_to_yuv420(Image.frombytes("RGB", (fmt.width, fmt.height), bytes(image)), Image)
         return bytes(image)
 
     def _draw_counter(self, image):
-        fmt, bpp = self.fmt, self.fmt.bpp
+        fmt, bpp = self.fmt, self._bpp
         text = f"{self.frame_number:05d}"
         cell = max(2, fmt.height // 40)          # taille d'un « pixel » des chiffres
         box_w, box_h = (4 * len(text) + 1) * cell, 7 * cell
@@ -413,6 +472,8 @@ class PilConverter:
         image = image.convert("RGB")
         if image.size != (self.fmt.width, self.fmt.height):
             image = _fit(image, self.fmt.width, self.fmt.height, Image)
+        if self.fmt.yuv:
+            return rgb_to_yuv420(image, Image)
         from PIL import ImageChops
         if self.fmt.bpp == 1:
             if not self.adaptive:
@@ -480,6 +541,11 @@ def render(frame: bytes, fmt: Format, colors=None):
     """Ce que la calculatrice affiche (image RGB Pillow, 320 × 240) : pixels
     RGB565, ou index et palette (colors, sinon la palette fixe)."""
     Image = _pil()
+    if fmt.yuv:
+        image = yuv420_to_rgb(frame, fmt.width, fmt.height)
+        if fmt.scale == 2:
+            image = image.resize((fmt.width * 2, fmt.height * 2), Image.NEAREST)
+        return image
     if fmt.bpp == 2:
         values = [frame[2 * i] | (frame[2 * i + 1] << 8) for i in range(fmt.width * fmt.height)]
         rgb = b"".join(bytes(rgb_from_565(v)) for v in values)
@@ -673,6 +739,8 @@ class FileSource:
         self._log = log
         self.duration = None            # s, si connue
         self.decoder = None
+        self.frame_period = None        # s entre deux images de la source (la plus courte vue)
+        self.skipped = 0                # images passées sans être demandées (retard)
         if not os.path.isdir(path) and path.lower().endswith(IMAGE_EXTENSIONS):
             try:
                 self.duration = probe(path).get("duration")   # pour POSITION et AVANCE
@@ -723,6 +791,7 @@ class FileSource:
         if not names:
             raise VideoError(f"aucune image dans {path}")
         self.duration = len(names) / 10.0
+        self.frame_period = 0.1
 
         def load(name):
             with self._converter.Image.open(os.path.join(path, name)) as image:
@@ -743,6 +812,8 @@ class FileSource:
                     self.duration = ms / 1000
                     return
                 duration = int(image.info.get("duration") or 100)
+                if self.frame_period is None or duration / 1000 < self.frame_period:
+                    self.frame_period = duration / 1000     # la plus courte (GIF à 60/70 ms)
                 if (ms + duration) / 1000 > start:      # avant le point de départ : pas convertie
                     data = self._converter.convert(image)   # avant de passer à la suivante
                     yield ms / 1000, (lambda data=data: data)
@@ -763,6 +834,8 @@ class FileSource:
                     if start > 0:
                         container.seek(int(start * 1_000_000))   # image clé avant start
                     self.decoder = "PyAV"
+                    if stream.average_rate:
+                        self.frame_period = 1 / float(stream.average_rate)
                     for frame in container.decode(stream):
                         if frame.time is None:
                             continue
@@ -785,6 +858,7 @@ class FileSource:
     def _ffmpeg(self, ffmpeg, path, start=0.0):
         fmt = self.fmt
         rate = 30
+        self.frame_period = 1 / rate
         command = [ffmpeg, "-loglevel", "error"]
         if start > 0:
             command += ["-ss", f"{start:.3f}"]
@@ -816,8 +890,12 @@ class FileSource:
     def frame_at(self, t: float):
         """Image à montrer à l'instant t (on saute celles qui sont passées) ;
         None à la fin."""
+        advanced = 0
         while self._next is not None and self._next[0] <= t:
             self._current, self._next = self._next, next(self._frames, None)
+            advanced += 1
+        if advanced > 1:
+            self.skipped += advanced - 1    # jamais montrées
         if self._current is None:
             return None
         if self._next is None and t > self._current[0] + 0.5:
@@ -828,6 +906,8 @@ class FileSource:
 
 
 def _rgb24_to_format(data: bytes, fmt: Format) -> bytes:
+    if fmt.yuv:
+        raise VideoError("Pillow manque pour le format YUV : python -m pip install pillow")
     out = bytearray()
     for i in range(0, len(data), 3):
         r, g, b = data[i], data[i + 1], data[i + 2]
@@ -854,6 +934,14 @@ class FrameTiles:
     @property
     def duration(self):
         return getattr(self.source, "duration", None)
+
+    @property
+    def frame_period(self):
+        return getattr(self.source, "frame_period", None)
+
+    @property
+    def skipped(self):
+        return getattr(self.source, "skipped", 0)
 
     def payloads_at(self, t: float):
         if isinstance(self.source, TestPattern):
@@ -913,16 +1001,16 @@ def start_message(fmt: Format, name: str, delta: bool, loop: bool, fps: int) -> 
             + bytes([fmt.scale, flags, min(fps, 255), len(raw)]) + raw)
 
 
-def end_message(images: int, tiles: int, milliseconds: int) -> bytes:
+def end_message(images: int, tiles: int, milliseconds: int, skipped: int = 0) -> bytes:
     return (bytes([END]) + images.to_bytes(4, "little") + tiles.to_bytes(4, "little")
-            + milliseconds.to_bytes(4, "little"))
+            + milliseconds.to_bytes(4, "little") + skipped.to_bytes(4, "little"))
 
 
-def position_message(position_s: float, duration_s, paused: bool) -> bytes:
+def position_message(position_s: float, duration_s, paused: bool, skipped: int = 0) -> bytes:
     position = max(0, int(position_s * 1000))
     duration = max(0, int((duration_s or 0) * 1000))
     return (bytes([POSITION]) + position.to_bytes(4, "little") + duration.to_bytes(4, "little")
-            + bytes([1 if paused else 0]))
+            + bytes([1 if paused else 0]) + skipped.to_bytes(4, "little"))
 
 
 def parse_summary(data: bytes):
@@ -937,6 +1025,9 @@ def parse_summary(data: bytes):
         "lost": u32(17), "min_fps": u16(21) / 10, "format": FORMAT_NAMES.get(data[23], "?"),
         "width": u16(24), "height": u16(26), "usb_busy_ms": u32(28),
         "reason": END_REASONS.get(data[32], "?") if len(data) > 32 else None,
+        "skipped": u32(33) if len(data) >= 45 else None,
+        "decode_ms": u32(37) / 1000 if len(data) >= 45 else None,
+        "draw_ms": u32(41) / 1000 if len(data) >= 45 else None,
     }
     seconds = max(duration / 1000, 1e-6)
     result["fps"] = result["images"] / seconds
@@ -1006,6 +1097,10 @@ class Streamer:
             self.pump()
             time.sleep(0.001)
         return True
+
+    @staticmethod
+    def _skipped(source) -> int:
+        return min(getattr(source, "skipped", 0), 0xFFFFFFFF)
 
     def send_palette(self, colors) -> bool:
         """PALETTE (§8.6) : les tuiles déjà parties sont d'abord dessinées
@@ -1077,8 +1172,16 @@ class Streamer:
         last_report, images_at_report, bytes_at_report = start, 0, 0
         last_position = 0.0
         period = 1.0 / self.fps
-        next_image = start
         interrupted = False
+        # Temps réel : une vraie vidéo garde sa cadence ; si l'envoi d'une
+        # image prend plus que sa durée, on n'envoie qu'une image sur
+        # « stride », régulièrement, au lieu de ralentir ou de sauter au
+        # hasard. La mire (pas de cadence propre) part au plus vite.
+        regular = getattr(source, "frame_period", None) is not None
+        base = period
+        self.stride = 1
+        cost = None                     # durée moyenne de préparation + envoi d'une image (s)
+        target = None                   # instant (vidéo) de la prochaine image
 
         def media_time(now):
             return media_base if paused_at is not None else media_base + (now - media_start)
@@ -1099,31 +1202,50 @@ class Streamer:
                     media_start = now
                     if paused_at is not None:
                         paused_at = now
-                    next_image = now
+                    target = None
                     self._position_due = True
                 if self._position_due or now - last_position >= POSITION_PERIOD:
-                    message = position_message(media_time(now), source.duration, paused_at is not None)
+                    message = position_message(media_time(now), source.duration, paused_at is not None,
+                                               self._skipped(source))
                     if self.session.send_normal(PORT_CATALOG, message):
                         self._position_due = False
                         last_position = now
-                if paused_at is not None or now < next_image:
+                media_now = media_time(now)
+                if regular:
+                    base = max(period, source.frame_period or 0.0)    # précisée au fil de la lecture
+                if target is None:
+                    target = media_now
+                if paused_at is not None or media_now < target:
                     self.pump()
                     time.sleep(0.001 if paused_at is None else 0.005)
                     continue
-                next_image = max(next_image + period, now)
-                payloads = source.payloads_at(media_time(now))
+                if not regular or media_now - target > self.stride * base:
+                    target = media_now   # mire, ou trop de retard (reprise, disque lent) : on repart d'ici
+                began = time.monotonic()
+                payloads = source.payloads_at(target)
                 if payloads is None:
                     if not loop:
                         break
                     source.restart()
                     media_base, media_start = 0.0, time.monotonic()
+                    target = None
                     continue
                 if not payloads:
-                    self.pump()          # même image qu'avant (vidéo plus lente que --fps)
+                    target += base       # même image qu'avant (vidéo plus lente que --fps)
+                    self.pump()
                     continue
                 if not self.send_payloads(payloads):
                     break
                 self.pump()
+                spent = time.monotonic() - began
+                cost = spent if cost is None else 0.8 * cost + 0.2 * spent
+                if regular:
+                    wanted = max(1, min(MAX_STRIDE, math.ceil(cost / base - 0.1)))
+                    if wanted > self.stride:
+                        self.stride = wanted
+                    elif wanted < self.stride and cost < (self.stride - 1) * base * 0.85:
+                        self.stride -= 1
+                target += self.stride * base
                 if report and now - last_report >= 1.0:
                     span = now - last_report
                     print(f"\r  {(self.images - images_at_report) / span:5.1f} images/s  "
@@ -1145,7 +1267,7 @@ class Streamer:
                 while self.link.queued_frames and time.monotonic() < end:
                     self.pump()
                 if self.summary is None and self._send_normal(
-                        end_message(self.images, self.tiles, int(sent_seconds * 1000))):
+                        end_message(self.images, self.tiles, int(sent_seconds * 1000), self._skipped(source))):
                     self._wait_summary(3.0)
             else:
                 # Application quittée : le BILAN est arrivé juste avant le BYE
@@ -1159,15 +1281,17 @@ class Streamer:
             "fps": self.images / max(sent_seconds, 1e-6),
             "kbps": self.bytes / 1024 / max(sent_seconds, 1e-6),
             "summary": self.summary, "stopped": self.stopped, "interrupted": interrupted,
-            "palettes": self.palettes,
+            "palettes": self.palettes, "skipped": self._skipped(source), "stride": self.stride,
         }
         self.source = None
         return result
 
 
 def print_result(result: dict, log) -> None:
+    skipped = result.get("skipped") or 0
     log(f"pi-sim : {result['images']} images, {result['tiles']} tuiles en {result['seconds']:.1f} s "
-        f"({result['fps']:.1f} images/s, {result['kbps']:.1f} Ko/s)")
+        f"({result['fps']:.1f} images/s, {result['kbps']:.1f} Ko/s)"
+        + (f", {skipped} images sautées (une sur {result.get('stride', 1)} à la fin)" if skipped else ""))
     s = result["summary"]
     if s is None:
         log("calculatrice : pas de bilan reçu (liaison fermée ?)")
@@ -1177,6 +1301,9 @@ def print_result(result: dict, log) -> None:
         f"{s['fps']:.1f} images/s en moyenne, {s['min_fps']:.1f} au minimum, {s['kbps']:.1f} Ko/s")
     log(f"               tuiles perdues {s['lost']} sur {s['tiles'] + s['lost']} ({s['lost_percent']:.1f} %), "
         f"format {s['format']} ({s['width']} x {s['height']}), service USB {s['usb_percent']:.0f} % du temps")
+    if s.get("decode_ms") is not None:
+        log(f"               par image : décodage {s['decode_ms']:.1f} ms, écran {s['draw_ms']:.1f} ms ; "
+            f"images sautées {s['skipped']}")
 
 
 def wait_connected(link, session, log, timeout=30.0) -> bool:
@@ -1215,19 +1342,32 @@ def run_stream(link, session, log, fmt_name, delta=False, fps=30, duration=None,
         rows.append(result)
         if not session.connected or result["interrupted"]:
             break
+    print_bench_table(rows, link, log)
+    return 0
+
+
+def print_bench_table(rows, link, log) -> None:
+    """Tableau des bancs (stream --bench, library --bench), chiffres de la
+    calculatrice ; « sautées » : images de la source pas envoyées (temps
+    réel), « décodage » et « écran » : ms par image reçue."""
     log("")
     describe = getattr(link, "describe", None)
     if describe is not None:
         log(f"liaison : USB par {describe()}")
-    log(f"{'format':<17}{'images/s':>9}{'min':>6}{'Ko/s':>8}{'pertes':>9}{'USB':>6}   (calculatrice)")
+    log(f"{'source':<22}{'format':<17}{'images/s':>9}{'min':>6}{'Ko/s':>8}{'sautées':>9}{'pertes':>8}"
+        f"{'décodage':>10}{'écran':>7}{'USB':>5}")
     for r in rows:
         s = r["summary"]
+        source = (r.get("source") or "mire")[:21]
         if s is None:
-            log(f"{r['format']:<17}{r['fps']:>9.1f}{'—':>6}{r['kbps']:>8.1f}{'—':>9}{'—':>6}   (pi-sim, pas de bilan)")
-        else:
-            log(f"{r['format']:<17}{s['fps']:>9.1f}{s['min_fps']:>6.1f}{s['kbps']:>8.1f}"
-                f"{s['lost_percent']:>8.1f}%{s['usb_percent']:>5.0f}%")
-    return 0
+            log(f"{source:<22}{r['format']:<17}{r['fps']:>9.1f}{'—':>6}{r['kbps']:>8.1f}"
+                f"{r.get('skipped') or 0:>9}{'—':>8}{'—':>10}{'—':>7}{'—':>5}   (pi-sim, pas de bilan)")
+            continue
+        skipped = s["skipped"] if s.get("skipped") is not None else (r.get("skipped") or 0)
+        decode = f"{s['decode_ms']:.1f}" if s.get("decode_ms") is not None else "—"
+        draw = f"{s['draw_ms']:.1f}" if s.get("draw_ms") is not None else "—"
+        log(f"{source:<22}{s['format']:<17}{s['fps']:>9.1f}{s['min_fps']:>6.1f}{s['kbps']:>8.1f}{skipped:>9}"
+            f"{s['lost_percent']:>7.1f}%{decode:>10}{draw:>7}{s['usb_percent']:>4.0f}%")
 
 
 def check_file(path: str, fmt_name=None, log=print, dither=DEFAULT_DITHER) -> int:
@@ -1268,7 +1408,9 @@ def capture(path: str, out: str, fmt_name=None, at=0.0, dither=DEFAULT_DITHER, l
     fmt = FORMATS[fmt_name or format_from_name(os.path.basename(path)) or DEFAULT_FORMAT]
     try:
         source = FileSource(path, fmt, log, raw=True).frame_at(at)
-        before = FileSource(path, fmt, log, adaptive=False).frame_at(at)
+        # Formats palette : l'ancienne palette fixe ; YUV : le 16 bits de même taille
+        before_fmt = fmt if fmt.bpp == 1 else FORMATS[f"{fmt.width}x{fmt.height}-16bits"]
+        before = FileSource(path, before_fmt, log, adaptive=False).frame_at(at)
         after_source = FileSource(path, fmt, log, dither)
         after = after_source.frame_at(at)
     except (VideoError, OSError) as error:
@@ -1279,8 +1421,9 @@ def capture(path: str, out: str, fmt_name=None, at=0.0, dither=DEFAULT_DITHER, l
         return 1
     if fmt.scale == 2:
         source = source.resize((fmt.width * 2, fmt.height * 2), Image.NEAREST)
-    panels = [("source", source), ("avant : palette fixe", render(before, fmt))]
-    label = "16 bits" if fmt.bpp == 2 else (
+    panels = [("source", source),
+              ("avant : palette fixe" if fmt.bpp == 1 else "16 bits (RGB565)", render(before, before_fmt))]
+    label = "YUV 4:2:0" if fmt.yuv else "16 bits" if fmt.bpp == 2 else (
         "après : palette du GIF" if after_source._converter.kind == "gif" else f"après : adaptative, {dither}")
     panels.append((label, render(after, fmt, getattr(after, "palette", None))))
     band, gap = 16, 4

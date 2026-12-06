@@ -9,11 +9,13 @@ rm NOM : fichiers de la calculatrice (USB par défaut, --link tcp pour le
   récupère avec des fins de ligne Windows.
 pong [--auto] : jouer contre la calculatrice (app Pong), canal 3.
 library [DOSSIER…] : bibliothèque de vidéos pour l'app Vidéo (par défaut
-  samples/ et videos/) ; la calculatrice choisit dans la liste.
+  samples/ et videos/) ; la calculatrice choisit dans la liste. --bench :
+  chaque vidéo 10 s (et sa version YUV), puis un tableau.
 video FICHIER [--loop] : envoyer une vidéo, un GIF, un PNG animé, un .numv
   ou un dossier d'images à l'app Vidéo ; video --check FICHIER : lisible
   ici ? (sans calculatrice), --capture IMAGE.png [--at S] : avant/après ; stream [--bench] : mire générée (et banc de
-  chaque format). Options : --format, --delta (tuiles changées seulement),
+  chaque format). Options : --format, --delta/--no-delta (tuiles changées
+  seulement ; par défaut pour video et library),
   --fps, --dither none|bayer|fs (formats palette).
 prepare VIDÉO -o FICHIER.numv [--format] [--fps] : convertir une fois en
   tuiles (.numv), lisible ensuite sans décodeur.
@@ -187,16 +189,16 @@ def run_video(args) -> int:
         # Le fichier est vérifié avant de chercher la calculatrice
         _log(f"décodeurs : {video.decoders().describe()}")
         try:
-            tiles = video.open_tiles(args.file, args.format, args.delta, _log, args.dither)
+            tiles = video.open_tiles(args.file, args.format, _delta(args, True), _log, args.dither)
         except (video.VideoError, OSError) as error:
             _log(f"échec : {error}")
             return 1
     link, session = _open(args.link, args.host, args.port)
     try:
         if args.command == "video":
-            return video.run_video(link, session, _log, tiles, delta=args.delta, fps=args.fps,
+            return video.run_video(link, session, _log, tiles, delta=_delta(args, True), fps=args.fps,
                                    loop=args.loop)
-        return video.run_stream(link, session, _log, args.format or video.DEFAULT_FORMAT, delta=args.delta,
+        return video.run_stream(link, session, _log, args.format or video.DEFAULT_FORMAT, delta=_delta(args, False),
                                 fps=args.fps, duration=args.duration, bench=args.bench,
                                 bench_seconds=args.bench_seconds)
     except KeyboardInterrupt:
@@ -204,6 +206,12 @@ def run_video(args) -> int:
     finally:
         session.close()
         link.close()
+
+
+def _delta(args, default: bool) -> bool:
+    """--delta / --no-delta ; sans rien : oui pour les vraies vidéos (video,
+    library), non pour la mire (stream)."""
+    return default if args.delta is None else args.delta
 
 
 def run_library(args) -> int:
@@ -215,7 +223,10 @@ def run_library(args) -> int:
         return 1
     link, session = _open(args.link, args.host, args.port)
     try:
-        return library.run_library(link, session, _log, books, delta=args.delta, fps=args.fps)
+        if args.bench:
+            return library.run_bench(link, session, _log, books, args.bench_seconds,
+                                     delta=_delta(args, True), fps=args.fps)
+        return library.run_library(link, session, _log, books, delta=_delta(args, True), fps=args.fps)
     finally:
         session.close()
         link.close()
@@ -378,7 +389,9 @@ def main(argv=None) -> int:
     video_options.add_argument("--format", choices=list(video.FORMATS), default=None,
                                help="format des images (par défaut : celui écrit dans le nom du fichier, "
                                     "« -160x120-256c », « -320x240-16bits »…, sinon 160x120-palette)")
-    video_options.add_argument("--delta", action="store_true", help="n'envoyer que les tuiles qui ont changé")
+    video_options.add_argument("--delta", action=argparse.BooleanOptionalAction, default=None,
+                               help="n'envoyer que les tuiles qui ont changé (par défaut : oui pour video et "
+                                    "library, non pour stream ; --no-delta : toutes les tuiles)")
     video_options.add_argument("--fps", type=int, default=30, help="images par seconde au plus (30)")
     dither_options = argparse.ArgumentParser(add_help=False)
     dither_options.add_argument("--dither", choices=list(video.DITHERS), default=video.DEFAULT_DITHER,
@@ -398,6 +411,9 @@ def main(argv=None) -> int:
                            help="bibliothèque de vidéos pour l'app Vidéo")
     books.add_argument("folders", nargs="*", metavar="DOSSIER",
                        help="dossiers servis (par défaut : tools/pi-sim/samples et tools/pi-sim/videos)")
+    books.add_argument("--bench", action="store_true",
+                       help="essayer chaque vidéo (et sa version YUV si elle est en 16 bits), puis un tableau")
+    books.add_argument("--bench-seconds", type=float, default=10.0, help="durée par essai pour --bench (10)")
     preparing = sub.add_parser("prepare", parents=[dither_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
     preparing.add_argument("file", metavar="VIDÉO")
     preparing.add_argument("-o", "--output", metavar="FICHIER.numv",

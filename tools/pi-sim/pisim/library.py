@@ -233,6 +233,56 @@ def run_library(link, session, log, library: Library, delta=False, fps=30) -> in
     return 0
 
 
+def bench_variants(item: Item):
+    """Formats essayés par library --bench : celui du fichier, plus le YUV
+    de même taille pour une source en couleurs vraies (16 bits)."""
+    names = [item.fmt.name]
+    if not item.path.lower().endswith(".numv") and item.fmt.name.endswith("-16bits"):
+        names.append(item.fmt.name.replace("-16bits", "-yuv420"))
+    return names
+
+
+def run_bench(link, session, log, library: Library, seconds=10.0, delta=True, fps=30) -> int:
+    """Chaque vidéo de la bibliothèque (et sa version YUV) pendant `seconds`,
+    en temps réel, puis un tableau : images/s, débit, images sautées, pertes,
+    coût du décodage et de l'écran par image. L'app Vidéo doit être ouverte
+    (la liste suffit : le DÉBUT lance chaque essai)."""
+    items = library.scan()
+    if not items:
+        log("aucune vidéo à essayer")
+        return 1
+    video.wait_connected(link, session, log, timeout=None)
+    rows = []
+    try:
+        for item in items:
+            for fmt_name in bench_variants(item):
+                if not session.connected:
+                    break
+                log(f"banc : {item.name} en {fmt_name}, {seconds:.0f} s")
+                try:
+                    tiles = video.open_tiles(item.path, None if item.path.lower().endswith(".numv") else fmt_name,
+                                             delta, log, library.dither)
+                except (VideoError, OSError) as error:
+                    log(f"  illisible : {error}")
+                    continue
+                try:
+                    result = Streamer(link, session, log, tiles.fmt, delta, fps).run(
+                        tiles, item.name, duration=seconds, report=False)
+                finally:
+                    close = getattr(tiles, "close", None)
+                    if close is not None:
+                        close()
+                result["source"] = item.name
+                video.print_result(result, log)
+                rows.append(result)
+                if result["interrupted"]:
+                    raise KeyboardInterrupt
+    except KeyboardInterrupt:
+        pass
+    video.print_bench_table(rows, link, log)
+    return 0
+
+
 def check_library(library: Library, log) -> int:
     """Avant la connexion : ce qui sera proposé, et avec quel décodeur."""
     log(f"décodeurs : {video.decoders().describe()}")

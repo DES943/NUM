@@ -33,6 +33,23 @@ uint64_t millis() {
   return MillisElapsed;
 }
 
+uint32_t cycleCount() {
+  static volatile uint32_t * const k_demcr = reinterpret_cast<volatile uint32_t *>(0xE000EDFC);
+  static volatile uint32_t * const k_dwtControl = reinterpret_cast<volatile uint32_t *>(0xE0001000);
+  static volatile uint32_t * const k_dwtCycles = reinterpret_cast<volatile uint32_t *>(0xE0001004);
+  static volatile uint32_t * const k_dwtLock = reinterpret_cast<volatile uint32_t *>(0xE0001FB0);
+  if ((*k_dwtControl & 1) == 0) {
+    *k_demcr |= 1u << 24;        // TRCENA
+    *k_dwtLock = 0xC5ACCE55;     // Cortex-M7 : déverrouillage du DWT
+    *k_dwtControl |= 1;          // CYCCNTENA
+  }
+  return *k_dwtCycles;
+}
+
+uint32_t cyclesPerMicrosecond() {
+  return Ion::Device::Clocks::Config::HCLKFrequency;
+}
+
 }
 }
 
