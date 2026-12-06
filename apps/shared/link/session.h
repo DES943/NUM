@@ -33,6 +33,14 @@ public:
   virtual void reliablePump() = 0;
 };
 
+/* Destinataire direct des trames du canal 3 d'un port (flux vidéo, §8.6) :
+ * appelé pendant Session::update, sans file ni copie, avec des trames
+ * jusqu'au MTU. Les trames périmées sont déjà écartées. */
+class FastHandler {
+public:
+  virtual void fastReceived(uint8_t port, const uint8_t * data, size_t length) = 0;
+};
+
 class Session {
 public:
   static constexpr uint8_t k_roleCalculator = 1;
@@ -92,6 +100,9 @@ public:
   // Plus ancienne trame reçue (hors banc de mesure). false s'il n'y a rien.
   bool receiveFast(uint8_t * port, uint8_t * buffer, size_t bufferSize, size_t * length);
   const FastStats & fastStats() const { return m_fastStats; }
+  /* Les trames de ce port vont directement au destinataire, sans passer par
+   * la file de réception (nullptr : retour à la file). */
+  void setFastHandler(uint8_t port, FastHandler * handler) { m_fastHandlerPort = port; m_fastHandler = handler; }
 
   // Canal 1
   void setReliableHandler(ReliableHandler * handler) { m_reliableHandler = handler; }
@@ -237,6 +248,8 @@ private:
   bool m_fastHasRxSeq;
   uint8_t m_fastRxSeq;
   FastStats m_fastStats;
+  FastHandler * m_fastHandler;
+  uint8_t m_fastHandlerPort;
 
   uint8_t m_frameBuffer[k_maxFrameSize];
 

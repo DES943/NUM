@@ -1,0 +1,213 @@
+#include "stream.h"
+#include <ion/src/external/lz4/lz4.h>
+#include <string.h>
+
+namespace Video {
+
+static uint16_t get16(const uint8_t * p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+static void put16(uint8_t * p, uint32_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; }
+static void put32(uint8_t * p, uint32_t v) {
+  for (int i = 0; i < 4; i++) { p[i] = (v >> (8 * i)) & 0xFF; }
+}
+
+bool ParseTile(const uint8_t * payload, size_t length, Tile * tile) {
+  if (length < k_tileHeaderSize || payload[0] != k_tile) {
+    return false;
+  }
+  tile->image = get16(payload + 1);
+  tile->serial = get16(payload + 3);
+  tile->x = get16(payload + 5);
+  tile->y = get16(payload + 7);
+  tile->width = payload[9];
+  tile->height = payload[10];
+  uint8_t coding = payload[11];
+  tile->encoding = static_cast<Encoding>(coding & k_encodingMask);
+  tile->scale2 = (coding & k_flagScale2) != 0;
+  tile->lastOfImage = (coding & k_flagLastOfImage) != 0;
+  tile->data = payload + k_tileHeaderSize;
+  tile->dataLength = length - k_tileHeaderSize;
+  int pixels = tile->width * tile->height;
+  int scale = tile->scale2 ? 2 : 1;
+  if (pixels == 0 || pixels > k_maxTilePixels
+      || (tile->x + tile->width) * scale > k_screenWidth
+      || (tile->y + tile->height) * scale > k_screenHeight) {
+    return false;
+  }
+  switch (tile->encoding) {
+    case Encoding::Rgb565:
+      return tile->dataLength == static_cast<size_t>(2 * pixels);
+    case Encoding::Indexed:
+      return tile->dataLength == static_cast<size_t>(pixels);
+    case Encoding::IndexedLz4:
+      return tile->dataLength > 0;
+    default:
+      return false;
+  }
+}
+
+const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchSize) {
+  if (tile.encoding != Encoding::IndexedLz4) {
+    return tile.data;
+  }
+  int expected = tile.width * tile.height;
+  if (static_cast<size_t>(expected) > scratchSize) {
+    return nullptr;
+  }
+  int size = LZ4_decompress_safe(reinterpret_cast<const char *>(tile.data), reinterpret_cast<char *>(scratch),
+                                 static_cast<int>(tile.dataLength), expected);
+  return size == expected ? scratch : nullptr;
+}
+
+void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out) {
+  int width = tile.width;
+  for (int i = 0; i < width; i++) {
+    KDColor color;
+    if (tile.encoding == Encoding::Rgb565) {
+      color = KDColor::RGB16(get16(pixels + 2 * (row * width + i)));
+    } else {
+      color = PaletteColor(pixels[row * width + i]);
+    }
+    if (tile.scale2) {
+      out[2 * i] = color;
+      out[2 * i + 1] = color;
+    } else {
+      out[i] = color;
+    }
+  }
+}
+
+KDColor PaletteColor(uint8_t index) {
+  if (index >= 252) {
+    static constexpr uint8_t k_grays[4] = {0x24, 0x49, 0xB6, 0xDB};
+    uint8_t g = k_grays[index - 252];
+    return KDColor::RGB888(g, g, g);
+  }
+  int r = index / 42;
+  int g = (index / 6) % 7;
+  int b = index % 6;
+  return KDColor::RGB888(r * 255 / 5, g * 255 / 6, b * 255 / 5);
+}
+
+const char * FormatName(uint8_t format) {
+  switch (static_cast<Format>(format)) {
+    case Format::Full16: return "320x240-16bits";
+    case Format::Half16: return "160x120-16bits";
+    case Format::HalfPalette: return "160x120-palette";
+    default: return "?";
+  }
+}
+
+bool ParseStart(const uint8_t * payload, size_t length, StartInfo * info) {
+  constexpr size_t k_fixed = 10;
+  if (length < k_fixed || payload[0] != k_start) {
+    return false;
+  }
+  info->format = payload[1];
+  info->width = get16(payload + 2);
+  info->height = get16(payload + 4);
+  info->scale = payload[6];
+  info->flags = payload[7];
+  info->maxFps = payload[8];
+  size_t nameLength = payload[9];
+  if (nameLength > length - k_fixed) {
+    nameLength = length - k_fixed;
+  }
+  if (nameLength > sizeof(info->name) - 1) {
+    nameLength = sizeof(info->name) - 1;
+  }
+  memcpy(info->name, payload + k_fixed, nameLength);
+  info->name[nameLength] = 0;
+  return true;
+}
+
+/* ---------- Comptes ---------- */
+
+void Stats::reset(uint64_t nowMs) {
+  m_startMs = m_endMs = nowMs;
+  m_images = m_tiles = m_lostTiles = m_bytes = 0;
+  m_hasImage = m_hasSerial = false;
+  m_lastImage = m_lastSerial = 0;
+  m_windowStart = nowMs;
+  m_windowImages = m_windowBytes = m_windowLostStart = 0;
+  m_fullWindows = 0;
+  m_minFps10 = 0;
+  m_windowFps10 = m_windowKBps = m_windowLost = 0;
+}
+
+void Stats::tileReceived(const Tile & tile, size_t payloadLength, uint64_t nowMs) {
+  m_endMs = nowMs;
+  m_tiles++;
+  m_bytes += payloadLength;
+  m_windowBytes += payloadLength;
+  // Pertes : trous dans la numérotation continue (un retard est ignoré)
+  if (m_hasSerial) {
+    uint16_t gap = static_cast<uint16_t>(tile.serial - m_lastSerial);
+    if (gap >= 1 && gap < 0x8000) {
+      m_lostTiles += gap - 1;
+      m_lastSerial = tile.serial;
+    }
+  } else {
+    m_hasSerial = true;
+    m_lastSerial = tile.serial;
+  }
+  if (!m_hasImage || tile.image != m_lastImage) {
+    m_hasImage = true;
+    m_lastImage = tile.image;
+    m_images++;
+    m_windowImages++;
+  }
+}
+
+bool Stats::tick(uint64_t nowMs) {
+  uint64_t elapsed = nowMs - m_windowStart;
+  if (elapsed < 1000) {
+    return false;
+  }
+  m_windowFps10 = static_cast<uint32_t>((m_windowImages * 10000 + elapsed / 2) / elapsed);
+  m_windowKBps = static_cast<uint32_t>((m_windowBytes * 1000ULL / 1024 + elapsed / 2) / elapsed);
+  m_windowLost = m_lostTiles - m_windowLostStart;
+  /* La première seconde comprend le démarrage du flux : elle ne compte pas
+   * pour le minimum */
+  if (m_fullWindows > 0 && (m_fullWindows == 1 || m_windowFps10 < m_minFps10)) {
+    m_minFps10 = m_windowFps10;
+  }
+  m_fullWindows++;
+  m_windowStart = nowMs;
+  m_windowImages = m_windowBytes = 0;
+  m_windowLostStart = m_lostTiles;
+  return true;
+}
+
+void Stats::finish(uint64_t nowMs) {
+  if (m_tiles > 0) {
+    m_endMs = nowMs;
+  }
+}
+
+uint32_t Stats::averageFps10() const {
+  uint32_t duration = durationMs();
+  return duration == 0 ? 0 : static_cast<uint32_t>((m_images * 10000ULL + duration / 2) / duration);
+}
+
+uint32_t Stats::minimumFps10() const {
+  // Moins de deux secondes pleines : pas de minimum, on donne la moyenne
+  return m_fullWindows >= 2 ? m_minFps10 : averageFps10();
+}
+
+void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t height,
+                   uint32_t usbBusyMs, uint8_t * out) {
+  out[0] = k_summary;
+  put32(out + 1, stats.durationMs());
+  put32(out + 5, stats.images());
+  put32(out + 9, stats.bytes());
+  put32(out + 13, stats.tiles());
+  put32(out + 17, stats.lostTiles());
+  uint32_t minimum = stats.minimumFps10();
+  put16(out + 21, minimum > 0xFFFF ? 0xFFFF : minimum);
+  out[23] = format;
+  put16(out + 24, width);
+  put16(out + 26, height);
+  put32(out + 28, usbBusyMs);
+}
+
+}

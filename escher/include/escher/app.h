@@ -36,6 +36,8 @@ public:
     };
     virtual ExaminationLevel examinationLevel();
     virtual const Image * icon() { return nullptr; }
+    // NUM : pas de barre de titre (l'application dessine tout l'écran)
+    virtual bool fullScreen() { return false; }
   };
   class Snapshot {
   public:

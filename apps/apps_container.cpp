@@ -336,7 +336,8 @@ bool AppsContainer::switchTo(App::Snapshot * snapshot) {
   if (s_activeApp && snapshot != s_activeApp->snapshot()) {
     resetShiftAlphaStatus();
   }
-  if (snapshot == hardwareTestAppSnapshot() || snapshot == onBoardingAppSnapshot()) {
+  if (snapshot == hardwareTestAppSnapshot() || snapshot == onBoardingAppSnapshot()
+      || (snapshot != nullptr && snapshot->descriptor()->fullScreen())) {
     m_window.hideTitleBarView(true);
   } else {
     m_window.hideTitleBarView(false);

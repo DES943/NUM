@@ -1,4 +1,4 @@
-"""pi-sim : python -m pisim {tcp,usb,bench,ls,send,get,rm,pong} ...
+"""pi-sim : python -m pisim {tcp,usb,bench,ls,send,get,rm,pong,video,stream} ...
 
 tcp : avec le simulateur (pi-sim écoute, le simulateur se connecte).
 usb : avec la vraie calculatrice branchée en USB (app Discussion ouverte).
@@ -8,6 +8,9 @@ rm NOM : fichiers de la calculatrice (USB par défaut, --link tcp pour le
   simulateur). La calculatrice stocke les scripts en LF ; get --crlf les
   récupère avec des fins de ligne Windows.
 pong [--auto] : jouer contre la calculatrice (app Pong), canal 3.
+video FICHIER [--loop] : envoyer une vidéo, un GIF ou un dossier d'images à
+  l'app Vidéo ; stream [--bench] : mire générée (et banc de chaque format).
+  Options : --format, --delta (tuiles changées seulement), --fps.
 
 Console de chat : chaque ligne tapée part sur le canal 2 (port chat). Les
 messages reçus s'affichent. Commandes : /ls [ext], /send FICHIER [NOM],
@@ -24,7 +27,7 @@ import time
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
-from . import bench, pong
+from . import bench, pong, video
 from .files import FileClient, FileError, script_name_ok, to_crlf
 from .session import PORT_CHAT, Session
 
@@ -159,6 +162,21 @@ def run_pong(args) -> int:
     link, session = _open(args.link, args.host, args.port)
     try:
         return pong.run(link, session, _log, auto=args.auto, duration=args.duration)
+    finally:
+        session.close()
+        link.close()
+
+
+def run_video(args) -> int:
+    link, session = _open(args.link, args.host, args.port)
+    try:
+        if args.command == "video":
+            return video.run_video(link, session, _log, args.file, args.format, delta=args.delta,
+                                   fps=args.fps, loop=args.loop)
+        return video.run_stream(link, session, _log, args.format, delta=args.delta, fps=args.fps,
+                                duration=args.duration, bench=args.bench, bench_seconds=args.bench_seconds)
+    except KeyboardInterrupt:
+        return 1
     finally:
         session.close()
         link.close()
@@ -302,7 +320,23 @@ def main(argv=None) -> int:
     game = sub.add_parser("pong", parents=[link_options], help="jouer à Pong contre la calculatrice")
     game.add_argument("--auto", action="store_true", help="la raquette suit la balle toute seule")
     game.add_argument("--duration", type=float, help="s'arrêter après N secondes")
+    video_options = argparse.ArgumentParser(add_help=False)
+    video_options.add_argument("--format", choices=list(video.FORMATS), default="160x120-palette",
+                               help="format des images (160x120-palette par défaut)")
+    video_options.add_argument("--delta", action="store_true", help="n'envoyer que les tuiles qui ont changé")
+    video_options.add_argument("--fps", type=int, default=30, help="images par seconde au plus (30)")
+    playing = sub.add_parser("video", parents=[link_options, video_options],
+                             help="envoyer une vidéo, un GIF ou un dossier d'images (app Vidéo)")
+    playing.add_argument("file", metavar="FICHIER")
+    playing.add_argument("--loop", action="store_true", help="en boucle (sinon une fois)")
+    streaming = sub.add_parser("stream", parents=[link_options, video_options],
+                               help="mire animée générée (app Vidéo)")
+    streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
+    streaming.add_argument("--bench", action="store_true", help="chaque format pendant 10 s, puis un tableau")
+    streaming.add_argument("--bench-seconds", type=float, default=10.0, help="durée par format pour --bench (10)")
     args = parser.parse_args(argv)
+    if args.command in ("video", "stream"):
+        return run_video(args)
     if args.command == "pong":
         return run_pong(args)
     if args.command == "bench":

@@ -657,7 +657,7 @@ pas, seule la liaison change.
 | 2 | fichiers | 1 |
 | 3 | console / commandes (`ping`, version, infos) | 2 |
 | 4 | banc de mesure (§8.5) | 2 (commandes) et 3 (données) |
-| 16–31 | jeux et flux (choisis par l'application) | 3 |
+| 16–31 | jeux et flux (choisis par l'application) : 16 Pong (§8.4), 17 Vidéo (§8.6) | 3 (et 2 pour les messages de contrôle de la Vidéo) |
 | 32–63 | scripts Python (module `link`, plus tard) | 1, 2 ou 3 |
 | 64–255 | libres pour la suite | — |
 
@@ -833,10 +833,104 @@ calculatrice répond REFUSE `3`), compare, puis le supprime (SUPPRIME).
 
 ---
 
+### 8.6 Vidéo (port 17, canaux 3 et 2)
+
+App **Vidéo** : `pi-sim` envoie des images en **tuiles** sur le canal 3, la
+calculatrice les dessine directement à l'écran, sans tampon d'image complet.
+Commandes : `python -m pisim video FICHIER` (vidéo, GIF ou dossier
+d'images) et `python -m pisim stream` (mire générée). Petit-boutiste.
+
+**Formats** (octet « format ») :
+
+| Code | Nom | Image envoyée | Affichage | Tuile | Codage |
+|---|---|---|---|---|---|
+| 0 | `320x240-16bits` | 320 × 240 | ×1 | 16 × 15 (480 octets) | RGB565 |
+| 1 | `160x120-16bits` | 160 × 120 | ×2 | 16 × 15 (480 octets) | RGB565 |
+| 2 | `160x120-palette` | 160 × 120 | ×2 | 32 × 30, LZ4 | index 8 bits, palette fixe |
+
+**Tuile** (canal 3, Pi → calculatrice), en-tête de 12 octets puis les données :
+
+| Octets | Champ |
+|---|---|
+| 0 | type `0x01` |
+| 1–2 | n° d'image u16 (fait le tour) |
+| 3–4 | n° de tuile u16, continu d'une image à l'autre (sert à compter les pertes) |
+| 5–6, 7–8 | x, y u16, en pixels de l'image envoyée (avant agrandissement) |
+| 9, 10 | largeur, hauteur u8 |
+| 11 | codage : bits 0–1 = `0` RGB565 (2 octets par pixel, petit-boutiste), `1` index bruts (1 octet par pixel), `2` index compressés en **bloc LZ4** (sans taille en tête) ; bit 6 = agrandi ×2 ; bit 7 = dernière tuile de l'image |
+
+- Les pixels vont ligne par ligne. La tuile doit tenir dans l'écran une
+  fois agrandie ; sinon (ou longueur incohérente, codage inconnu, bloc LZ4
+  abîmé ou trop court), elle est ignorée.
+- **Taille** : charge ≤ 500 octets, donc trame ≤ 512 octets ; quatre trames
+  remplissent exactement un ÉCRIRE de 2048 octets (§6.3). Une tuile 32 × 30
+  en palette que LZ4 ne ramène pas sous 488 octets part en deux tuiles
+  brutes de 32 × 15. **MTU** : on reste à 512. Un MTU de ~2000 octets
+  ferait des tuiles 4 fois plus grosses sans gagner de débit (la limite est
+  le nombre de requêtes USB, et un ÉCRIRE porte déjà 2048 octets) ; une
+  trame perdue ou écrasée effacerait 4 fois plus d'image, et les tampons
+  de trame des deux côtés devraient grossir d'autant.
+- **Palette** (codes 1 et 2), 256 couleurs fixes : index `42·r + 6·v + b`
+  (r 0–5, v 0–6, b 0–5) pour un cube de 6 × 7 × 6 niveaux, valeurs
+  `r·255/5`, `v·255/6`, `b·255/5` ; puis 252–255 = gris `0x24`, `0x49`,
+  `0xB6`, `0xDB`. `pi-sim` y ramène les images par tramage Floyd-Steinberg.
+- **Dessin** : la calculatrice reçoit la tuile pendant `Session::update`
+  (livraison directe au gestionnaire du port, sans passer par la file du
+  canal 3, qui ne garde que 2 trames). À la première tuile d'une nouvelle
+  image, elle attend le signal de l'écran (l'USB est servi pendant
+  l'attente), puis dessine chaque ligne (et sa copie si ×2) en un seul
+  envoi. Une tuile perdue laisse l'ancienne en place.
+- **Pertes** : trous dans les n° de tuile (écart de 1 à 32 767) ; une
+  tuile en retard ne compte ni comme perte ni comme recul.
+- **`--delta`** : `pi-sim` n'envoie que les tuiles qui ont changé, plus
+  1/30 des autres à chaque image (renouvellement tournant, pour réparer les
+  pertes) ; image complète au début et sur demande (IMAGE COMPLÈTE).
+- Débit côté `pi-sim` : au plus 8 trames en attente en USB, cadence limitée
+  par `--fps` (30 par défaut), images identiques sautées.
+
+**Messages de contrôle** (canal 2, port 17) :
+
+| Message | Sens | Contenu |
+|---|---|---|
+| `0x10` DÉBUT | Pi → calculatrice | format u8, largeur u16, hauteur u16, agrandissement u8, drapeaux u8 (bit 0 delta, bit 1 boucle), images/s max u8, longueur du nom u8, nom (UTF-8 NFKD, ≤ 32 octets) |
+| `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms) |
+| `0x90` BILAN (32 octets) | calculatrice → Pi, à la FIN | durée u32 (ms) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28 |
+| `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) |
+
+- `pi-sim` attend l'accusé de réception du DÉBUT avant la première tuile.
+  Des tuiles sans DÉBUT (app ouverte en plein flux) démarrent quand même un
+  flux, format déduit de la tuile.
+- Le BILAN n'est envoyé qu'à une FIN ; si la liaison tombe, la calculatrice
+  affiche son bilan sans l'envoyer. Les images/s minimales se calculent par
+  fenêtres d'une seconde, la première exclue (moyenne s'il y en a moins de
+  deux) ; % USB = temps de service ÷ durée (0 en TCP).
+- **Écran** : « En attente de pi-sim… » ; pendant le flux, plein écran,
+  avec un bandeau en bas (images/s, Ko/s, tuiles perdues, % USB) qu'OK ou
+  EXE masque ou affiche ; à la fin, l'écran **Bilan** (durée, images reçues,
+  images/s moyen et minimal, Ko/s moyen, tuiles perdues en nombre et en %,
+  format et résolution, % USB) jusqu'à un appui. Home et Retour quittent en
+  un appui. La liaison n'est ouverte que tant que l'app est à l'écran.
+- `pi-sim` affiche le bilan de la calculatrice à côté de ses propres
+  chiffres ; `stream --bench` passe chaque format 10 s sur la mire, puis
+  affiche un tableau.
+
+Mesures (mire, sans `--delta`, 3 s par format) :
+
+| Format | TCP (simulateur, Mac) | USB (N0110) |
+|---|---|---|
+| 320x240-16bits | 14–17 images/s, 2,2–2,7 Mo/s, 0 % perdu | à mesurer (estimé ~1,2 image/s) |
+| 160x120-16bits | 30 images/s, 0 % perdu | à mesurer (estimé ~4,8 images/s) |
+| 160x120-palette | 30 images/s, ~63 Ko/s, 0 % perdu | à mesurer (selon la compression) |
+
+Avec `--delta` en TCP : 29,9 images/s pour les trois formats (1909, 479 et
+49,6 Ko/s).
+
+---
+
 ## 9. Implémentation prévue
 
 > État (décembre 2026) : les quatre canaux, le banc de mesure, le service
-> fichiers et Pong sont codés et testés (calculatrice et `pi-sim`), ainsi
+> fichiers, Pong et la Vidéo sont codés et testés (calculatrice et `pi-sim`), ainsi
 > que les liaisons USB et TCP. Le reste de cette partie est le plan de
 > départ, gardé pour mémoire.
 

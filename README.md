@@ -194,6 +194,21 @@ cd tools/pi-sim
 ```
 Dans le simulateur, ouvrir **Pong** (touche `0` deux fois depuis le menu ; c'est la 10ᵉ app, External n'a plus de chiffre). La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La calculatrice calcule le jeu à cadence fixe (62 images/s) sans jamais attendre le Pi, lui envoie l'état 30 fois par seconde et fait glisser la raquette du Pi entre deux messages. La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
 
+**Vidéo** (canal 3, `docs/protocole.md`, §8.6) : pi-sim envoie des images en tuiles, la calculatrice les affiche en plein écran.
+```bash
+cd tools/pi-sim
+.venv/bin/pip install -r requirements.txt                # Pillow et lz4
+.venv/bin/pip install av                                 # décodage des vidéos (MP4…), facultatif
+.venv/bin/python -m pisim stream --link tcp              # mire animée (dégradé qui défile + compteur)
+.venv/bin/python -m pisim stream --link tcp --bench      # chaque format 10 s, puis un tableau
+.venv/bin/python -m pisim video film.mp4 --link tcp --loop
+.venv/bin/python -m pisim video film.mp4 --link tcp --format 160x120-16bits --delta --fps 20
+```
+Dans le simulateur, ouvrir **Vidéo** (touche `0`, puis flèche droite et OK : c'est la 11ᵉ app, sans chiffre). L'écran attend pi-sim, puis affiche le flux ; OK masque ou affiche le bandeau du bas (images/s, Ko/s, tuiles perdues, % USB). À la fin de la vidéo, l'écran **Bilan** reste jusqu'à un appui, et pi-sim affiche ce bilan à côté de ses propres chiffres. Home ou Retour quitte en un appui.
+- `--format` : `160x120-palette` (par défaut ; 256 couleurs, compressé en LZ4, agrandi ×2), `160x120-16bits` (agrandi ×2) ou `320x240-16bits` (plein écran, très lourd en USB).
+- `--delta` : n'envoie que les tuiles qui ont changé ; `--fps` : images par seconde au plus (30) ; `--loop` : en boucle ; `--duration N` (stream) : s'arrête après N secondes.
+- Fichiers acceptés : vidéo (avec le paquet `av`, sinon ffmpeg s'il est déjà installé), GIF animé, image, ou dossier d'images (lues dans l'ordre des noms). Les vidéos ne vont jamais dans Git (`.gitignore`) ; le dossier `tools/pi-sim/videos/` est prévu pour elles.
+
 **Tests** :
 ```bash
 cd tools/pi-sim && .venv/bin/python -m pytest        # côté Pi
@@ -252,8 +267,13 @@ py -m pisim get mon_script.py C:\chemin\vers\copie.py
 py -m pisim get mon_script.py C:\chemin\vers\copie.py --crlf
 py -m pisim rm mon_script.py
 py -m pisim pong            # app Pong ouverte sur la calculatrice ; --auto : pi-sim joue seul
+py -m pip install --user av  # une fois : décodage des vidéos pour l'app Vidéo
+py -m pisim stream          # app Vidéo ouverte sur la calculatrice : mire animée
+py -m pisim stream --bench  # chaque format 10 s, puis un tableau
+py -m pisim video C:\chemin\vers\film.mp4 --loop
+py -m pisim video C:\chemin\vers\film.mp4 --format 160x120-16bits --delta --fps 20
 ```
-- On n'utilise pas de venv : sur certains PC, Windows (Device Guard) bloque les exécutables du venv (`.venv\Scripts\pip.exe`, `python.exe`). `py -m pip install --user` installe pyusb et libusb dans le dossier de l'utilisateur, sans droits administrateur.
+- On n'utilise pas de venv : sur certains PC, Windows (Device Guard) bloque les exécutables du venv (`.venv\Scripts\pip.exe`, `python.exe`). `py -m pip install --user` installe pyusb, libusb, Pillow, lz4 et av dans le dossier de l'utilisateur, sans droits administrateur ; ce sont des paquets pip ordinaires (av embarque son propre décodeur, il n'y a pas d'exécutable à installer). Sans av, `video` utilise ffmpeg s'il est déjà installé, sinon il accepte les GIF et les dossiers d'images.
 - `py -m pisim …` doit être lancé depuis `tools\pi-sim` (c'est là que Python trouve le module `pisim`).
 
 **Si pi-sim reste sur « en attente de la calculatrice »** : vérifier que Discussion est bien ouverte (le câble peut être branché avant ou après), débrancher/rebrancher le câble, fermer les pages web qui parlent à la calculatrice (webDFU, my.numworks.com). Si pi-sim dit « protocole 0x0100 », la calculatrice a encore l'ancien OS : reflasher le slot A.
@@ -282,6 +302,7 @@ Ne jamais débrancher la calculatrice pendant un flash.
 | `apps/` | les applications, une par dossier |
 | `apps/chat/` | **notre app Chat** |
 | `apps/pong/` | **app Pong** : démo du canal 3, calculatrice contre pi-sim |
+| `apps/video/` | **app Vidéo** : flux d'images en tuiles sur le canal 3, envoyé par pi-sim |
 | `apps/shared/link/` | **protocole NUM Link côté calculatrice** (trames, session, service fichiers, client TCP du simulateur ; `Makefile` à inclure par toute app qui ouvre la liaison) |
 | `docs/protocole.md` | spécification du protocole calculatrice ↔ Pi |
 | `tools/pi-sim/` | **simulateur du module Pi** (Python) |

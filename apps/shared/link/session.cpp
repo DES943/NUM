@@ -67,7 +67,9 @@ Session::Session(ByteLink * link, const char * name) :
   m_now(0),
   m_linkOpen(false),
   m_failed(0),
-  m_reliableHandler(nullptr)
+  m_reliableHandler(nullptr),
+  m_fastHandler(nullptr),
+  m_fastHandlerPort(0)
 {
   memset(m_fastLatestOnly, 0, sizeof(m_fastLatestOnly));
   resetState();
@@ -571,6 +573,16 @@ void Session::handleFast(const Frame & frame) {
         pumpFast();
       }
     }
+    return;
+  }
+  if (m_fastHandler != nullptr && frame.port == m_fastHandlerPort) {
+    // Flux (§8.6) : livré tout de suite, jusqu'au MTU
+    if (!acceptFastSeq(frame.port, frame.seq)) {
+      m_fastStats.stale++;
+      return;
+    }
+    m_fastStats.received++;
+    m_fastHandler->fastReceived(frame.port, frame.payload, frame.length);
     return;
   }
   if (!acceptFastSeq(frame.port, frame.seq) || frame.length > k_fastMaxPayload) {

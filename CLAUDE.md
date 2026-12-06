@@ -97,6 +97,13 @@ There is **no dynamic allocation on device**. Large buffers live inside app obje
 - Escher timers tick at 300 ms, so frames are driven by `Ion::Events::LinkData` (at least every 16 ms on the device, 8 ms on the simulator). `PongController::frame()` never waits for the Pi: non-blocking session update, fixed 16 ms physics steps with an accumulator (catch-up capped at 4 steps; this also paces the headless simulator, whose `msleep` is a no-op), ÉTAT every 33 ms, and the Pi paddle interpolated between messages. Keys are read with `Ion::Keyboard::scan()`.
 - It is the 10th app: digit `0` selects it, and External (before it) has no digit.
 
+### Vidéo app (`apps/video/`)
+
+- Image streaming (§8.6), port 17: pi-sim (`python -m pisim video FICHIER | stream [--bench]`, `pisim/video.py`) sends tiles on channel 3 (12-byte header: type, image u16, serial u16, x, y, w, h, coding; payload ≤ 500 so 4 frames fill a 2048-byte USB write; MTU kept at 512). Control on channel 2: DÉBUT `0x10`, FIN `0x11`, BILAN `0x90` (32 bytes, sent back at FIN), IMAGE COMPLÈTE `0x91`. Formats: 320x240 RGB565, 160x120 RGB565 ×2, 160x120 fixed 256-colour palette ×2 in raw LZ4 blocks (`ion/src/external/lz4`).
+- Tiles bypass the 2-frame channel-3 queue: `Link::Session::setFastHandler(port, FastHandler*)` delivers them during `update()`. `VideoController::fastReceived` waits for VBlank on the first tile of each image, then pushes each row (doubled for ×2) straight to the display; no frame buffer. `stream.*` is pure (parsing, palette, LZ4, `Stats`, BILAN/DÉBUT; tested in `test/stream.cpp`).
+- `App::Descriptor::fullScreen()` (escher) hides the title bar in `AppsContainer::switchTo`. `VideoView` has one `BannerView` subview, toggled with OK/EXE. Waiting/Bilan text uses Large/Small fonts, so literals are written NFKD.
+- 11th app, after Pong, no digit. pi-sim needs `pillow` and `lz4`; `av` (PyAV) decodes videos, otherwise ffmpeg if already installed. Video files are git-ignored.
+
 ### NUM Link (`apps/shared/link/`, `tools/pi-sim/`)
 
 - `frame.*` (encoding, CRC-16, CRC-32 IEEE, resynchronising decoder), `session.*` (channels 0–3; channel 3: 2-frame queues per direction that replace the oldest, payload ≤ 64, per-port stale check over 8 ports forgotten after 1 s, `setFastLatestOnly`, `fastStats()`; bench echo command `0x04` (echoes are pumped out while the batch is read), 37-byte report including `ByteLink::statistics()`: USB requests, busy services, busy ms, screens drawn and ms waiting for the display), `file_service.*` (port 2, §8.2), `byte_link.h` (byte-stream interface with `writeSpace()`), `usb_link.h` (device) and `tcp_link.*` (simulator client, `NUM_LINK_HOST`/`NUM_LINK_PORT`, default 127.0.0.1:5555).

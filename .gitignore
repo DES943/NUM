@@ -18,3 +18,18 @@ compile_commands.json
 __pycache__/
 .pytest_cache/
 builds/simulator/
+
+# App Vidéo : les vidéos et animations envoyées par pi-sim ne vont jamais
+# dans le dépôt
+*.mp4
+*.m4v
+*.mov
+*.avi
+*.mkv
+*.webm
+*.wmv
+*.flv
+*.mpg
+*.mpeg
+*.gif
+tools/pi-sim/videos/

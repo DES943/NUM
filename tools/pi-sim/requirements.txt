@@ -4,3 +4,8 @@ pytest>=8
 # sudo apt install libusb-1.0-0)
 pyusb>=1.2
 libusb-package>=1.0
+# App Vidéo (python -m pisim video / stream) : Pillow (images, GIF, mise à
+# l'échelle) et lz4 (format 160x120-palette). Pour lire des vidéos (mp4…) :
+# python -m pip install av (paquet pip qui embarque le décodage, pas d'exe)
+pillow>=10
+lz4>=4
