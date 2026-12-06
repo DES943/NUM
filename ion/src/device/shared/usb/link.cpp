@@ -137,6 +137,20 @@ bool service() {
   return activity;
 }
 
+void pollOnce() {
+  /* Câble absent ou branché depuis l'ouverture : service() s'en occupe
+   * (énumération), on ne le fait pas ici */
+  if (s_device == nullptr || !s_wasPlugged || !Ion::USB::isPlugged()) {
+    return;
+  }
+  size_t received = s_device->fromHost()->length();
+  size_t pending = s_device->toHost()->length();
+  s_device->poll();
+  if (s_device->fromHost()->length() > received || s_device->toHost()->length() < pending) {
+    s_activity = true;
+  }
+}
+
 bool takeActivity() {
   bool activity = s_activity;
   s_activity = false;

@@ -21,10 +21,41 @@ App::Snapshot * State() {
 
 }
 
+/* Peint area dans la couleur color, sauf le trou hole (déjà peint ou peint
+ * ensuite) : chaque pixel n'est écrit qu'une fois. */
+static void Fill(KDContext * ctx, KDCoordinate x, KDCoordinate y, KDCoordinate w, KDCoordinate h, KDColor color) {
+  if (w > 0 && h > 0) {
+    ctx->fillRect(KDRect(x, y, w, h), color);
+  }
+}
+
+static void FillAround(KDContext * ctx, KDRect area, KDRect hole, KDColor color) {
+  hole = hole.intersectedWith(area);
+  if (hole.isEmpty()) {
+    Fill(ctx, area.x(), area.y(), area.width(), area.height(), color);
+    return;
+  }
+  KDCoordinate areaRight = area.x() + area.width();
+  KDCoordinate holeRight = hole.x() + hole.width();
+  KDCoordinate holeBottom = hole.y() + hole.height();
+  Fill(ctx, area.x(), area.y(), area.width(), hole.y() - area.y(), color);
+  Fill(ctx, area.x(), hole.y(), hole.x() - area.x(), hole.height(), color);
+  Fill(ctx, holeRight, hole.y(), areaRight - holeRight, hole.height(), color);
+  Fill(ctx, area.x(), holeBottom, area.width(), area.y() + area.height() - holeBottom, color);
+}
+
 ElementsView::ElementsView() :
-  View(),
-  m_bannerValueView(0.0f, 0.0f, k_bannerTextColor, k_bannerColor)
+  View()
 {
+}
+
+View * ElementsView::subviewAtIndex(int index) {
+  return index == 0 ? static_cast<View *>(&m_zoomView) : &m_bannerView;
+}
+
+void ElementsView::layoutSubviews(bool force) {
+  m_zoomView.setFrame(ZoomedAreaFrame(), force);
+  m_bannerView.setFrame(bannerFrame(), force);
 }
 
 KDRect ElementsView::RectForCell(uint8_t cell) {
@@ -49,11 +80,6 @@ KDRect ElementsView::ZoomedAreaFrame() {
                 k_tableTopMargin + k_firstRowAfter * (k_cellSize + k_cellMargin) - k_cellMargin);
 }
 
-KDRect ElementsView::ZoomedCellFrame() {
-  KDRect area = ZoomedAreaFrame();
-  return KDRect(area.x() + k_zoomedViewMargin, area.y() + area.height() - k_zoomedViewMargin - k_tileSize, k_tileSize, k_tileSize);
-}
-
 KDRect ElementsView::bannerFrame() const {
   KDCoordinate height = k_bannerHeight + k_bannerBorder;
   return KDRect(0, bounds().height() - height, bounds().width(), height);
@@ -63,7 +89,13 @@ void ElementsView::drawRect(KDContext * ctx, KDRect rect) const {
   AtomicNumber selected = State()->selectedElement();
   Field field = State()->field();
 
-  ctx->fillRect(rect, k_backgroundColor);
+  /* Fond blanc, sauf sous la case agrandie et le bandeau (sous-vues qui
+   * peignent toute leur surface) */
+  KDRect zoom = ZoomedAreaFrame();
+  KDRect table(0, 0, bounds().width(), bannerFrame().y());
+  ctx->fillRect(rect.intersectedWith(KDRect(0, 0, zoom.x(), zoom.height())), k_backgroundColor);
+  ctx->fillRect(rect.intersectedWith(KDRect(zoom.x() + zoom.width(), 0, table.width() - zoom.x() - zoom.width(), zoom.height())), k_backgroundColor);
+  ctx->fillRect(rect.intersectedWith(KDRect(0, zoom.height(), table.width(), table.height() - zoom.height())), k_backgroundColor);
   drawLigatures(ctx);
   for (AtomicNumber z = 1; z <= ElementsDataBase::k_numberOfElements; z++) {
     if (RectWithMargins(RectForCell(TableLayout::CellForElement(z))).intersects(rect)) {
@@ -74,9 +106,7 @@ void ElementsView::drawRect(KDContext * ctx, KDRect rect) const {
     // Bordure de sélection, dans la marge autour de la case
     KDRect cell = RectForCell(TableLayout::CellForElement(selected));
     ctx->strokeRect(RectWithMargins(cell), DataField::Colors(field, selected).fg);
-    drawZoomedElement(ctx, selected, field);
   }
-  drawBanner(ctx, selected, field);
 }
 
 void ElementsView::drawElementCell(KDContext * ctx, AtomicNumber z, Field field) const {
@@ -117,17 +147,27 @@ void DrawElementTile(KDContext * ctx, KDPoint origin, AtomicNumber z, ColorPair 
   ctx->drawString(zBuffer, KDPoint(symbolOrigin.x() - zSize.width() - k_symbolNumbersMargin, symbolOrigin.y() + symbolSize.height() - k_zVerticalOffset), KDFont::SmallFont, colors.fg, colors.bg);
 }
 
-void ElementsView::drawZoomedElement(KDContext * ctx, AtomicNumber z, Field field) const {
-  ColorPair colors = DataField::Colors(field, z);
-  KDRect frame = ZoomedCellFrame();
-  DrawElementTile(ctx, frame.origin(), z, colors);
+void ElementsView::ZoomView::drawRect(KDContext * ctx, KDRect rect) const {
+  AtomicNumber z = State()->selectedElement();
+  if (!ElementsDataBase::IsElement(z)) {
+    ctx->fillRect(bounds(), k_backgroundColor);
+    return;
+  }
+  ColorPair colors = DataField::Colors(State()->field(), z);
+  KDCoordinate width = bounds().width();
+  KDRect tile(k_zoomedViewMargin, bounds().height() - k_zoomedViewMargin - k_tileSize, k_tileSize, k_tileSize);
+  // Bande de la case et du nom : tout le reste est blanc
+  KDRect band(tile.x(), tile.y(), width - k_zoomedViewMargin - tile.x(), tile.height());
+  FillAround(ctx, bounds(), band, k_backgroundColor);
+  DrawElementTile(ctx, tile.origin(), z, colors);
 
   // Nom de l'élément, centré à droite de la case
   const char * name = I18n::translate(ElementsDataBase::Data(z).name);
   KDSize nameSize = KDFont::SmallFont->stringSize(name);
-  KDRect area = ZoomedAreaFrame();
-  KDCoordinate nameX = frame.x() + frame.width() + (area.x() + area.width() - k_zoomedViewMargin - frame.x() - frame.width() - nameSize.width()) / 2;
-  ctx->drawString(name, KDPoint(nameX, frame.y() + (frame.height() - nameSize.height()) / 2), KDFont::SmallFont, colors.fg, k_backgroundColor);
+  KDCoordinate right = tile.x() + tile.width();
+  KDRect nameRect(right + (width - k_zoomedViewMargin - right - nameSize.width()) / 2, tile.y() + (tile.height() - nameSize.height()) / 2, nameSize);
+  FillAround(ctx, KDRect(right, band.y(), band.x() + band.width() - right, band.height()), nameRect, k_backgroundColor);
+  ctx->drawString(name, nameRect.origin(), KDFont::SmallFont, colors.fg, k_backgroundColor);
 }
 
 void ElementsView::drawLigatures(KDContext * ctx) const {
@@ -149,15 +189,42 @@ void ElementsView::drawLigatures(KDContext * ctx) const {
   ctx->fillRect(KDRect(x + shortArm + thickness, y + yOffset + height - thickness, longArm, thickness), k_ligatureColor);
 }
 
-KDCoordinate ElementsView::bannerLegendX(AtomicNumber z) const {
+ElementsView::BannerView::BannerView() :
+  View(),
+  m_valueView(0.0f, 0.0f, k_bannerTextColor, k_bannerColor),
+  m_valueFrame(KDRectZero)
+{
+}
+
+KDCoordinate ElementsView::BannerView::LegendX(AtomicNumber z) {
   return ElementsDataBase::IsElement(z) ? k_dotLeftMargin + k_dotDiameter + k_dotLegendMargin : k_dotLeftMargin;
 }
 
-void ElementsView::drawBanner(KDContext * ctx, AtomicNumber z, Field field) const {
-  KDRect banner = bannerFrame();
-  KDCoordinate top = banner.y() + k_bannerBorder;
-  ctx->fillRect(KDRect(banner.x(), banner.y(), banner.width(), k_bannerBorder), k_bannerBorderColor);
-  ctx->fillRect(KDRect(banner.x(), top, banner.width() - k_buttonWidth, k_bannerHeight), k_bannerColor);
+void ElementsView::BannerView::drawRect(KDContext * ctx, KDRect rect) const {
+  AtomicNumber z = State()->selectedElement();
+  Field field = State()->field();
+  KDCoordinate width = bounds().width();
+  KDCoordinate top = k_bannerBorder;
+  ctx->fillRect(KDRect(0, 0, width, k_bannerBorder), k_bannerBorderColor);
+
+  // Légende : nom de la catégorie, ou nom de la propriété (suivi de la valeur)
+  I18n::Message message = ElementsDataBase::IsElement(z) ? DataField::ValueMessage(field, z) : I18n::Message::Default;
+  const char * legend = I18n::translate(message != I18n::Message::Default ? message : DataField::Legend(field));
+  KDSize legendSize = KDFont::SmallFont->stringSize(legend);
+  KDRect legendRect(LegendX(z), top + (k_bannerHeight - legendSize.height()) / 2, legendSize);
+  KDRect text(KDRect(0, top, width - k_buttonWidth, k_bannerHeight));
+  /* Fond : tout sauf la légende et la valeur (la sous-vue peint son fond) ;
+   * la pastille est peinte par-dessus, elle est minuscule. */
+  KDRect value = m_valueFrame.intersectedWith(text);
+  if (value.isEmpty()) {
+    FillAround(ctx, text, legendRect, k_bannerColor);
+  } else {
+    KDRect line(legendRect.x(), top, value.x() + value.width() - legendRect.x(), k_bannerHeight);
+    FillAround(ctx, text, line, k_bannerColor);
+    FillAround(ctx, KDRect(legendRect.x(), top, value.x() - legendRect.x(), k_bannerHeight), legendRect, k_bannerColor);
+    FillAround(ctx, KDRect(value.x(), top, value.width(), k_bannerHeight), value, k_bannerColor);
+  }
+  ctx->drawString(legend, legendRect.origin(), KDFont::SmallFont, k_bannerTextColor, k_bannerColor);
 
   if (ElementsDataBase::IsElement(z)) {
     // Pastille ronde de la couleur de l'élément
@@ -169,44 +236,47 @@ void ElementsView::drawBanner(KDContext * ctx, AtomicNumber z, Field field) cons
     }
   }
 
-  // Légende : nom de la catégorie, ou nom de la propriété (suivi de la valeur)
-  I18n::Message message = ElementsDataBase::IsElement(z) ? DataField::ValueMessage(field, z) : I18n::Message::Default;
-  const char * legend = I18n::translate(message != I18n::Message::Default ? message : DataField::Legend(field));
-  KDSize legendSize = KDFont::SmallFont->stringSize(legend);
-  ctx->drawString(legend, KDPoint(bannerLegendX(z), top + (k_bannerHeight - legendSize.height()) / 2), KDFont::SmallFont, k_bannerTextColor, k_bannerColor);
-
   // Bouton « … », surligné quand il est sélectionné
-  KDRect button(banner.width() - k_buttonWidth, top, k_buttonWidth, k_bannerHeight);
+  KDRect button(width - k_buttonWidth, top, k_buttonWidth, k_bannerHeight);
   KDColor buttonColor = ElementsDataBase::IsElement(z) ? k_bannerColor : k_buttonSelectedColor;
-  ctx->fillRect(button, buttonColor);
   constexpr KDCoordinate k_dotSize = 2;
   constexpr KDCoordinate k_dotSpacing = 5;
   KDCoordinate dotsX = button.x() + (button.width() - (3 * k_dotSize + 2 * k_dotSpacing)) / 2;
   KDCoordinate dotsY = button.y() + (button.height() - k_dotSize) / 2;
+  FillAround(ctx, button, KDRect(dotsX, dotsY, 3 * k_dotSize + 2 * k_dotSpacing, k_dotSize), buttonColor);
   for (int i = 0; i < 3; i++) {
     ctx->fillRect(KDRect(dotsX + i * (k_dotSize + k_dotSpacing), dotsY, k_dotSize, k_dotSize), k_bannerTextColor);
+    if (i < 2) {
+      ctx->fillRect(KDRect(dotsX + i * (k_dotSize + k_dotSpacing) + k_dotSize, dotsY, k_dotSpacing, k_dotSize), buttonColor);
+    }
   }
 }
 
-void ElementsView::layoutSubviews(bool force) {
+void ElementsView::BannerView::layoutSubviews(bool force) {
   AtomicNumber z = State()->selectedElement();
   Field field = State()->field();
   if (!DataField::HasValue(field, z) || !ElementsDataBase::IsElement(z)) {
-    m_bannerValueView.setLayout(Poincare::Layout());
-    m_bannerValueView.setFrame(KDRectZero, force);
+    m_valueView.setLayout(Poincare::Layout());
+    m_valueFrame = KDRectZero;
+    m_valueView.setFrame(m_valueFrame, force);
     return;
   }
   // Valeur placée juste après le nom de la propriété
   const char * legend = I18n::translate(DataField::Legend(field));
-  KDCoordinate x = bannerLegendX(z) + KDFont::SmallFont->stringSize(legend).width() + KDFont::SmallFont->glyphSize().width();
+  KDCoordinate x = LegendX(z) + KDFont::SmallFont->stringSize(legend).width() + KDFont::SmallFont->glyphSize().width();
   Poincare::Layout value = DataField::ValueLayout(field, z, KDFont::SmallFont);
-  m_bannerValueView.setLayout(value);
+  m_valueView.setLayout(value);
   /* La ligne de base de la valeur est alignée sur celle de la légende, même
    * si la valeur a un exposant (g/cm³). */
-  KDRect banner = bannerFrame();
   KDCoordinate glyphHeight = KDFont::SmallFont->glyphSize().height();
-  KDCoordinate legendBaseline = banner.y() + k_bannerBorder + (k_bannerHeight - glyphHeight) / 2 + glyphHeight / 2;
-  m_bannerValueView.setFrame(KDRect(x, legendBaseline - value.baseline(), banner.width() - k_buttonWidth - x, value.layoutSize().height()), force);
+  KDCoordinate legendBaseline = k_bannerBorder + (k_bannerHeight - glyphHeight) / 2 + glyphHeight / 2;
+  m_valueFrame = KDRect(x, legendBaseline - value.baseline(), bounds().width() - k_buttonWidth - x, value.layoutSize().height());
+  m_valueView.setFrame(m_valueFrame, force);
+}
+
+void ElementsView::BannerView::reload() {
+  markRectAsDirty(bounds());
+  layoutSubviews();
 }
 
 void ElementsView::selectionDidChange(AtomicNumber previous, AtomicNumber current) {
@@ -216,14 +286,14 @@ void ElementsView::selectionDidChange(AtomicNumber previous, AtomicNumber curren
   if (ElementsDataBase::IsElement(current)) {
     markRectAsDirty(RectWithMargins(RectForCell(TableLayout::CellForElement(current))));
   }
-  markRectAsDirty(ZoomedAreaFrame());
-  markRectAsDirty(bannerFrame());
-  layoutSubviews();
+  m_zoomView.reload();
+  m_bannerView.reload();
 }
 
 void ElementsView::reload() {
   markRectAsDirty(bounds());
-  layoutSubviews();
+  m_zoomView.reload();
+  m_bannerView.reload();
 }
 
 }

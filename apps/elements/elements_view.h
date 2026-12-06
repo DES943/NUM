@@ -14,7 +14,12 @@ constexpr KDCoordinate k_tileSize = k_tileCellSize + 2 * k_tileBorder;
 void DrawElementTile(KDContext * ctx, KDPoint origin, AtomicNumber z, ColorPair colors);
 
 /* Écran principal : tableau périodique coloré, case agrandie de l'élément
- * sélectionné avec son nom, et bandeau en bas (pastille, légende, bouton « … »). */
+ * sélectionné avec son nom, et bandeau en bas (pastille, légende, bouton « … »).
+ * La case agrandie et le bandeau sont des sous-vues : Escher ne garde qu'un
+ * rectangle sale par vue, et l'union « ancienne case + nouvelle case + case
+ * agrandie + bandeau » couvrait presque tout l'écran à chaque déplacement.
+ * Chaque zone est peinte en une passe (pas d'effacement en blanc avant le
+ * dessin), pour qu'un balayage de l'écran ne la montre jamais vide. */
 class ElementsView : public View {
 public:
   ElementsView();
@@ -38,24 +43,42 @@ private:
   constexpr static KDCoordinate k_dotLegendMargin = 12;
   constexpr static KDCoordinate k_buttonWidth = 37;
 
+  // Case agrandie et nom de l'élément sélectionné (coordonnées locales)
+  class ZoomView : public View {
+  public:
+    void reload() { markRectAsDirty(bounds()); }
+    void drawRect(KDContext * ctx, KDRect rect) const override;
+  };
+
+  // Bandeau du bas, avec la valeur de la propriété en sous-vue
+  class BannerView : public View {
+  public:
+    BannerView();
+    void reload();
+    void drawRect(KDContext * ctx, KDRect rect) const override;
+  private:
+    int numberOfSubviews() const override { return 1; }
+    View * subviewAtIndex(int index) override { return &m_valueView; }
+    void layoutSubviews(bool force = false) override;
+    static KDCoordinate LegendX(AtomicNumber z);
+    ExpressionView m_valueView;
+    KDRect m_valueFrame;  // cadre de m_valueView, dans le bandeau
+  };
+
   static KDRect RectForCell(uint8_t cell);
   static KDRect RectWithMargins(KDRect r) { return KDRect(r.x() - k_cellMargin, r.y() - k_cellMargin, r.width() + 2 * k_cellMargin, r.height() + 2 * k_cellMargin); }
   static KDRect ZoomedAreaFrame();
-  static KDRect ZoomedCellFrame();
   KDRect bannerFrame() const;
 
-  int numberOfSubviews() const override { return 1; }
-  View * subviewAtIndex(int index) override { return &m_bannerValueView; }
+  int numberOfSubviews() const override { return 2; }
+  View * subviewAtIndex(int index) override;
   void layoutSubviews(bool force = false) override;
 
   void drawElementCell(KDContext * ctx, AtomicNumber z, Field field) const;
-  void drawZoomedElement(KDContext * ctx, AtomicNumber z, Field field) const;
   void drawLigatures(KDContext * ctx) const;
-  void drawBanner(KDContext * ctx, AtomicNumber z, Field field) const;
-  KDCoordinate bannerLegendX(AtomicNumber z) const;
 
-  // Valeur affichée dans le bandeau pour les propriétés numériques
-  ExpressionView m_bannerValueView;
+  ZoomView m_zoomView;
+  BannerView m_bannerView;
 };
 
 }

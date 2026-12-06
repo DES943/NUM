@@ -1,10 +1,71 @@
 #include "chat_view.h"
 #include "utf8.h"
+#include <string.h>
 
 namespace Chat {
 
 // Petite police 6×10, avec les lettres accentuees (voir KDFont::TinyFont)
 static const KDFont * font() { return KDFont::TinyFont; }
+
+static constexpr KDColor k_white = KDColorWhite;
+static KDColor inputBackground() { return KDColor::RGB24(0xE0E0E0); }
+static KDColor noticeColor() { return KDColor::RGB24(0xC0392B); }
+static KDColor hintColor() { return KDColor::RGB24(0x888888); }
+
+/* ctx nul : on ne fait que mesurer (HistoryView::reload) */
+static void fill(KDContext * ctx, KDCoordinate x, KDCoordinate y, KDCoordinate w, KDCoordinate h, KDColor color) {
+  if (ctx != nullptr && w > 0 && h > 0) {
+    ctx->fillRect(KDRect(x, y, w, h), color);
+  }
+}
+
+// Nombre de caracteres affiches (les accents combinants ne comptent pas)
+static int glyphCount(const char * text, int bytes) {
+  int count = 0;
+  for (int b = 0; b < bytes; b++) {
+    if (Utf8::startsGlyph(text + b)) { count++; }
+  }
+  return count;
+}
+
+/* Une bande de texte d'une ligne, de x0 à x0 + width : le texte en x, le
+ * reste en bg. Chaque pixel n'est peint qu'une fois (drawString peint le
+ * fond de ses caracteres). */
+static void paintTextRow(KDContext * ctx, KDCoordinate x0, KDCoordinate width, KDCoordinate y,
+                         KDCoordinate x, const char * text, int bytes, KDColor fg, KDColor bg) {
+  if (ctx == nullptr) {
+    return;
+  }
+  KDCoordinate glyphW = font()->glyphSize().width();
+  KDCoordinate glyphH = font()->glyphSize().height();
+  KDCoordinate textW = glyphCount(text, bytes) * glyphW;
+  fill(ctx, x0, y, x - x0, glyphH, bg);
+  ctx->drawString(text, KDPoint(x, y), font(), fg, bg, bytes);
+  fill(ctx, x + textW, y, x0 + width - x - textW, glyphH, bg);
+}
+
+ChatView::ChatView(const ChatState * state) :
+  View(),
+  m_history(state),
+  m_status(state),
+  m_input(state)
+{
+}
+
+View * ChatView::subviewAtIndex(int index) {
+  if (index == 0) { return &m_history; }
+  if (index == 1) { return &m_status; }
+  return &m_input;
+}
+
+void ChatView::layoutSubviews(bool force) {
+  KDCoordinate width = bounds().width();
+  KDCoordinate inputTop = bounds().height() - k_inputHeight;
+  KDCoordinate statusWidth = k_margin + k_statusWidth;
+  m_history.setFrame(KDRect(0, 0, width, inputTop), force);
+  m_status.setFrame(KDRect(0, inputTop, statusWidth, k_inputHeight), force);
+  m_input.setFrame(KDRect(statusWidth, inputTop, width - statusWidth, k_inputHeight), force);
+}
 
 int ChatView::inputSlots() const {
   int slots = (bounds().width() - 2 * k_margin - k_statusWidth) / font()->glyphSize().width();
@@ -14,7 +75,7 @@ int ChatView::inputSlots() const {
 /* Decoupe text en lignes d'au plus maxGlyphsPerLine caracteres.
  * On coupe de preference sur un espace ; si un mot est trop long,
  * on le coupe au milieu. Renvoie le nombre de lignes. */
-int ChatView::wrap(const char * text, int maxGlyphsPerLine, Line lines[], int maxLines) {
+int ChatView::HistoryView::wrap(const char * text, int maxGlyphsPerLine, Line lines[], int maxLines) {
   int n = 0;
   const char * p = text;
   while (*p != 0 && n < maxLines) {
@@ -34,120 +95,165 @@ int ChatView::wrap(const char * text, int maxGlyphsPerLine, Line lines[], int ma
   return n;
 }
 
-void ChatView::drawRect(KDContext * ctx, KDRect rect) const {
-  KDCoordinate inputTop = bounds().height() - k_inputHeight;
-  ctx->fillRect(KDRect(0, 0, bounds().width(), inputTop), KDColorWhite);
-  KDCoordinate historyBottom = drawBanner(ctx, inputTop);
-  drawHistory(ctx, historyBottom);
-  drawInput(ctx, inputTop);
-}
 
-static KDColor noticeColor() { return KDColor::RGB24(0xC0392B); }
+/* ---------- Fil ---------- */
 
-/* Bandeau temporaire juste au-dessus de la saisie. Renvoie le bas de la
- * zone qui reste pour le fil. */
-KDCoordinate ChatView::drawBanner(KDContext * ctx, KDCoordinate bottom) const {
+/* Bandeau temporaire tout en bas du fil. Renvoie le bas de la zone qui reste
+ * pour les messages. */
+KDCoordinate ChatView::HistoryView::drawBanner(KDContext * ctx, KDCoordinate bottom) const {
   if (m_state->banner == nullptr) {
     return bottom;
   }
-  KDCoordinate h = font()->glyphSize().height() + 2 * k_padding;
+  KDCoordinate glyphH = font()->glyphSize().height();
+  KDCoordinate h = glyphH + 2 * ChatView::k_padding;
+  KDCoordinate width = bounds().width();
   KDColor bg = KDColor::RGB24(0xFBE3E1);
-  ctx->fillRect(KDRect(0, bottom - h, bounds().width(), h), bg);
-  KDSize s = font()->stringSize(m_state->banner);
-  ctx->drawString(m_state->banner, KDPoint((bounds().width() - s.width()) / 2, bottom - h + k_padding),
-                  font(), noticeColor(), bg);
-  return bottom - h;
+  KDCoordinate top = bottom - h;
+  fill(ctx, 0, top, width, ChatView::k_padding, bg);
+  int bytes = static_cast<int>(strlen(m_state->banner));
+  KDCoordinate textW = glyphCount(m_state->banner, bytes) * font()->glyphSize().width();
+  paintTextRow(ctx, 0, width, top + ChatView::k_padding, (width - textW) / 2, m_state->banner, bytes, noticeColor(), bg);
+  fill(ctx, 0, top + ChatView::k_padding + glyphH, width, h - ChatView::k_padding - glyphH, bg);
+  return top;
 }
 
-void ChatView::drawHistory(KDContext * ctx, KDCoordinate bottom) const {
+/* Ne salit que la bande occupée par les messages, avant ou après le
+ * changement : au-dessus, le blanc ne change pas. */
+void ChatView::HistoryView::reload() {
+  KDCoordinate top = paint(nullptr);
+  if (m_paintedTop < top) {
+    top = m_paintedTop;
+  }
+  markRectAsDirty(KDRect(0, top, bounds().width(), bounds().height() - top));
+}
+
+void ChatView::HistoryView::drawRect(KDContext * ctx, KDRect rect) const {
+  m_paintedTop = paint(ctx);
+}
+
+/* Peint du bas vers le haut, en une seule passe : bulles, avis et bandes
+ * blanches entre eux. Rien n'est effacé avant d'être repeint. Renvoie le
+ * haut de la zone occupée (0 si tout le fil en dépend). Avec ctx nul, ne
+ * fait que mesurer. */
+KDCoordinate ChatView::HistoryView::paint(KDContext * ctx) const {
+  KDCoordinate width = bounds().width();
   KDCoordinate glyphW = font()->glyphSize().width();
   KDCoordinate glyphH = font()->glyphSize().height();
-  KDCoordinate y = bottom - k_margin;
+  KDCoordinate padding = ChatView::k_padding;
+  KDCoordinate margin = ChatView::k_margin;
+  KDCoordinate bottom = drawBanner(ctx, bounds().height());
 
   // Fil vide : on explique ou on en est
   if (m_state->count == 0) {
     const char * hint = m_state->connected ? "Connecté ! Écris un message." : "En attente d'un correspondant…";
-    KDSize s = font()->stringSize(hint);
-    ctx->drawString(hint, KDPoint((bounds().width() - s.width()) / 2, (bottom - s.height()) / 2),
-                    font(), KDColor::RGB24(0x888888), KDColorWhite);
-    return;
+    int bytes = static_cast<int>(strlen(hint));
+    KDCoordinate textW = glyphCount(hint, bytes) * glyphW;
+    KDCoordinate y = (bottom - glyphH) / 2;
+    fill(ctx, 0, 0, width, y, k_white);
+    paintTextRow(ctx, 0, width, y, (width - textW) / 2, hint, bytes, hintColor(), k_white);
+    fill(ctx, 0, y + glyphH, width, bottom - y - glyphH, k_white);
+    return 0;
   }
+
+  KDCoordinate cursor = bottom;          // tout ce qui est en dessous est peint
+  fill(ctx, 0, cursor - margin, width, margin, k_white);
+  cursor -= margin;
 
   // Indicateur quand on a remonte dans le fil
   if (m_state->scroll > 0) {
     const char * hint = "v  messages plus récents  v";
-    KDSize s = font()->stringSize(hint);
-    y -= s.height();
-    ctx->drawString(hint, KDPoint((bounds().width() - s.width()) / 2, y),
-                    font(), KDColor::RGB24(0x888888), KDColorWhite);
-    y -= k_margin;
+    int bytes = static_cast<int>(strlen(hint));
+    KDCoordinate textW = glyphCount(hint, bytes) * glyphW;
+    cursor -= glyphH;
+    paintTextRow(ctx, 0, width, cursor, (width - textW) / 2, hint, bytes, hintColor(), k_white);
+    fill(ctx, 0, cursor - margin, width, margin, k_white);
+    cursor -= margin;
   }
 
   // Une bulle prend au plus 3/4 de la largeur
-  int maxGlyphsPerLine = (bounds().width() * 3 / 4 - 2 * k_padding) / glyphW;
+  int maxGlyphsPerLine = (width * 3 / 4 - 2 * padding) / glyphW;
 
   // Du message le plus recent visible vers le plus ancien
   for (int i = m_state->count - 1 - m_state->scroll; i >= 0; i--) {
     const Message & m = m_state->history[i];
     Line lines[k_maxLines];
     int n = wrap(m.text, maxGlyphsPerLine, lines, k_maxLines);
-
     int widest = 0;
     for (int l = 0; l < n; l++) {
-      int g = 0;
-      for (int b = 0; b < lines[l].bytes; b++) {
-        if (Utf8::startsGlyph(lines[l].start + b)) { g++; }
-      }
+      int g = glyphCount(lines[l].start, lines[l].bytes);
       if (g > widest) { widest = g; }
     }
-    KDCoordinate w = widest * glyphW + 2 * k_padding;
-    KDCoordinate h = n * glyphH + 2 * k_padding;
-
-    y -= h;
+    KDCoordinate w = widest * glyphW + 2 * padding;
+    KDCoordinate h = n * glyphH + 2 * padding;
+    KDCoordinate y = cursor - h;
     if (y < 0) { break; }                 // plus de place : on s'arrete
 
     if (m.kind == Kind::Notice) {         // avis : centre, sans bulle
-      KDCoordinate x = (bounds().width() - w) / 2;
+      KDCoordinate x = (width - w) / 2 + padding;
+      fill(ctx, 0, y, width, padding, k_white);
       for (int l = 0; l < n; l++) {
-        ctx->drawString(lines[l].start, KDPoint(x + k_padding, y + k_padding + l * glyphH),
-                        font(), noticeColor(), KDColorWhite, lines[l].bytes);
+        paintTextRow(ctx, 0, width, y + padding + l * glyphH, x, lines[l].start, lines[l].bytes, noticeColor(), k_white);
       }
-      y -= k_margin;
-      continue;
+      fill(ctx, 0, y + padding + n * glyphH, width, padding, k_white);
+    } else {
+      bool fromMe = m.kind == Kind::Sent;
+      KDCoordinate x = fromMe ? width - w - margin : margin;
+      KDColor bg = fromMe ? KDColor::RGB24(0x008F8C) : KDColor::RGB24(0xEDEDED);
+      KDColor fg = fromMe ? KDColorWhite : KDColorBlack;
+      // Blanc de part et d'autre de la bulle
+      fill(ctx, 0, y, x, h, k_white);
+      fill(ctx, x + w, y, width - x - w, h, k_white);
+      // La bulle : marges intérieures, puis chaque ligne
+      fill(ctx, x, y, w, padding, bg);
+      fill(ctx, x, y + h - padding, w, padding, bg);
+      for (int l = 0; l < n; l++) {
+        KDCoordinate lineY = y + padding + l * glyphH;
+        fill(ctx, x, lineY, padding, glyphH, bg);
+        paintTextRow(ctx, x + padding, w - padding, lineY, x + padding, lines[l].start, lines[l].bytes, fg, bg);
+      }
     }
-    bool fromMe = m.kind == Kind::Sent;
-    KDCoordinate x = fromMe ? bounds().width() - w - k_margin : k_margin;
-    KDColor bg = fromMe ? KDColor::RGB24(0x008F8C) : KDColor::RGB24(0xEDEDED);
-    KDColor fg = fromMe ? KDColorWhite : KDColorBlack;
-    ctx->fillRect(KDRect(x, y, w, h), bg);
-    for (int l = 0; l < n; l++) {
-      ctx->drawString(lines[l].start, KDPoint(x + k_padding, y + k_padding + l * glyphH),
-                      font(), fg, bg, lines[l].bytes);
-    }
-    y -= k_margin;
+    fill(ctx, 0, y - margin, width, margin, k_white);
+    cursor = y - margin;
   }
+  // Le haut, au-dessus du plus ancien message visible
+  fill(ctx, 0, 0, width, cursor, k_white);
+  return cursor;
 }
 
-void ChatView::drawInput(KDContext * ctx, KDCoordinate top) const {
-  KDColor bg = KDColor::RGB24(0xE0E0E0);
+/* ---------- Pastille et saisie ---------- */
+
+void ChatView::StatusView::drawRect(KDContext * ctx, KDRect rect) const {
+  // Pastille : verte = connecte, rouge = en attente du correspondant
+  KDColor bg = inputBackground();
+  KDColor dot = m_state->connected ? KDColor::RGB24(0x1D9E75) : KDColor::RGB24(0xE24B4A);
+  KDCoordinate size = 6;
+  KDCoordinate x = ChatView::k_margin;
+  KDCoordinate y = (bounds().height() - size) / 2;
+  KDCoordinate width = bounds().width();
+  KDCoordinate height = bounds().height();
+  fill(ctx, 0, 0, width, y, bg);
+  fill(ctx, 0, y, x, size, bg);
+  fill(ctx, x, y, size, size, dot);
+  fill(ctx, x + size, y, width - x - size, size, bg);
+  fill(ctx, 0, y + size, width, height - y - size, bg);
+}
+
+void ChatView::InputView::drawRect(KDContext * ctx, KDRect rect) const {
+  KDColor bg = inputBackground();
   KDCoordinate glyphW = font()->glyphSize().width();
   KDCoordinate glyphH = font()->glyphSize().height();
-  ctx->fillRect(KDRect(0, top, bounds().width(), k_inputHeight), bg);
-
-  // Pastille : verte = connecte, rouge = en attente du correspondant
-  KDColor dot = m_state->connected ? KDColor::RGB24(0x1D9E75) : KDColor::RGB24(0xE24B4A);
-  ctx->fillRect(KDRect(k_margin, top + (k_inputHeight - 6) / 2, 6, 6), dot);
-  KDCoordinate textX = k_margin + k_statusWidth;
-
+  KDCoordinate width = bounds().width();
+  KDCoordinate height = bounds().height();
+  KDCoordinate textY = (height - glyphH) / 2;
   // On n'affiche que la "fenetre" visible de la saisie
+  int slots = (width - ChatView::k_margin) / glyphW;
   const char * first = Utf8::glyphAt(m_state->input, m_state->inputFirst);
-  const char * last = Utf8::glyphAt(first, inputSlots());
-  KDCoordinate textY = top + (k_inputHeight - glyphH) / 2;
-  ctx->drawString(first, KDPoint(textX, textY), font(), KDColorBlack, bg,
-                  static_cast<int>(last - first));
-
+  const char * last = Utf8::glyphAt(first, slots > 1 ? slots : 1);
+  fill(ctx, 0, 0, width, textY, bg);
+  paintTextRow(ctx, 0, width, textY, 0, first, static_cast<int>(last - first), KDColorBlack, bg);
+  fill(ctx, 0, textY + glyphH, width, height - textY - glyphH, bg);
   // Curseur : un trait vertical de 1 pixel
-  KDCoordinate cursorX = textX + (m_state->cursor - m_state->inputFirst) * glyphW;
+  KDCoordinate cursorX = (m_state->cursor - m_state->inputFirst) * glyphW;
   ctx->fillRect(KDRect(cursorX, textY, 1, glyphH), KDColorBlack);
 }
 

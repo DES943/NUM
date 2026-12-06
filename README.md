@@ -224,15 +224,20 @@ py -m pisim bench
 ```
 pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets), puis un transfert de fichier (canal 1) : envoi et relecture d'un script `numbench.py` de 32 Ko (plus petit s'il n'y a pas la place), supprimé à la fin. Enfin, le canal 3 en écho (100 trames/s) : seul, puis pendant des transferts de fichier enchaînés (trames/s revenues, pertes, aller-retour, trames écrasées, débit du fichier en même temps). En USB, chaque mesure de débit et du canal 3 est suivie de lignes « USB » : échanges par seconde, requêtes ÉCRIRE / LIRE / ÉTAT par seconde, trames par requête, durée des requêtes, et côté calculatrice la part du temps passée à servir l'USB. Options : `--pings 200`, `--duration 5`, `--file-size 8192` (`0` : pas de mesure fichier), `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
 
-Résultats sur la vraie calculatrice (N0110, Windows, pi-sim en USB, MTU 512, fenêtre 4), avant et après la correction du service USB (`docs/protocole.md`, §6.4) :
+Résultats sur la vraie calculatrice (N0110, Windows, pi-sim en USB, MTU 512, fenêtre 4), à chaque étape (`docs/protocole.md`, §6.4) :
 
-| Mesure | Avant | Après |
-|---|---|---|
-| Latence PING/PONG | moyenne 518 ms (min 505, max 531) | moyenne 3,0 ms (min 0,8, médiane 2,0, max 31,4) |
-| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 |
-| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s |
+| Mesure | 1re version | Service corrigé (9ac3a2d89) | Canaux 1 et 3 (4571f2efd) | Regroupement (efda1e033) | Boucle à 1 ms (bfabbcab3) |
+|---|---|---|---|---|---|
+| Latence PING/PONG | 518 ms (min 505, max 531) | 3,0 ms (min 0,8, médiane 2,0, max 31,4) | 2,8 ms (min 0,6, médiane 1,6, max 22,1) | 8,1 ms (max 47,7) | **0,9 ms** (max 2,7) |
+| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 | 52,9 Ko/s, 0 perte | 35,7 Ko/s | **179,7 Ko/s** |
+| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s | 61,4 Ko/s | 59,4 Ko/s | **191,8 Ko/s** |
+| Fichier 32 Ko : envoi / lecture | — | — | 35,6 / 27,7 Ko/s | 26,0 / 23,2 Ko/s | **82,2 / 87,1 Ko/s** |
+| Canal 3 seul (écho, 100 trames/s) | — | — | 26,4 % de pertes, 30,8 ms (max 86,9) | 0,5 %, 52,1 ms (max 124) | **0 %, 8,0 ms** (max 13,3) |
+| Canal 3 pendant des transferts de fichier | — | — | 50,4 %, 45,7 ms (max 102,4) | 2,4 %, 56,1 ms | **0 %, 14,5 ms** (max 46,7) |
+| Service USB côté calculatrice | — | — | — | ~40 passages/s, 13 % du temps | 37 à 69 % du temps pendant le banc |
+| Pong | — | — | lent, gels fréquents | — | **fluide** : 47 images/s, RTT 24 ms, Pi 30 messages/s, 0 perte |
 
-Le délai fixe d'environ 500 ms venait de la pile USB de la calculatrice : une lecture sans rien à renvoyer n'était pas terminée correctement, et pi-sim attendait 500 ms avant d'abandonner la requête. Les 3 trames perdues venaient d'une écriture écrasée par la requête suivante.
+Le délai fixe d'environ 500 ms venait de la pile USB de la calculatrice : une lecture sans rien à renvoyer n'était pas terminée correctement, et pi-sim attendait 500 ms avant d'abandonner la requête. Les 3 trames perdues venaient d'une écriture écrasée par la requête suivante. Le regroupement des trames a supprimé les pertes du canal 3 ; la boucle d'événements à 1 ms (au lieu d'une attente de l'écran à chaque événement, ~40 Hz) a ramené la latence et multiplié le débit.
 
 #### pi-sim sous Windows
 Toutes les commandes se lancent depuis `tools\pi-sim`, avec le lanceur `py` (installé avec Python) :

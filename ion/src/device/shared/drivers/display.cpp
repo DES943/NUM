@@ -82,10 +82,13 @@ bool waitForVBlank() {
       }
     }
     /* NUM Link : on sert la pile USB pendant l'attente (un jeu qui
-     * redessine à chaque image passe l'essentiel de son temps ici). Sans
-     * requête, service() ne fait qu'un passage. */
+     * redessine à chaque image passe l'essentiel de son temps ici), mais
+     * par passages de quelques microsecondes : le signal de l'écran est lu
+     * entre deux passages, et le dessin commence aussitôt après, jamais
+     * pendant le balayage. (service() peut durer 4 ms : il pourrait
+     * chevaucher le signal.) */
     if (USB::Link::isActive()) {
-      USB::Link::service();
+      USB::Link::pollOnce();
     }
     currentTime = Timing::millis();
   }

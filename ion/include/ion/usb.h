@@ -31,7 +31,11 @@ bool isActive();
  * que le lien est actif. Renvoie true si des octets sont arrivés ou partis
  * (la boucle d'événements émet alors Ion::Events::LinkData). */
 bool service();
-/* true si un service() a vu de l'activité depuis le dernier appel (y compris
+/* Un seul passage dans la pile USB (quelques microsecondes), sans jamais
+ * attendre : pour Ion::Display::waitForVBlank, qui boucle assez vite pour
+ * enchaîner les passages et ne doit pas commencer à dessiner en retard. */
+void pollOnce();
+/* true si un service() ou un pollOnce() a vu de l'activité depuis le dernier appel (y compris
  * ceux faits pendant l'attente de l'écran, Ion::Display::waitForVBlank). */
 bool takeActivity();
 /* Compteurs cumulés depuis start(), pour le banc de mesure : requêtes

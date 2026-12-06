@@ -425,8 +425,9 @@ service. Le protocole demande donc :
 - un appel de service **à chaque tour de la boucle d'événements** tant que le
   lien est ouvert (fait : quand la liaison est active, la boucle qui attend
   une touche tourne toutes les **1 ms** au lieu de 10, et sert la pile à
-  chaque tour ; elle la sert aussi pendant l'attente de l'écran, et ne
-  l'attend plus quand il n'y a rien à dessiner) ;
+  chaque tour ; elle la sert aussi pendant l'attente de l'écran, par
+  passages de quelques microsecondes, et ne l'attend plus quand il n'y a
+  rien à dessiner) ;
 - un service **non bloquant** : sans requête, un seul passage dans la pile ;
   si une requête arrive, on continue tant que l'hôte en enchaîne ou qu'un
   transfert est en cours, et on s'arrête après 1 ms de calme, **4 ms au
@@ -473,13 +474,20 @@ S'y ajoutent les points ci-dessus (toutes les requêtes en attente traitées à
 chaque service, `PONG` direct dans Ion, événement `LinkData`).
 
 Mesures sur la vraie calculatrice (N0110, Windows, `pi-sim` en USB, MTU 512,
-fenêtre 4, `python -m pisim bench`) :
+fenêtre 4, `python -m pisim bench` : 100 PING, 10 s de débit par sens en
+trames de 512 octets), à chaque étape (les corrections suivantes sont
+décrites plus bas) :
 
-| Mesure | Avant | Après |
-|---|---|---|
-| Latence PING/PONG (100 essais) | moyenne 518 ms (min 505, max 531) | moyenne 3,0 ms (min 0,8, médiane 2,0, max 31,4) |
-| Pi → calculatrice (10 s, canal 3) | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 |
-| Calculatrice → Pi (10 s, canal 3) | 48,8 Ko/s | 60,9 Ko/s |
+| Mesure | 1re version | Service corrigé (9ac3a2d89) | Canaux 1 et 3 (4571f2efd) | Regroupement (efda1e033) | Boucle à 1 ms (bfabbcab3) |
+|---|---|---|---|---|---|
+| Latence PING/PONG | 518 ms (min 505, max 531) | 3,0 ms (min 0,8, médiane 2,0, max 31,4) | 2,8 ms (min 0,6, médiane 1,6, max 22,1) | 8,1 ms (max 47,7) | **0,9 ms** (max 2,7) |
+| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 | 52,9 Ko/s, 0 perte | 35,7 Ko/s | **179,7 Ko/s** |
+| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s | 61,4 Ko/s | 59,4 Ko/s | **191,8 Ko/s** |
+| Fichier 32 Ko : envoi / lecture | — | — | 35,6 / 27,7 Ko/s | 26,0 / 23,2 Ko/s | **82,2 / 87,1 Ko/s** |
+| Canal 3 seul (écho, 100 trames/s) | — | — | 26,4 % de pertes, 30,8 ms (max 86,9) | 0,5 %, 52,1 ms (max 124) | **0 %, 8,0 ms** (max 13,3) |
+| Canal 3 pendant des transferts de fichier | — | — | 50,4 %, 45,7 ms (max 102,4) | 2,4 %, 56,1 ms | **0 %, 14,5 ms** (max 46,7) |
+| Service USB côté calculatrice | — | — | — | ~40 passages/s, 13 % du temps | 37 à 69 % du temps pendant le banc |
+| Pong | — | — | lent, gels fréquents | — | **fluide** : 47 images/s, RTT 24 ms, Pi 30 messages/s, 0 perte |
 
 **Canal 3 et regroupement (décembre 2026).** Au banc, sur la vraie
 calculatrice, le canal 3 seul (100 trames/s de 13 octets en écho) ne
@@ -530,6 +538,51 @@ ne pouvait plus quitter Discussion après le banc. Deux causes :
    qu'une touche soit rapportée (test `ion_events_key_press_survives_platform_events`).
    Le service en attente d'énumération (câble sur un chargeur) écoute par
    tranches de 20 ms au lieu de 100.
+
+**Clignotement de l'écran (décembre 2026).** Signalé après bfabbcab3 : en
+naviguant dans Éléments, la partie droite de l'écran semblait s'éteindre
+puis se rallumer à chaque déplacement. Mesuré dans le simulateur (zones
+réellement peintes à chaque événement) et comparé avec efda1e033 :
+
+- sans liaison ouverte, bfabbcab3 ne change rien au dessin : les zones
+  peintes sont identiques, `Window::redraw` attend toujours le signal de
+  l'écran avant de dessiner, et `View::needsRedraw` ne supprime que les
+  redessins vides (il est évalué avant l'attente, il ne retarde pas le
+  dessin). Le clignotement d'Éléments existait déjà ;
+- la vraie cause : l'écran d'Éléments était une seule vue. Escher ne garde
+  qu'un rectangle sale par vue : l'union « ancienne case + nouvelle case +
+  case agrandie + bandeau » couvrait 320 × 222 pixels, effacés en blanc puis
+  repeints à chaque déplacement. Le dessin d'une telle zone dure plusieurs
+  millisecondes et le balayage de l'écran le rattrape : il montre des
+  morceaux encore blancs (sans doute à droite parce que l'écran, monté en
+  portrait, est balayé dans l'autre sens que le dessin). Discussion faisait de même à chaque message, et à
+  chaque touche ;
+- avec la liaison ouverte (Discussion, Pong), un vrai défaut de bfabbcab3 :
+  pendant l'attente du signal, `service()` pouvait durer jusqu'à 4 ms et
+  faire commencer le dessin en retard, pendant le balayage.
+
+Corrections :
+
+1. Pendant l'attente du signal, Ion ne fait plus que des passages d'un
+   appel à `poll()` (`Ion::USB::Link::pollOnce`, quelques microsecondes) :
+   la boucle d'attente les enchaîne et lit le signal entre deux, le dessin
+   commence aussitôt après. Le service complet reste dans la boucle
+   d'événements (toutes les millisecondes).
+2. Éléments : la case agrandie et le bandeau sont des sous-vues. Un
+   déplacement ne peint plus que les deux cases (2 × 18 × 18), la case
+   agrandie (169 × 72) et le bandeau (320 × 26).
+3. Discussion : trois sous-vues (fil, pastille, saisie). Une touche ne
+   repeint que la ligne de saisie ; un message, la bande du fil occupée par
+   les bulles (avant ou après le défilement) ; un changement d'état de la
+   liaison, la pastille (et le texte du fil vide s'il est affiché) ; un
+   `LinkData` sans nouveau message, rien.
+4. Chaque zone est peinte en une passe, sans effacement préalable : chaque
+   pixel n'est écrit qu'une fois, un balayage au milieu du dessin ne montre
+   jamais une zone vide.
+
+Les autres écrans de NUM (accueil, Paramètres, Pong, thème, polices)
+redessinent déjà de petites zones. Grapheur, Python et Équations
+redessinent toute leur liste à chaque déplacement, comme Upsilon d'origine.
 
 **Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
 64 octets en Full Speed) pour plus de débit. Le format des trames ne change

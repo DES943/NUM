@@ -33,6 +33,7 @@ void start(void *, unsigned int) { sActive = true; }
 void stop() { sActive = false; }
 bool isActive() { return sActive; }
 bool service() { return sActive; }
+void pollOnce() {}
 bool takeActivity() { return sActive; }
 void statistics(unsigned int * requests, unsigned int * busyServices, unsigned int * busyMs) {
   *requests = *busyServices = *busyMs = 0;

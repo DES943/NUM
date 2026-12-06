@@ -35,18 +35,23 @@ void ChatController::viewDidDisappear() {
 
 /* ---------- Reception ---------- */
 
+/* Sans nouveau message ni changement d'état, rien n'est redessiné. */
 bool ChatController::fire() {
-  bool changed = pollIncoming();
-  changed = pollFailures() || changed;
+  bool newMessages = pollIncoming();
+  newMessages = pollFailures() || newMessages;
+  if (newMessages) {
+    m_view.reloadHistory();
+  }
   bool connected = m_transport->isConnected();
-  if (connected != m_state.connected) {   // la connexion a change d'etat
+  bool statusChanged = connected != m_state.connected;
+  if (statusChanged) {                   // la connexion a change d'etat
     m_state.connected = connected;
-    changed = true;
+    m_view.reloadStatus();
+    if (m_state.count == 0) {
+      m_view.reloadHistory();            // le texte du fil vide en dépend
+    }
   }
-  if (changed) {
-    m_view.reload();
-  }
-  return changed;
+  return newMessages || statusChanged;
 }
 
 bool ChatController::pollIncoming() {
@@ -111,6 +116,12 @@ bool ChatController::handleEvent(Ion::Events::Event event) {
   }
   const char * banner = m_state.banner;
   m_state.banner = nullptr;           // le bandeau disparait a la touche suivante
+  if (banner != nullptr) {
+    m_view.reloadHistory();
+  }
+  int count = m_state.count;
+  int scroll = m_state.scroll;
+  bool connected = m_state.connected;
   if (event == Ion::Events::EXE || event == Ion::Events::OK) {
     send();
   } else if (event == Ion::Events::Backspace) {
@@ -129,11 +140,19 @@ bool ChatController::handleEvent(Ion::Events::Event event) {
   } else if (event.hasText()) {
     insertText(event.text());
   } else {
-    if (banner != nullptr) { m_view.reload(); }
     return false;   // Back, Home... : le systeme s'en occupe
   }
   updateInputScroll();
-  m_view.reload();
+  // Ne redessiner que ce qui a changé
+  if (m_state.count != count || m_state.scroll != scroll || m_state.banner != nullptr) {
+    m_view.reloadHistory();
+  }
+  if (m_state.connected != connected) {
+    m_view.reloadStatus();
+  }
+  if (event != Ion::Events::Up && event != Ion::Events::Down) {
+    m_view.reloadInput();
+  }
   return true;
 }
 
