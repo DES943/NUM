@@ -38,3 +38,6 @@ tools/pi-sim/videos/
 # encodages, produits par scripts/make-videos.sh)
 !tools/pi-sim/samples/*.gif
 tools/pi-sim/samples/.DS_Store
+
+# pi-sim portable (tools/pi-sim/build_portable.py)
+/dist/

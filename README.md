@@ -303,6 +303,14 @@ py -m pisim video --check samples\test-320x240-16bits.png --format 320x240-palet
 - Device Guard peut aussi bloquer PyAV (`av`) : « DLL load failed while importing reformatter ». pi-sim le détecte et passe à ffmpeg s'il est installé, sinon aux GIF, PNG animés et `.numv`. Pour une vidéo MP4, la préparer sur le Mac (`python -m pisim prepare film.mp4 -o film.numv --format 160x120-palette`), puis copier le `.numv` dans `tools\pi-sim\videos\`.
 - `py -m pisim …` doit être lancé depuis `tools\pi-sim` (c'est là que Python trouve le module `pisim`).
 
+#### pi-sim portable (clé USB, sans installation)
+Pour un PC Windows 10/11 x64 sans Python ni droits administrateur : un dossier autonome, fabriqué une fois sur un PC Windows où Python est installé (le lanceur `py` suffit), depuis la racine du dépôt :
+```bat
+py tools\pi-sim\build_portable.py                       :: dans dist\NUM-Link-Portable
+py tools\pi-sim\build_portable.py E:\NUM-Link-Portable   :: directement sur la clé
+```
+Le script (bibliothèque standard seulement, pas de PowerShell) télécharge le Python embarquable officiel de python.org (x64, 3.14.10 par défaut, `--python X.Y.Z` pour une autre version) et vérifie son empreinte SHA-256, règle son fichier `._pth` (pisim et ses bibliothèques, isolé des Python du PC), télécharge les roues Windows de pyusb, libusb-package, lz4, Pillow et av (`pip download --platform win_amd64 --only-binary=:all:`) et les extrait dans `python\Lib\site-packages`, copie `pisim\` et `samples\`, crée `videos\` et affiche la taille (environ 125 Mo). Sur la clé : `Discussion.bat`, `Videos.bat` (bibliothèque de l'app Vidéo), `Console.bat` (une invite où `pisim send …`, `pisim bench`, `pisim library --cache-mo 100`… marchent), `pisim.bat` et `LISEZMOI.txt`. Les films vont dans `videos\` ; refaire la clé au même endroit remplace tout sauf `videos\`, et un dossier non vide qui n'a pas été fait par le script n'est jamais touché. Si Device Guard bloque PyAV sur un PC, pi-sim passe aux GIF, PNG animés et `.numv` comme d'habitude.
+
 **Si pi-sim reste sur « en attente de la calculatrice »** : vérifier que Discussion est bien ouverte (le câble peut être branché avant ou après), débrancher/rebrancher le câble, fermer les pages web qui parlent à la calculatrice (webDFU, my.numworks.com). Si pi-sim dit « protocole 0x0100 », la calculatrice a encore l'ancien OS : reflasher le slot A.
 
 ---
