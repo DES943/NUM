@@ -176,17 +176,11 @@ make PLATFORM=simulator test.bin -j8 && ./output/release/simulator/macos/$(uname
 
 ### Tester le Chat avec la vraie calculatrice (USB, Windows / Mac)
 1. Flasher `builds/device/slotA/epsilon.A.bin` dans le slot A (voir partie 5).
-2. Sur l'ordinateur, il faut Python 3.10 ou plus et le dossier `tools/pi-sim` du dépôt (`git clone`, ou copie du dossier). Installer pi-sim (une seule fois) :
-   ```bat
-   cd tools\pi-sim
-   py -m venv .venv
-   .venv\Scripts\pip install -r requirements.txt
-   ```
-   (sur Mac : mêmes commandes qu'au-dessus, `requirements.txt` contient aussi pyusb et libusb.)
+2. Sur l'ordinateur, il faut Python 3.10 ou plus et le dossier `tools/pi-sim` du dépôt (`git clone`, ou copie du dossier). Installer pi-sim une seule fois : sous Windows, voir « pi-sim sous Windows » ci-dessous ; sur Mac, comme pour le simulateur (`requirements.txt` contient aussi pyusb et libusb).
 3. Brancher la calculatrice et ouvrir **Discussion** : elle quitte le mode « calculatrice connectée » et devient un périphérique **NUM Link**. Windows installe le pilote WinUSB tout seul (la première fois, cela peut prendre quelques secondes).
-4. Lancer pi-sim :
+4. Lancer pi-sim (depuis `tools\pi-sim`) :
    ```bat
-   .venv\Scripts\python -m pisim usb
+   py -m pisim usb
    ```
    pi-sim affiche `liaison USB ouverte`, puis `connecté à « NUM »`. On discute comme avec le simulateur ; les options `--echo`, `--say`, `--no-input` et `--duration` marchent aussi.
 
@@ -199,9 +193,30 @@ Sur l'écran de la calculatrice :
 
 **Mesurer la liaison** (Discussion ouverte sur la calculatrice) :
 ```bat
-.venv\Scripts\python -m pisim bench
+py -m pisim bench
 ```
 pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets). Options : `--pings 200`, `--duration 5`, `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
+
+Résultats sur la vraie calculatrice (N0110, Windows, pi-sim en USB, MTU 512, fenêtre 4), avant et après la correction du service USB (`docs/protocole.md`, §6.4) :
+
+| Mesure | Avant | Après |
+|---|---|---|
+| Latence PING/PONG | moyenne 518 ms (min 505, max 531) | moyenne 3,0 ms (min 0,8, médiane 2,0, max 31,4) |
+| Pi → calculatrice | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 |
+| Calculatrice → Pi | 48,8 Ko/s | 60,9 Ko/s |
+
+Le délai fixe d'environ 500 ms venait de la pile USB de la calculatrice : une lecture sans rien à renvoyer n'était pas terminée correctement, et pi-sim attendait 500 ms avant d'abandonner la requête. Les 3 trames perdues venaient d'une écriture écrasée par la requête suivante.
+
+#### pi-sim sous Windows
+Toutes les commandes se lancent depuis `tools\pi-sim`, avec le lanceur `py` (installé avec Python) :
+```bat
+cd tools\pi-sim
+py -m pip install --user -r requirements.txt
+py -m pisim usb
+py -m pisim bench
+```
+- On n'utilise pas de venv : sur certains PC, Windows (Device Guard) bloque les exécutables du venv (`.venv\Scripts\pip.exe`, `python.exe`). `py -m pip install --user` installe pyusb et libusb dans le dossier de l'utilisateur, sans droits administrateur.
+- `py -m pisim …` doit être lancé depuis `tools\pi-sim` (c'est là que Python trouve le module `pisim`).
 
 **Si pi-sim reste sur « en attente de la calculatrice »** : vérifier que Discussion est bien ouverte (le câble peut être branché avant ou après), débrancher/rebrancher le câble, fermer les pages web qui parlent à la calculatrice (webDFU, my.numworks.com). Si pi-sim dit « protocole 0x0100 », la calculatrice a encore l'ancien OS : reflasher le slot A.
 

@@ -118,12 +118,14 @@ def find_calculator(log):
     try:
         import usb.core
     except ImportError:
-        raise SystemExit("pyusb manque : .venv/bin/pip install -r requirements.txt")
+        raise SystemExit("pyusb manque : python -m pip install -r requirements.txt "
+                         "(sous Windows : py -m pip install --user -r requirements.txt)")
     try:
         device = usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID,
                                backend=_backend())
     except usb.core.NoBackendError:
-        raise SystemExit("libusb introuvable : .venv/bin/pip install libusb-package")
+        raise SystemExit("libusb introuvable : python -m pip install -r requirements.txt "
+                         "(sous Windows : py -m pip install --user -r requirements.txt)")
     if device is None:
         return None
     return PyUsbDevice(device)

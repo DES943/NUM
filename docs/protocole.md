@@ -379,6 +379,38 @@ Ordres de grandeur attendus (à mesurer avec la commande de test de `pi-sim`) :
 latence du canal rapide de l'ordre de 10 ms, débit du canal fiable de
 quelques dizaines de Ko/s en contrôle sur l'endpoint 0.
 
+**Correction du service (décembre 2026).** La première version mesurée sur
+la vraie calculatrice avait une latence fixe d'environ 500 ms et un débit
+Pi → calculatrice de 3,5 Ko/s. Deux défauts de la pile USB de la
+calculatrice (`ion/src/device/shared/usb/stack`), partagée avec le mode DFU :
+
+1. **LIRE vide.** Une requête IN qui annonce des données (`wLength` = 2048)
+   mais n'a rien à renvoyer était traitée comme une requête *sans* phase de
+   données. L'hôte, lui, attendait une phase de données puis envoyait son
+   statut ; la calculatrice le refusait (NAK) indéfiniment et la requête
+   expirait au bout des 500 ms de `pi-sim`. Comme `pi-sim` lit juste après
+   avoir écrit, chaque PING attendait 500 ms avant que la lecture suivante
+   ramène le PONG, et chaque écriture Pi → calculatrice coûtait 500 ms.
+   Correction : un paquet de données de longueur nulle, puis le statut.
+2. **Écriture écrasée.** Avec un service par fenêtres, le statut d'une
+   ÉCRITURE et le SETUP de la requête suivante pouvaient être en attente
+   ensemble ; le SETUP était traité en premier et écrasait l'écriture avant
+   que ses données soient rangées : le lot entier était perdu (3 trames au
+   banc). Correction : `Device::poll` termine le transfert IN en cours avant
+   de lire le SETUP suivant.
+
+S'y ajoutent les points ci-dessus (toutes les requêtes en attente traitées à
+chaque service, `PONG` direct dans Ion, événement `LinkData`).
+
+Mesures sur la vraie calculatrice (N0110, Windows, `pi-sim` en USB, MTU 512,
+fenêtre 4, `python -m pisim bench`) :
+
+| Mesure | Avant | Après |
+|---|---|---|
+| Latence PING/PONG (100 essais) | moyenne 518 ms (min 505, max 531) | moyenne 3,0 ms (min 0,8, médiane 2,0, max 31,4) |
+| Pi → calculatrice (10 s, canal 3) | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 |
+| Calculatrice → Pi (10 s, canal 3) | 48,8 Ko/s | 60,9 Ko/s |
+
 **Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
 64 octets en Full Speed) pour plus de débit. Le format des trames ne change
 pas, seule la liaison change.
