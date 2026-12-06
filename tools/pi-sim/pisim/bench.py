@@ -13,6 +13,11 @@
    un transfert de fichier sur le canal 1. On mesure les trames/s revenues,
    les pertes et l'aller-retour.
 
+Pour les mesures 2, 3 et 5, en USB : échanges par seconde, requêtes ÉCRIRE,
+LIRE et ÉTAT (nombre, durée moyenne et maximale, vues de pi-sim), trames par
+requête, et côté calculatrice requêtes reçues et temps passé à servir l'USB
+(rapport 0x82/0x83 de 29 octets).
+
 Les commandes passent par le canal 2, port 4 (confirmées) ; les données par le
 canal 3 (sans ACK). La calculatrice répond quelle que soit l'application qui a
 ouvert la liaison (Discussion, pour l'instant).
@@ -103,6 +108,20 @@ class Bench:
         self._fast_bytes += len(frame.payload)
         self._fast_frames += 1
 
+    def _usb_mark(self):
+        stats = getattr(self.link, "stats", None)
+        return stats.mark() if stats is not None else None
+
+    def _usb_result(self, mark, seconds: float, reply: bytes) -> dict:
+        """Compteurs USB de la mesure : vus de pi-sim (mark) et de la
+        calculatrice (fin du rapport)."""
+        result = {"usb": None, "calc_usb": None, "usb_seconds": seconds}
+        if mark is not None:
+            result["usb"] = self.link.stats.since(mark)
+        if len(reply) >= 29:
+            result["calc_usb"] = (_u32(reply, 17), _u32(reply, 21), _u32(reply, 25))
+        return result
+
     # --- Mesures ---
 
     def connect(self, timeout: float) -> None:
@@ -143,6 +162,7 @@ class Bench:
         mtu = self.session.mtu
         payload = bytes(mtu)
         self._command(bytes([BENCH_RESET]))
+        mark = self._usb_mark()
         sent_frames = 0
         start = self._clock()
         while self._clock() - start < duration:
@@ -159,16 +179,21 @@ class Bench:
         self._command(bytes([BENCH_REPORT]))
         reply = self._reply(BENCH_REPORT_REPLY, 5.0)
         received, frames, lost = _u32(reply, 1), _u32(reply, 5), _u32(reply, 9)
-        return {
+        result = {
             "seconds": elapsed, "bytes": received, "frames": frames,
             "sent_frames": sent_frames - unsent, "lost": lost, "mtu": mtu,
         }
+        result.update(self._usb_result(mark, self._clock() - start, reply))
+        return result
 
     def download(self, duration: float) -> dict:
         """Calculatrice -> Pi."""
         self._fast_bytes = self._fast_frames = 0
         self._fast_first = self._fast_last = None
         milliseconds = int(duration * 1000)
+        self._command(bytes([BENCH_RESET]))
+        mark = self._usb_mark()
+        start = self._clock()
         self._command(bytes([BENCH_SEND]) + milliseconds.to_bytes(2, "little"))
         reply = self._reply(BENCH_SEND_DONE, duration + 10.0)
         # Les dernières trames peuvent arriver juste après la réponse
@@ -176,10 +201,12 @@ class Bench:
         while self._clock() < end:
             self.pump()
         sent, sent_frames = _u32(reply, 1), _u32(reply, 5)
-        return {
+        result = {
             "seconds": duration, "bytes": self._fast_bytes, "frames": self._fast_frames,
             "sent_bytes": sent, "sent_frames": sent_frames, "mtu": self.session.mtu,
         }
+        result.update(self._usb_result(mark, self._clock() - start, reply))
+        return result
 
 
     def _on_echo(self, frame) -> None:
@@ -198,6 +225,7 @@ class Bench:
         self.session.on_fast = self._on_echo
         counter = {"sent": 0}
         replaced_before = self.session.fast.stats.replaced
+        mark = self._usb_mark()
         start = self._clock()
         next_at = [start]
 
@@ -246,9 +274,11 @@ class Bench:
             raise BenchError(f"transfert pendant la mesure : {error}")
         finally:
             self.session.on_fast = self._on_fast
+        usb_seconds = self._clock() - start
         self._command(bytes([BENCH_ECHO, 0]))
         self._command(bytes([BENCH_REPORT]))
         reply = self._reply(BENCH_REPORT_REPLY, 5.0)
+        result.update(self._usb_result(mark, usb_seconds, reply))
         rtts = self._echo_rtts
         result.update({
             "seconds": seconds, "sent": counter["sent"], "echoed": len(rtts),
@@ -297,6 +327,35 @@ def _rate(result: dict) -> str:
             f"{result['frames'] / seconds:.0f} trames/s")
 
 
+def usb_report(result: dict, log) -> None:
+    """Lignes « USB » d'une mesure : vérifie que chaque échange porte
+    plusieurs trames et ce que coûte chaque requête."""
+    seconds = max(result.get("usb_seconds") or 0.0, 1e-6)
+    usb = result.get("usb")
+    if usb is not None and usb.exchanges:
+        requests = usb.requests
+        writes, reads, status = requests["write"], requests["read"], requests["status"]
+        full_reads = reads - usb.empty_reads
+
+        def timing(name):
+            if not requests[name]:
+                return "—"
+            mean = usb.seconds[name] / requests[name] * 1000
+            return f"{mean:.2f} ms (max {usb.longest[name] * 1000:.1f})"
+        log(f"  USB : {usb.exchanges / seconds:.0f} échanges/s ; ÉCRIRE {writes / seconds:.0f}/s, "
+            f"LIRE {reads / seconds:.0f}/s ({full_reads / seconds:.0f}/s non vides), "
+            f"ÉTAT {status / seconds:.0f}/s")
+        log(f"        trames par ÉCRIRE {usb.frames_written / max(writes, 1):.1f}, "
+            f"par LIRE non vide {usb.frames_read / max(full_reads, 1):.1f} ; "
+            f"durée ÉCRIRE {timing('write')}, LIRE {timing('read')}, ÉTAT {timing('status')}")
+    calc = result.get("calc_usb")
+    if calc is not None and calc[0]:
+        requests, busy, busy_ms = calc
+        log(f"        calculatrice : {requests / seconds:.0f} requêtes/s reçues, "
+            f"service USB {100 * busy_ms / (seconds * 1000):.0f} % du temps "
+            f"({busy / seconds:.0f} passages/s, {busy_ms / max(busy, 1):.1f} ms chacun)")
+
+
 def run(link, session, log, pings: int = 100, duration: float = 10.0,
         connect_timeout: float = 15.0, file_size: int = 32768) -> int:
     bench = Bench(link, session, log=log)
@@ -323,6 +382,7 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
         log(f"  {_rate(up)}")
         log(f"  {up['frames']} trames reçues sur {up['sent_frames']} envoyées, "
             f"{up['lost']} perdues (trous de numérotation)")
+        usb_report(up, log)
         timeouts(before)
 
         log(f"débit calculatrice -> Pi ({duration:g} s, trames de {session.mtu} octets)…")
@@ -330,6 +390,7 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
         down = bench.download(duration)
         log(f"  {_rate(down)}")
         log(f"  {down['frames']} trames reçues sur {down['sent_frames']} envoyées")
+        usb_report(down, log)
         timeouts(before)
 
         if file_size > 0:
@@ -353,6 +414,7 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
             if result["replaced_calc"] is not None:
                 log(f"  trames écrasées dans les files : calculatrice {result['replaced_calc']}, "
                     f"pi-sim {result['replaced_pi']}")
+            usb_report(result, log)
 
         log(f"canal 3 seul ({duration:g} s, 100 trames/s de 13 octets, en écho)…")
         before = link.timeouts

@@ -30,6 +30,11 @@ public:
   /* On ne peut pas couper le câble : on oublie ce qui attend. Le PC, qui
    * continue d'interroger, rouvre une session par un nouveau HELLO. */
   void close() override { Ion::USB::Link::flush(); }
+  Statistics statistics() const override {
+    unsigned int requests, busyServices, busyMs;
+    Ion::USB::Link::statistics(&requests, &busyServices, &busyMs);
+    return Statistics{requests, busyServices, busyMs};
+  }
 
 private:
   // Mémoire du périphérique USB, réservée dans l'application

@@ -243,6 +243,7 @@ private:
   uint32_t m_benchRxBytes;
   uint32_t m_benchRxFrames;
   uint32_t m_benchRxLost;
+  ByteLink::Statistics m_benchLinkBase;   // compteurs de la liaison à la remise à zéro
   bool m_benchHasLastSeq;
   uint8_t m_benchLastSeq;
   bool m_benchSending;

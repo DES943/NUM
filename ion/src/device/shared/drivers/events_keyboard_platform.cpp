@@ -11,18 +11,24 @@ bool sLastUSBPlugged = false;
 bool sLastUSBEnumerated = false;
 bool sLastBatteryCharging = false;
 
+static constexpr uint64_t k_linkDataMinMs = 4;
+static constexpr uint64_t k_linkDataTickMs = 16;
+
 Event getPlatformEvent() {
   /* NUM Link : la pile USB n'avance que si on la sert. On le fait à chaque
-   * passage, soit toutes les 10 ms quand on attend une touche
-   * (docs/protocole.md, §6.4). S'il y a eu de l'activité, on le dit à
-   * l'application, mais au plus une fois toutes les 20 ms : entre deux, la
-   * boucle lit le clavier. */
+   * passage, soit toutes les millisecondes tant que la liaison est active
+   * (docs/protocole.md, §6.4) ; service() ne bloque pas s'il n'y a rien.
+   * L'application reçoit Ion::Events::LinkData dès qu'il y a eu de
+   * l'activité (au plus toutes les 4 ms, entre deux la boucle lit le
+   * clavier), et sinon toutes les 16 ms : un battement régulier, qui sert de
+   * cadence aux jeux. */
   if (USB::Link::isActive()) {
     static bool sLinkActivity = false;
     static uint64_t sLastLinkData = 0;
     sLinkActivity = USB::Link::service() || sLinkActivity;
     uint64_t now = Timing::millis();
-    if (sLinkActivity && now - sLastLinkData >= 20) {
+    uint64_t since = now - sLastLinkData;
+    if ((sLinkActivity && since >= k_linkDataMinMs) || since >= k_linkDataTickMs) {
       sLinkActivity = false;
       sLastLinkData = now;
       return Events::LinkData;

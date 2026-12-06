@@ -8,10 +8,14 @@
 
 namespace Pong {
 
-/* Une image par événement Ion::Events::LinkData (toutes les 20 ms tant que
- * la liaison vit, §6.4 et §7) ; le minuteur de 300 ms ne sert qu'à voir
- * arriver ou partir le Pi. La raquette de gauche suit les touches haut et
- * bas, lues directement sur le clavier à chaque image. */
+/* Boucle de jeu à cadence fixe : la physique avance par pas de 16 ms,
+ * quel que soit le rythme des événements (Ion::Events::LinkData arrive au
+ * moins toutes les 16 ms tant que la liaison vit, §6.4 et §7). Rien
+ * n'attend le Pi : on lit ce qui est arrivé, on joue, on envoie l'ÉTAT
+ * 30 fois par seconde (« dernière valeur seulement ») et on continue. La
+ * raquette du Pi est interpolée entre deux messages pour rester fluide. La
+ * raquette de gauche suit les touches haut et bas, lues directement sur le
+ * clavier. */
 class PongController : public ViewController, public Timer {
 public:
   PongController(Responder * parentResponder, Link::Session * session);
@@ -22,22 +26,32 @@ public:
 
 private:
   static constexpr int k_rttSamples = 16;
-  static constexpr int k_minFrameMs = 16;   // 60 images/s au plus
+  static constexpr int k_tickMs = 16;        // pas de la physique (62,5 Hz)
+  static constexpr int k_maxCatchUpTicks = 4;  // après une pause, on n'essaie pas de tout rattraper
   bool fire() override;
   void frame();
   void receive(uint64_t now);
   void sendState(uint64_t now);
+  void interpolateRightPaddle(uint64_t now);
 
   Game m_game;
   Status m_status;
   PongView m_view;
   Link::Session * m_session;
   uint64_t m_lastFrame;
+  uint64_t m_lastState;        // dernier ÉTAT envoyé
+  int m_pendingMs;             // temps pas encore joué (< k_tickMs)
   uint64_t m_statsSince;
   int m_framesSince;
   int m_piMessagesSince;
   uint16_t m_frameNumber;
   uint32_t m_lastPiTime;       // renvoyée en écho dans chaque ÉTAT
+  uint64_t m_lastPiTimeAt;     // quand on l'a reçue (pour le délai de l'écho)
+  // Raquette du Pi : de m_rightFrom à m_rightTo entre m_rightAt et m_rightAt + m_rightSpan
+  int m_rightFrom;
+  int m_rightTo;
+  uint64_t m_rightAt;
+  int m_rightSpan;
   int m_rtt[k_rttSamples];
   int m_rttCount;
   int m_rttNext;

@@ -1,6 +1,7 @@
 #include <ion/keyboard.h>
 #include <ion/events.h>
 #include <ion/timing.h>
+#include <ion/usb.h>
 #include <assert.h>
 
 namespace Ion {
@@ -121,12 +122,16 @@ static inline Event innerGetEvent(int * timeout) {
       return event;
     }
 
-    if (sleepWithTimeout(10, timeout)) {
+    /* NUM Link : tant que la liaison est ouverte, on revient toutes les
+     * millisecondes pour servir la pile USB (getPlatformEvent) ; une requête
+     * du PC n'attend donc pas 10 ms. */
+    int step = USB::Link::isActive() ? 1 : 10;
+    if (sleepWithTimeout(step, timeout)) {
       // Timeout occurred
       resetLongRepetition();
       return Events::None;
     }
-    time += 10;
+    time += step;
 
     // At this point, we know that keysSeenTransitioningFromUpToDown has *always* been zero
     // In other words, no new key has been pressed

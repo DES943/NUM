@@ -17,12 +17,15 @@ static LinkDevice * s_device = nullptr;
 static char s_serialNumber[Ion::Device::SerialNumber::Length + 1];
 
 static constexpr uint64_t k_hostTimeoutMs = 2000;
-/* Service : on traite toutes les requêtes en attente. On continue tant que
- * l'hôte en envoie (il enchaîne ÉTAT, ÉCRIRE et LIRE), et on s'arrête après
- * 1 ms sans nouvelle requête, ou au bout de 12 ms pour ne pas bloquer
- * l'interface. */
+/* Service, appelé toutes les millisecondes : un seul passage dans la pile
+ * s'il n'y a rien. Si une requête arrive, on continue tant que l'hôte en
+ * enchaîne (ÉCRIRE puis LIRE) ou qu'un transfert est en cours, et on
+ * s'arrête après 1 ms de calme, ou au bout de 4 ms pour ne jamais bloquer
+ * l'application (un jeu garde sa cadence ; l'hôte attend son tour). */
 static constexpr uint64_t k_serviceQuietMs = 1;
-static constexpr uint64_t k_serviceMaxMs = 12;
+static constexpr uint64_t k_serviceMaxMs = 4;
+static unsigned int s_busyServices = 0;
+static unsigned int s_busyMs = 0;
 /* Énumération : Windows abandonne si le périphérique répond trop lentement
  * (et ne réessaie qu'au prochain branchement). On sert donc la pile en
  * continu jusqu'à la configuration. */
@@ -47,6 +50,7 @@ void start(void * storage, unsigned int storageSize) {
   Ion::Timing::msleep(100);
   // 2. On crée notre périphérique NUM Link
   Ion::Device::SerialNumber::copy(s_serialNumber);
+  s_busyServices = s_busyMs = 0;
   s_device = new (storage) LinkDevice(s_serialNumber);
   // 3. On se reconnecte : le PC énumère ce nouveau périphérique.
   //    Sinon, ce sera fait au branchement du câble (service()).
@@ -102,24 +106,37 @@ bool service() {
       s_device->poll();
     } while (Ion::Timing::millis() - start < 100);
   } else {
-    uint64_t lastActivity = start;
     uint32_t requests = s_device->requestCount();
-    while (true) {
-      s_device->poll();
-      uint64_t now = Ion::Timing::millis();
-      if (s_device->requestCount() != requests || s_device->transferInProgress()) {
-        requests = s_device->requestCount();
-        lastActivity = now;
+    s_device->poll();
+    if (s_device->requestCount() != requests || s_device->transferInProgress()) {
+      // L'hôte est là : on le sert jusqu'au calme
+      s_busyServices++;
+      uint64_t lastActivity = start;
+      uint64_t now = start;
+      while (true) {
+        if (s_device->requestCount() != requests || s_device->transferInProgress()) {
+          requests = s_device->requestCount();
+          lastActivity = now;
+        }
+        /* 1 ms de calme (millis() avance par pas de 1 ms : « > » garantit un
+         * vrai intervalle) */
+        if (now - lastActivity > k_serviceQuietMs || now - start >= k_serviceMaxMs) {
+          break;
+        }
+        s_device->poll();
+        now = Ion::Timing::millis();
       }
-      /* Au moins 1 ms d'écoute, puis 1 ms de calme (millis() avance par pas
-       * de 1 ms : « > » garantit un vrai intervalle). */
-      if (now - lastActivity > k_serviceQuietMs || now - start >= k_serviceMaxMs) {
-        break;
-      }
+      s_busyMs += static_cast<unsigned int>(now - start);
     }
   }
   // Activité : des octets sont arrivés, ou le PC a lu ce qui attendait
   return s_device->fromHost()->length() > received || s_device->toHost()->length() < pending;
+}
+
+void statistics(unsigned int * requests, unsigned int * busyServices, unsigned int * busyMs) {
+  *requests = s_device != nullptr ? s_device->requestCount() : 0;
+  *busyServices = s_busyServices;
+  *busyMs = s_busyMs;
 }
 
 bool hostIsConnected() {

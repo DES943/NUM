@@ -7,13 +7,19 @@ Tout passe par des requêtes de contrôle « vendeur » sur l'endpoint 0 :
   0x72 ÉTAT   (IN)  : 8 octets (version, drapeaux, place libre, en attente,
                       lots refusés).
 
-La calculatrice ne répond que quand elle sert sa pile USB (toutes les 10 ms
-environ) : une requête peut donc attendre un peu, ce n'est pas une erreur.
-Tout est non bloquant du point de vue de la boucle principale : poll() fait
-au plus une série de requêtes, à la cadence du §6.3.
+La calculatrice sert sa pile USB toutes les millisecondes pendant qu'une
+application ouvre la liaison : une requête peut attendre un peu, ce n'est pas
+une erreur. Tout est non bloquant du point de vue de la boucle principale :
+poll() fait au plus un échange, à la cadence du §6.3.
+
+Regroupement (§6.3) : chaque ÉCRIRE emporte toutes les trames en attente qui
+tiennent (jusqu'à 2048 octets), canal 3 compris, et chaque LIRE rend tout ce
+que la calculatrice a préparé. ÉTAT n'est demandé que si la place libre
+estimée ne suffit pas : un échange courant coûte deux requêtes, pas trois.
 """
 
 from collections import deque
+import sys
 import time
 
 VENDOR_ID = 0x0483
@@ -26,11 +32,84 @@ REQUEST_STATUS = 0x72
 MAX_TRANSFER = 2048
 
 REQUEST_TIMEOUT_MS = 500
-ACTIVE_PERIOD = 0.003      # lien actif : on interroge toutes les 3 ms
+ACTIVE_PERIOD = 0.001      # lien actif : on interroge toutes les millisecondes
 IDLE_PERIOD = 0.050        # lien calme : toutes les 50 ms
 ACTIVE_FOR = 1.0           # actif = données échangées depuis moins d'1 s
                            # (PING et PONG ne comptent pas)
 RETRY_PERIOD = 1.0         # recherche de la calculatrice
+FAST_WAITING = 4           # trames du canal 3 au plus dans la file USB
+READS_PER_EXCHANGE = 4     # LIRE de suite tant que la réponse est pleine
+
+
+def count_frames(data: bytes) -> int:
+    """Nombre de trames entières dans un lot."""
+    count, offset = 0, 0
+    while offset + 10 <= len(data):
+        offset += 12 + int.from_bytes(data[offset + 8:offset + 10], "little")
+        if offset <= len(data):
+            count += 1
+    return count
+
+
+class UsbStats:
+    """Compteurs cumulés des requêtes, pour le banc de mesure."""
+
+    NAMES = ("write", "read", "status")
+
+    def __init__(self):
+        self.exchanges = 0                       # appels qui ont fait au moins une requête
+        self.requests = {name: 0 for name in self.NAMES}
+        self.seconds = {name: 0.0 for name in self.NAMES}
+        self.longest = {name: 0.0 for name in self.NAMES}
+        self.frames_written = 0
+        self.frames_read = 0
+        self.empty_reads = 0
+
+    def note(self, name: str, seconds: float) -> None:
+        self.requests[name] += 1
+        self.seconds[name] += seconds
+        self.longest[name] = max(self.longest[name], seconds)
+
+    def copy(self) -> "UsbStats":
+        other = UsbStats()
+        other.exchanges = self.exchanges
+        other.requests = dict(self.requests)
+        other.seconds = dict(self.seconds)
+        other.longest = dict(self.longest)
+        other.frames_written = self.frames_written
+        other.frames_read = self.frames_read
+        other.empty_reads = self.empty_reads
+        return other
+
+    def mark(self) -> "UsbStats":
+        """Début d'une mesure : remet les maxima à zéro et rend un relevé à
+        passer ensuite à since()."""
+        self.longest = {name: 0.0 for name in self.NAMES}
+        return self.copy()
+
+    def since(self, before: "UsbStats") -> "UsbStats":
+        """Différence avec un relevé de mark() (maxima depuis ce relevé)."""
+        delta = UsbStats()
+        delta.exchanges = self.exchanges - before.exchanges
+        for name in self.NAMES:
+            delta.requests[name] = self.requests[name] - before.requests[name]
+            delta.seconds[name] = self.seconds[name] - before.seconds[name]
+            delta.longest[name] = self.longest[name]
+        delta.frames_written = self.frames_written - before.frames_written
+        delta.frames_read = self.frames_read - before.frames_read
+        delta.empty_reads = self.empty_reads - before.empty_reads
+        return delta
+
+
+def _fine_timer() -> None:
+    """Windows : sans cela, time.sleep(0.001) peut dormir 15,6 ms (avant
+    Python 3.11), ce qui ralentit chaque échange."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.winmm.timeBeginPeriod(1)
+        except Exception:
+            pass
 
 
 def carries_data(data: bytes) -> bool:
@@ -207,10 +286,14 @@ class UsbHostLink:
         self._warned_missing = False
         # Banc de mesure : interroger au rythme rapide même sans données
         self.always_active = False
-        # Canal 3 : une trame à la fois dans la file USB, le reste attend
-        # dans la file courte de la session (§5.4)
-        session.fast_ready = lambda: self._frames.count(3) == 0
+        # Canal 3 : quelques trames au plus dans la file USB (elles partent
+        # toutes au prochain ÉCRIRE) ; au-delà, la file courte de la session
+        # remplace la plus ancienne (§5.4)
+        session.fast_ready = lambda: self._frames.count(3) < FAST_WAITING
+        self._free = 0             # place libre estimée dans la calculatrice
         self.timeouts = 0          # requêtes expirées (calculatrice occupée)
+        self.stats = UsbStats()
+        _fine_timer()
 
     # Branchés sur la session
 
@@ -282,6 +365,7 @@ class UsbHostLink:
         self._device = device
         self._frames.clear()
         self._rejected = 0
+        self._free = 0
         self._last_traffic = self._clock()   # poignée de main au rythme rapide
         self._log("liaison USB ouverte avec la calculatrice")
         self.session.link_opened()
@@ -295,27 +379,49 @@ class UsbHostLink:
         self._retry_at = self._clock() + RETRY_PERIOD
         self.session.link_closed()
 
+    def _request(self, name: str, call, *args):
+        start = time.perf_counter()
+        try:
+            return call(*args)
+        finally:
+            self.stats.note(name, time.perf_counter() - start)
+
     def _exchange(self) -> None:
-        # 1. Écrire : autant de trames entières que la calculatrice a de place
+        self.stats.exchanges += 1
+        # 1. Écrire : toutes les trames en attente qui tiennent dans la place
+        #    libre. La place estimée ne fait que baisser entre deux ÉTAT (la
+        #    calculatrice vide son tampon de son côté) : on ne déborde jamais.
         if self._frames:
-            status = Status(self._device.ctrl_in(REQUEST_STATUS, 8))
-            self._note_rejected(status)
-            taken = self._frames.take(min(MAX_TRANSFER, status.free))
+            taken = self._frames.take(min(MAX_TRANSFER, self._free))
+            if not taken:
+                status = Status(self._request("status", self._device.ctrl_in, REQUEST_STATUS, 8))
+                self._note_rejected(status)
+                self._free = status.free
+                taken = self._frames.take(min(MAX_TRANSFER, self._free))
             if taken:
                 batch = b"".join(frame for _, frame in taken)
                 try:
-                    self._device.ctrl_out(REQUEST_WRITE, batch)
+                    self._request("write", self._device.ctrl_out, REQUEST_WRITE, batch)
                 except UsbTimeout:
                     self._frames.restore(taken)   # on réessaiera
+                    self._free = 0                # et on redemandera la place
                     raise
+                self._free -= len(batch)
+                self.stats.frames_written += len(taken)
                 if carries_data(batch):
                     self._last_traffic = self._clock()
-        # 2. Lire ce que la calculatrice a préparé (réponse vide = rien)
-        data = self._device.ctrl_in(REQUEST_READ, MAX_TRANSFER)
-        if data:
+        # 2. Lire tout ce que la calculatrice a préparé (réponse vide = rien)
+        for _ in range(READS_PER_EXCHANGE):
+            data = self._request("read", self._device.ctrl_in, REQUEST_READ, MAX_TRANSFER)
+            if not data:
+                self.stats.empty_reads += 1
+                return
+            self.stats.frames_read += count_frames(data)
             if carries_data(data):
                 self._last_traffic = self._clock()
             self.session.feed(data)
+            if len(data) < MAX_TRANSFER - 600:
+                return             # pas plein : il n'y a plus rien
 
     def _note_rejected(self, status: Status) -> None:
         if status.rejected != self._rejected:

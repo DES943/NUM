@@ -192,7 +192,7 @@ cd tools/pi-sim
 .venv/bin/python -m pisim pong --link tcp          # flèches haut/bas (ou z/s) dans le terminal, q quitte
 .venv/bin/python -m pisim pong --link tcp --auto   # pi-sim joue seul
 ```
-Dans le simulateur, ouvrir **Pong** (touche `0` deux fois depuis le menu ; c'est la 10ᵉ app, External n'a plus de chiffre). La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
+Dans le simulateur, ouvrir **Pong** (touche `0` deux fois depuis le menu ; c'est la 10ᵉ app, External n'a plus de chiffre). La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La calculatrice calcule le jeu à cadence fixe (62 images/s) sans jamais attendre le Pi, lui envoie l'état 30 fois par seconde et fait glisser la raquette du Pi entre deux messages. La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
 
 **Tests** :
 ```bash
@@ -222,7 +222,7 @@ Sur l'écran de la calculatrice :
 ```bat
 py -m pisim bench
 ```
-pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets), puis un transfert de fichier (canal 1) : envoi et relecture d'un script `numbench.py` de 32 Ko (plus petit s'il n'y a pas la place), supprimé à la fin. Enfin, le canal 3 en écho (100 trames/s) : seul, puis pendant des transferts de fichier enchaînés (trames/s revenues, pertes, aller-retour, trames écrasées, débit du fichier en même temps). Options : `--pings 200`, `--duration 5`, `--file-size 8192` (`0` : pas de mesure fichier), `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
+pi-sim mesure la latence aller-retour (100 PING/PONG : moyenne et max), puis le débit dans chaque sens pendant 10 s avec des trames de taille MTU (512 octets), puis un transfert de fichier (canal 1) : envoi et relecture d'un script `numbench.py` de 32 Ko (plus petit s'il n'y a pas la place), supprimé à la fin. Enfin, le canal 3 en écho (100 trames/s) : seul, puis pendant des transferts de fichier enchaînés (trames/s revenues, pertes, aller-retour, trames écrasées, débit du fichier en même temps). En USB, chaque mesure de débit et du canal 3 est suivie de lignes « USB » : échanges par seconde, requêtes ÉCRIRE / LIRE / ÉTAT par seconde, trames par requête, durée des requêtes, et côté calculatrice la part du temps passée à servir l'USB. Options : `--pings 200`, `--duration 5`, `--file-size 8192` (`0` : pas de mesure fichier), `--link tcp` pour le simulateur (chiffres sans valeur pour l'USB).
 
 Résultats sur la vraie calculatrice (N0110, Windows, pi-sim en USB, MTU 512, fenêtre 4), avant et après la correction du service USB (`docs/protocole.md`, §6.4) :
 

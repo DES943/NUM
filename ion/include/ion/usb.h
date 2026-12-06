@@ -25,11 +25,16 @@ constexpr unsigned int k_bufferSize = 2048;   // par sens
 void start(void * storage, unsigned int storageSize);
 void stop();                  // retour au comportement normal (DFU)
 bool isActive();
-/* Traite les requêtes USB en attente pendant quelques millisecondes. Appelé
- * toutes les 10 ms par la boucle d'événements tant que le lien est actif.
- * Renvoie true si des octets sont arrivés ou partis (la boucle d'événements
- * émet alors Ion::Events::LinkData). */
+/* Traite les requêtes USB en attente, sans bloquer : sans requête, un seul
+ * passage dans la pile ; sinon on continue tant que le PC en enchaîne (4 ms
+ * au plus). Appelé toutes les millisecondes par la boucle d'événements tant
+ * que le lien est actif. Renvoie true si des octets sont arrivés ou partis
+ * (la boucle d'événements émet alors Ion::Events::LinkData). */
 bool service();
+/* Compteurs cumulés depuis start(), pour le banc de mesure : requêtes
+ * ÉCRIRE/LIRE/ÉTAT reçues, passages de service() qui ont trouvé des
+ * requêtes, et temps passé dans ces passages (ms). */
+void statistics(unsigned int * requests, unsigned int * busyServices, unsigned int * busyMs);
 bool hostIsConnected();       // le PC a fait une requête depuis moins de 2 s
 // Tout ou rien : false s'il n'y a pas la place
 bool write(const unsigned char * data, unsigned int length);

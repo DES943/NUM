@@ -2,9 +2,10 @@
 
 Canal 3, port 16, en mode « dernière valeur seulement » (docs/protocole.md,
 §5.4 et §8.4). La calculatrice fait foi pour la balle et le score et envoie
-un ÉTAT à chaque image ; pi-sim répond par la position de sa raquette.
-Chaque message porte l'heure de l'émetteur et l'écho de la dernière heure
-reçue : chaque côté mesure ainsi l'aller-retour.
+un ÉTAT 30 fois par seconde ; pi-sim répond à chacun par la position de sa
+raquette. Chaque message porte l'heure de l'émetteur, l'écho de la dernière
+heure reçue et le temps pendant lequel elle a été gardée : chaque côté
+mesure ainsi l'aller-retour.
 
 Raquette : flèches haut et bas (ou z/s, w/s) au clavier, ou --auto (elle
 suit la balle, avec une vitesse limitée pour rester battable). q quitte.
@@ -17,7 +18,7 @@ import time
 PORT_GAME = 16
 STATE = 0x01
 PADDLE = 0x02
-STATE_SIZE = 27
+STATE_SIZE = 29
 KEY_STEP = 14              # px par appui
 AUTO_SPEED = 170.0         # px/s
 SEND_EVERY = 0.05          # au moins une RAQUETTE toutes les 50 ms
@@ -40,11 +41,12 @@ class State:
         self.frame = _u16(data, 1)
         self.calc_time = _u32(data, 3)
         self.echo = _u32(data, 7)
-        self.ball_x, self.ball_y = _i16(data, 11), _i16(data, 13)
-        self.left, self.right = _i16(data, 15), _i16(data, 17)
-        self.score_left, self.score_right = data[19], data[20]
-        self.width, self.height = _u16(data, 21), _u16(data, 23)
-        self.paddle_height, self.ball_size = data[25], data[26]
+        self.held = _u16(data, 11)      # ms pendant lesquels la calculatrice a gardé l'écho
+        self.ball_x, self.ball_y = _i16(data, 13), _i16(data, 15)
+        self.left, self.right = _i16(data, 17), _i16(data, 19)
+        self.score_left, self.score_right = data[21], data[22]
+        self.width, self.height = _u16(data, 23), _u16(data, 25)
+        self.paddle_height, self.ball_size = data[27], data[28]
 
 
 class Keyboard:
@@ -119,6 +121,7 @@ class PongPlayer:
         self.round_trips = []        # ms, mesurés par l'écho de notre heure
         self._last_sent = 0.0
         self._last_auto = clock()
+        self._state_at = clock()     # réception du dernier ÉTAT (délai de l'écho)
         session.set_fast_latest_only(PORT_GAME)
 
     def now_ms(self) -> int:
@@ -139,12 +142,13 @@ class PongPlayer:
             if port != PORT_GAME or len(data) < STATE_SIZE or data[0] != STATE:
                 continue
             self.state = State(data)
+            self._state_at = self._clock()
             self.states += 1
             fresh = True
             if self.state.echo:
                 rtt = (self.now_ms() - self.state.echo) & 0xFFFFFFFF
                 if rtt < 10000:
-                    self.round_trips.append(rtt)
+                    self.round_trips.append(max(0, rtt - self.state.held))
         if self.state is None:
             return
         if self.paddle is None:
@@ -157,9 +161,11 @@ class PongPlayer:
             self.move(max(-step, min(step, target - self.paddle)))
         if fresh or now - self._last_sent >= SEND_EVERY:
             self._last_sent = now
+            held = min(0xFFFF, int((now - self._state_at) * 1000))
             message = (bytes([PADDLE]) + int(self.paddle).to_bytes(2, "little", signed=True)
                        + self.now_ms().to_bytes(4, "little")
-                       + self.state.calc_time.to_bytes(4, "little"))
+                       + self.state.calc_time.to_bytes(4, "little")
+                       + held.to_bytes(2, "little"))
             self.session.queue_fast(PORT_GAME, message)
 
 

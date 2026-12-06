@@ -392,11 +392,26 @@ périphérique. Quand la session est perdue, la calculatrice vide ses tampons
 et attend un nouveau HELLO ; l'hôte lâche le périphérique, le rouvre 1 s plus
 tard et renvoie HELLO.
 
-### 6.3 Cadence côté hôte (`pi-sim`, Pi)
+### 6.3 Cadence et regroupement côté hôte (`pi-sim`, Pi)
 
 - Lien actif (trame de données, hors canal 0, échangée depuis moins
-  d'1 s) : LIRE toutes les **3 ms** ; lien calme : toutes les **50 ms**.
-  ÉTAT n'est lu qu'avant une écriture.
+  d'1 s) : un échange toutes les **1 ms** ; lien calme : toutes les
+  **50 ms**.
+- **Regroupement.** Un échange = un ÉCRIRE (s'il y a des trames à envoyer)
+  puis un LIRE. L'ÉCRIRE emporte **toutes** les trames en attente qui
+  tiennent dans la place libre (jusqu'à 2048 octets), dans l'ordre des
+  priorités du §5.0, canal 3 compris (jusqu'à 4 trames du canal 3 attendent
+  dans la file USB ; au-delà, la file courte du §5.4 remplace la plus
+  ancienne). Le LIRE rend toutes les trames entières préparées par la
+  calculatrice ; s'il revient presque plein, `pi-sim` relit tout de suite
+  (4 fois au plus).
+- **ÉTAT économisé.** `pi-sim` garde une estimation de la place libre côté
+  calculatrice : la valeur lue par ÉTAT, moins ce qu'il a écrit depuis. Elle
+  ne peut qu'être trop basse (la calculatrice vide son tampon de son côté),
+  donc un lot ne déborde jamais. ÉTAT n'est demandé que quand l'estimation
+  ne suffit plus : un échange courant coûte deux requêtes, pas trois.
+- Sous Windows, `pi-sim` règle la minuterie du système à 1 ms
+  (`timeBeginPeriod`), sans quoi une attente de 1 ms peut durer 15,6 ms.
 - Délai d'attente d'une requête : 500 ms. Une requête expirée n'est pas une
   erreur (la calculatrice peut être occupée à un calcul) ; la session n'est
   perdue qu'après 3 s sans réponse (§5.1).
@@ -408,16 +423,21 @@ C'est le point dur : la pile USB de la calculatrice n'avance que pendant
 service. Le protocole demande donc :
 
 - un appel de service **à chaque tour de la boucle d'événements** tant que le
-  lien est ouvert, pas seulement toutes les 300 ms (fait : Ion sert la pile
-  pendant 3 ms toutes les 10 ms quand il attend une touche, et émet
-  l'événement `Ion::Events::LinkData`, au plus toutes les 20 ms, quand des
-  octets sont arrivés ou partis : l'application fait alors avancer le
-  protocole sans attendre son minuteur) ;
-- un appel régulier depuis les boucles qui bloquent l'interface (jeux,
-  scripts Python) ;
-- pendant chaque service, traiter toutes les requêtes en attente (fait :
-  le service continue tant que l'hôte enchaîne des requêtes ou qu'un
-  transfert est en cours, et s'arrête après 1 ms de calme, 12 ms au plus) ;
+  lien est ouvert (fait : quand la liaison est active, la boucle qui attend
+  une touche tourne toutes les **1 ms** au lieu de 10, et sert la pile à
+  chaque tour) ;
+- un service **non bloquant** : sans requête, un seul passage dans la pile ;
+  si une requête arrive, on continue tant que l'hôte en enchaîne ou qu'un
+  transfert est en cours, et on s'arrête après 1 ms de calme, **4 ms au
+  plus** (une application, un jeu, garde sa cadence ; l'hôte attend le tour
+  suivant) ;
+- l'événement `Ion::Events::LinkData` : dès que des octets sont arrivés ou
+  partis (au plus toutes les 4 ms), et sinon toutes les 16 ms. L'application
+  fait alors avancer le protocole sans attendre son minuteur de 300 ms, et
+  un jeu y trouve une cadence régulière (Pong, §8.4) ;
+- une session qui lit **tout le lot** reçu à chaque mise à jour et renvoie
+  aussitôt ce qui doit l'être (l'écho du banc part trame par trame pendant
+  la lecture du lot, sans passer par une file qui déborderait) ;
 - répondre aux `PING` de l'hôte **pendant le service**, dans Ion : la
   calculatrice ajoute le `PONG` (trame fixe, §10) à ses trames à envoyer et
   retire le `PING` du lot. La latence ne dépend donc plus de l'application.
@@ -459,6 +479,29 @@ fenêtre 4, `python -m pisim bench`) :
 | Latence PING/PONG (100 essais) | moyenne 518 ms (min 505, max 531) | moyenne 3,0 ms (min 0,8, médiane 2,0, max 31,4) |
 | Pi → calculatrice (10 s, canal 3) | 3,5 Ko/s, 3 trames perdues sur 74 | 54,1 Ko/s, 0 perte sur 1083 |
 | Calculatrice → Pi (10 s, canal 3) | 48,8 Ko/s | 60,9 Ko/s |
+
+**Canal 3 et regroupement (décembre 2026).** Au banc, sur la vraie
+calculatrice, le canal 3 seul (100 trames/s de 13 octets en écho) ne
+revenait qu'à 74 trames/s, avec 26 % de pertes et 31 ms d'aller-retour ;
+Pong était lent et saccadé. Le débit plafonnait vers 100–120 trames/s quelle
+que soit leur taille. Trois freins se cumulaient, d'après le code :
+
+1. `pi-sim` ne confiait qu'**une** trame du canal 3 à chaque échange USB, et
+   chaque échange coûtait trois requêtes (ÉTAT, ÉCRIRE, LIRE) ;
+2. la calculatrice ne servait la pile USB qu'entre deux attentes de 10 ms :
+   une requête pouvait attendre 10 ms, et le service s'arrêtait souvent
+   entre ÉCRIRE et LIRE ;
+3. la session ne lisait ses trames que sur `LinkData`, au plus toutes les
+   20 ms ; l'écho du banc passait par la file de 2 trames, qui débordait
+   dès qu'un lot en portait plus (199 trames écrasées).
+
+Corrections : regroupement et ÉTAT économisé (§6.3), service toutes les
+millisecondes et non bloquant, `LinkData` toutes les 4 ms au plus en cas
+d'activité, écho immédiat (ci-dessus). Le banc affiche maintenant, pour
+chaque mesure en USB, les échanges par seconde, les requêtes et leur durée
+vues de `pi-sim`, les trames par requête, et le temps que la calculatrice
+passe à servir l'USB (§8.5) : de quoi confirmer le diagnostic sur la vraie
+calculatrice.
 
 **Évolution possible (v2)** : ajouter deux endpoints *bulk* (IN et OUT,
 64 octets en Full Speed) pour plus de débit. Le format des trames ne change
@@ -608,13 +651,22 @@ raquette de droite. Petit-boutiste.
 
 | Message | Sens | Contenu |
 |---|---|---|
-| `0x01` ÉTAT (27 octets) | calculatrice → Pi, à chaque image (≤ 60/s) | n° d'image u16, heure calculatrice u32 (ms), écho de l'heure du Pi u32, balle x i16, y i16, raquette gauche i16, droite i16 (haut), score gauche u8, droit u8, largeur u16, hauteur u16 du terrain, hauteur de raquette u8, taille de balle u8 |
-| `0x02` RAQUETTE (11 octets) | Pi → calculatrice, à chaque ÉTAT (et au moins toutes les 50 ms) | raquette droite i16, heure du Pi u32 (ms), écho de l'heure de la calculatrice u32 |
+| `0x01` ÉTAT (29 octets) | calculatrice → Pi, 30 fois par seconde | n° d'image u16, heure calculatrice u32 (ms), écho de l'heure du Pi u32, délai de l'écho u16, balle x i16, y i16, raquette gauche i16, droite i16 (haut), score gauche u8, droit u8, largeur u16, hauteur u16 du terrain, hauteur de raquette u8, taille de balle u8 |
+| `0x02` RAQUETTE (13 octets) | Pi → calculatrice, à chaque ÉTAT (et au moins toutes les 50 ms) | raquette droite i16, heure du Pi u32 (ms), écho de l'heure de la calculatrice u32, délai de l'écho u16 |
 
-Chaque côté mesure l'aller-retour avec l'écho de sa propre heure (`0` = pas
-encore d'écho). La calculatrice affiche images/s, aller-retour, messages
-du Pi par seconde et pertes ; `python -m pisim pong [--auto]` affiche états/s,
-aller-retour et pertes.
+- Chaque côté mesure l'aller-retour avec l'écho de sa propre heure (`0` =
+  pas encore d'écho), moins le **délai de l'écho** : le temps pendant
+  lequel l'autre côté a gardé cette heure avant de la renvoyer (sans lui,
+  l'attente du prochain ÉTAT, jusqu'à 33 ms, compterait dans la mesure).
+- **Boucle de jeu de la calculatrice** : la physique avance par pas fixes
+  de 16 ms (rattrapage limité à 4 pas après une pause), à chaque
+  `LinkData` ou au minuteur ; rien n'attend le Pi. L'ÉTAT part 30 fois par
+  seconde, à cadence régulière. La raquette du Pi est **interpolée** : à
+  chaque RAQUETTE, elle glisse de sa position affichée à la nouvelle, en
+  autant de temps qu'il s'en est écoulé depuis la précédente (10 à 100 ms).
+- La calculatrice affiche images/s, aller-retour, messages du Pi par seconde
+  et pertes ; `python -m pisim pong [--auto]` affiche états/s, aller-retour
+  et pertes.
 
 ---
 
@@ -633,11 +685,13 @@ Commandes, du Pi vers la calculatrice, sur le canal 2 :
 | `03` + durée u16 (ms, ≤ 60 000) | la calculatrice envoie des trames du canal 3, port 4, de taille MTU, aussi vite que la liaison les prend, pendant cette durée ; puis réponse `83` |
 | `04` + marche u8 (`1`/`0`) | mode écho : chaque trame reçue sur le canal 3, port 4, est renvoyée telle quelle (par la file du canal 3, donc écrasable) |
 
-Réponses, sur le canal 2, port 4 : code (1 octet), octets u32, trames u32,
-trous de numérotation u32. Pour `82` : ce que la calculatrice a reçu sur le
-canal 3, port 4, depuis la remise à zéro, suivi de trames écrasées u32
-(files du canal 3, tous ports ; 17 octets en tout). Pour `83` : ce qu'elle a
-envoyé (trous = 0).
+Réponses, sur le canal 2, port 4, 29 octets : code (1 octet), octets u32,
+trames u32, trous de numérotation u32, trames écrasées u32 (files du canal
+3, tous ports), puis, depuis la remise à zéro, requêtes USB reçues u32,
+passages du service USB qui ont trouvé des requêtes u32 et temps passé dans
+ces passages u32 (ms ; ces trois-là valent 0 hors USB). Pour `82` : ce que
+la calculatrice a reçu sur le canal 3, port 4, depuis la remise à zéro. Pour
+`83` : ce qu'elle a envoyé (trous = 0).
 
 Le canal 3 se mesure en écho : `pi-sim` envoie 100 trames/s de 13 octets
 (marque `0xEC`, numéro u32, heure u64) et chronomètre leur retour, d'abord
@@ -645,6 +699,13 @@ seul, puis pendant des envois et lectures de `numbench.py` enchaînés sur le
 canal 1. Il affiche trames/s revenues, pertes, aller-retour moyen et
 maximal, trames écrasées des deux côtés et le débit du fichier pendant la
 mesure.
+
+En USB, chaque mesure de débit et de canal 3 est suivie de deux ou trois
+lignes « USB » : échanges par seconde, requêtes ÉCRIRE, LIRE (dont non
+vides) et ÉTAT par seconde, trames par ÉCRIRE et par LIRE non vide, durée
+moyenne et maximale de chaque requête vue de `pi-sim`, puis côté
+calculatrice les requêtes reçues par seconde et la part du temps passée à
+servir l'USB.
 
 La latence se mesure avec `PING`/`PONG` (§5.1). Le débit du canal 1 se
 mesure avec le service fichiers (§8.2) : `pi-sim` envoie puis relit un

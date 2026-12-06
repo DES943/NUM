@@ -6,10 +6,11 @@ gros est refusé en entier. Derrière, une session « calculatrice » de pi-sim
 joue le rôle de apps/shared/link/session.cpp.
 """
 
-from pisim.frame import Channel, Decoder, Frame, Type, encode
+from pisim.frame import FIRST_LAST, Channel, Decoder, Frame, Type, encode
 from pisim.link_usb import (BCD_LINK_V1, IDLE_PERIOD, MAX_TRANSFER,
                             REQUEST_READ, REQUEST_STATUS, REQUEST_WRITE,
-                            RETRY_PERIOD, Status, UsbGone, UsbHostLink)
+                            RETRY_PERIOD, Status, UsbGone, UsbHostLink,
+                            count_frames)
 from pisim.session import LOST_AFTER, PORT_CHAT, ROLE_CALCULATOR, Hello, Session
 
 BUFFER = 2048
@@ -217,3 +218,57 @@ def test_frame_queue_priorities_and_reliable_share():
     # sur quatre tant qu'il attend
     assert taken == [0, 2, 3, 1, 3, 3, 3, 1, 3, 3, 1, 1, 1, 1]
     assert len(queue) == 0
+
+
+def test_fast_frames_are_batched_and_status_is_spared():
+    rig = Rig()
+    rig.run(0.2)
+    rig.calc.requests.clear()
+    stats = rig.link.stats.mark()
+    # Un jeu qui envoie 3 trames du canal 3 entre deux échanges : elles
+    # partent ensemble, dans un seul ÉCRIRE
+    received = []
+    rig.calc.session.on_fast = lambda frame: received.append(frame.payload)
+    for i in range(3):
+        assert rig.pi.queue_fast(20, bytes([i]))
+    rig.run(0.005)
+    assert received == [b"\x00", b"\x01", b"\x02"]
+    assert rig.calc.requests.count(REQUEST_WRITE) == 1
+    # Échanges suivants : la place estimée suffit, plus d'ÉTAT
+    for round_ in range(20):
+        rig.calc.requests.clear()
+        assert rig.pi.queue_fast(20, bytes([round_]))
+        rig.run(0.005)
+        if round_ > 0:
+            assert REQUEST_STATUS not in rig.calc.requests
+    delta = rig.link.stats.since(stats)
+    assert delta.requests["write"] >= 21 and delta.frames_written >= 23
+    assert delta.requests["status"] <= 2
+    assert rig.calc.rejected == 0
+
+
+def test_count_frames():
+    frames = encode(Frame(Channel.CONTROL, Type.PING)) + encode(
+        Frame(Channel.FAST, Type.DATA, FIRST_LAST, 16, 0, b"abc"))
+    assert count_frames(frames) == 2
+    assert count_frames(frames[:-1]) == 1
+
+
+def test_bench_usb_report():
+    from pisim.bench import usb_report
+    rig = Rig()
+    rig.run(0.2)
+    mark = rig.link.stats.mark()
+    for i in range(50):
+        rig.pi.queue_fast(20, bytes([i]))
+        rig.run(0.01)
+    lines = []
+    usb_report({"usb": rig.link.stats.since(mark), "calc_usb": (300, 100, 150),
+                "usb_seconds": 0.5}, lines.append)
+    assert "échanges/s" in lines[0] and "ÉCRIRE" in lines[0]
+    assert "trames par ÉCRIRE" in lines[1]
+    assert "300 %" not in lines[2] and "600 requêtes/s" in lines[2] and "30 %" in lines[2]
+    # En TCP : rien
+    lines.clear()
+    usb_report({"usb": None, "calc_usb": None, "usb_seconds": 1.0}, lines.append)
+    assert lines == []

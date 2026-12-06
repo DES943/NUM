@@ -108,6 +108,7 @@ void Session::resetBench() {
   m_benchHasLastSeq = false;
   m_benchLastSeq = 0;
   m_benchTxBytes = m_benchTxFrames = 0;
+  m_benchLinkBase = m_link->statistics();
 }
 
 void Session::linkOpened() {
@@ -564,6 +565,11 @@ void Session::handleFast(const Frame & frame) {
       if (m_fastTx.push(k_portBench, frame.payload, frame.length, false)) {
         m_fastStats.replaced++;
       }
+      /* Tout de suite : un lot de l'hôte peut porter plusieurs trames, la
+       * file de 2 ne doit pas déborder pendant qu'on le lit */
+      if (m_connected) {
+        pumpFast();
+      }
     }
     return;
   }
@@ -679,13 +685,19 @@ void Session::pumpBench() {
   if (m_benchReplyPending != 0) {
     /* Réponse : code, puis octets et trames (reçus ou envoyés), pertes, et
      * trames du canal 3 écrasées dans une file de la calculatrice. */
-    uint8_t reply[17];
+    uint8_t reply[29];
     bool sent = m_benchReplyPending == k_benchSendDone;
     reply[0] = m_benchReplyPending;
     putU32(reply + 1, sent ? m_benchTxBytes : m_benchRxBytes);
     putU32(reply + 5, sent ? m_benchTxFrames : m_benchRxFrames);
     putU32(reply + 9, sent ? 0 : m_benchRxLost);
     putU32(reply + 13, m_fastStats.replaced);
+    /* Liaison depuis la remise à zéro : requêtes USB reçues, passages de
+     * service avec requêtes, temps passé dans ces passages (ms) */
+    ByteLink::Statistics link = m_link->statistics();
+    putU32(reply + 17, link.requests - m_benchLinkBase.requests);
+    putU32(reply + 21, link.busyServices - m_benchLinkBase.busyServices);
+    putU32(reply + 25, link.busyMs - m_benchLinkBase.busyMs);
     if (sendNormal(k_portBench, reply, sizeof(reply))) {
       m_benchReplyPending = 0;
     }

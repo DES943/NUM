@@ -132,12 +132,12 @@ static Event eventFromSDLTextInputEvent(SDL_TextInputEvent event) {
 
 Event getPlatformEvent() {
   /* NUM Link en TCP : comme sur la calculatrice (§6.4), l'application est
-   * réveillée toutes les 20 ms tant que la liaison est ouverte, pour lire et
-   * émettre sans attendre son minuteur de 300 ms. */
+   * réveillée régulièrement (toutes les 8 ms) tant que la liaison est
+   * ouverte, pour lire et émettre sans attendre son minuteur de 300 ms. */
   if (USB::Link::isActive()) {
     static uint64_t sLastLinkData = 0;
     uint64_t now = Timing::millis();
-    if (now - sLastLinkData >= 20) {
+    if (now - sLastLinkData >= 8) {
       sLastLinkData = now;
       return Events::LinkData;
     }

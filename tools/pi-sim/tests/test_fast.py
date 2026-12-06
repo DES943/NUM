@@ -4,7 +4,7 @@ from lossy import LossyRig
 
 from pisim.fast import FORGET_AFTER, FastChannel, FastQueue
 from pisim.frame import FIRST_LAST, Channel, Frame, Type
-from pisim.pong import PADDLE, PORT_GAME, STATE, PongPlayer
+from pisim.pong import PADDLE, PORT_GAME, STATE, STATE_SIZE, PongPlayer
 
 
 def fast(port, seq, value=0):
@@ -66,17 +66,18 @@ class FakeSession:
         return True
 
 
-def state(ball_y=100, echo=0, calc_time=5000):
-    data = bytearray(27)
+def state(ball_y=100, echo=0, calc_time=5000, held=0):
+    data = bytearray(STATE_SIZE)
     data[0] = STATE
     data[3:7] = calc_time.to_bytes(4, "little")
     data[7:11] = echo.to_bytes(4, "little")
-    data[11:13] = (150).to_bytes(2, "little")
-    data[13:15] = ball_y.to_bytes(2, "little")
-    data[17:19] = (84).to_bytes(2, "little")      # raquette droite
-    data[21:23] = (320).to_bytes(2, "little")
-    data[23:25] = (204).to_bytes(2, "little")
-    data[25], data[26] = 36, 6
+    data[11:13] = held.to_bytes(2, "little")
+    data[13:15] = (150).to_bytes(2, "little")
+    data[15:17] = ball_y.to_bytes(2, "little")
+    data[19:21] = (84).to_bytes(2, "little")      # raquette droite
+    data[23:25] = (320).to_bytes(2, "little")
+    data[25:27] = (204).to_bytes(2, "little")
+    data[27], data[28] = 36, 6
     return bytes(data)
 
 
@@ -96,8 +97,14 @@ def test_pong_player_answers_with_echo_and_follows_ball():
         now[0] += 0.01
         player.step()
     assert 84 < player.paddle <= 204 - 36
-    # L'écho de notre heure donne l'aller-retour
+    # L'écho de notre heure donne l'aller-retour, moins le temps pendant
+    # lequel la calculatrice l'a gardée
     now[0] += 0.02
-    session.inbox.append((PORT_GAME, state(echo=my_time)))
+    session.inbox.append((PORT_GAME, state(echo=my_time, held=1000)))
     player.step()
-    assert player.round_trips and player.round_trips[-1] >= 1000
+    assert player.round_trips and 15 <= player.round_trips[-1] <= 25
+    # Notre réponse dit combien de temps on a gardé son heure
+    now[0] += 0.004
+    player.step()
+    _, message = session.sent[-1]
+    assert len(message) == 13

@@ -23,6 +23,15 @@ public:
   virtual size_t read(uint8_t * buffer, size_t bufferSize) = 0;
   // Coupe la liaison en cours (elle pourra se rouvrir plus tard)
   virtual void close() = 0;
+  /* Compteurs cumulés de la liaison, pour le banc de mesure (§8.5) :
+   * requêtes reçues, passages de service avec requêtes, temps passé (ms).
+   * Zéro hors USB. */
+  struct Statistics {
+    uint32_t requests;
+    uint32_t busyServices;
+    uint32_t busyMs;
+  };
+  virtual Statistics statistics() const { return Statistics{0, 0, 0}; }
 };
 
 }

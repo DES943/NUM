@@ -194,12 +194,15 @@ QUIZ_CASE(link_fast_bench_echo) {
   link.inject(Frame{Channel::Normal, Type::Data, k_flagFirstLast, k_portBench, 0, 2, echo});
   session.update(now);
   link.m_outLength = 0;
-  injectFast(&link, k_portBench, 0, 42);
-  injectFast(&link, k_portBench, 1, 43);
+  // Un lot de 5 trames lu d'un coup : toutes renvoyées, aucune écrasée
+  for (uint8_t i = 0; i < 5; i++) {
+    injectFast(&link, k_portBench, i, 42 + i);
+  }
   session.update(now);
   uint8_t seqs[8], values[8];
-  CHECK(link.takeFast(seqs, values, 8) == 2);
-  CHECK(values[0] == 42 && values[1] == 43);
+  CHECK(link.takeFast(seqs, values, 8) == 5);
+  CHECK(values[0] == 42 && values[4] == 46);
+  CHECK(session.fastStats().replaced == 0);
   // Les trames du banc ne vont pas à l'application
   uint8_t port, buffer[8];
   size_t length;
