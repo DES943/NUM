@@ -42,7 +42,7 @@ ECHO_MARK = 0xEC
 ECHO_PERIOD = 0.01         # 100 trames/s
 
 PING_TIMEOUT = 1.0
-UPLOAD_QUEUE = 16         # trames gardées en attente côté pi-sim (un lot bulk de 8 en cours, 8 prêtes)
+UPLOAD_QUEUE = 64         # trames gardées en attente côté pi-sim (deux lots bulk de 16 Ko en vol)
 
 
 class BenchError(Exception):

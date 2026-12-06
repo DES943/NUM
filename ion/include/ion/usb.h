@@ -21,8 +21,13 @@ void disable();
 namespace Link {
 /* La mémoire du périphérique USB est fournie par l'application : elle
  * n'occupe de la RAM que pendant son exécution. */
-constexpr unsigned int k_storageSize = 11264;
-constexpr unsigned int k_bufferSize = 4096;   // par sens
+constexpr unsigned int k_storageSize = 35840;
+/* Réception : de quoi tenir pendant que l'application dessine (une attente
+ * de l'écran dure jusqu'à 16 ms ; à 1 Mo/s, il en arrive 16 Ko). Avec 4 Ko,
+ * le débit Pi -> calculatrice plafonnait à 4 Ko par passage de
+ * l'application (~200 Ko/s). Émission : deux transferts IN de 4 Ko. */
+constexpr unsigned int k_fromHostBufferSize = 24576;
+constexpr unsigned int k_toHostBufferSize = 8192;
 void start(void * storage, unsigned int storageSize);
 void stop();                  // retour au comportement normal (DFU)
 bool isActive();

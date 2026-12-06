@@ -43,8 +43,9 @@ MAX_TRANSFER = 2048
 
 BULK_OUT = 0x01
 BULK_IN = 0x81
-BULK_BATCH = 4096          # octets de trames par écriture bulk
-BULK_READ_SIZE = 16384     # une lecture rend un transfert de la calculatrice (4095 au plus)
+BULK_BATCH = 16384         # octets de trames par écriture bulk (la calculatrice en reçoit 24 Ko)
+BULK_DEPTH = 2             # lots confiés au fil d'écriture : le suivant part dès la fin du précédent
+BULK_READ_SIZE = 16384     # une lecture rend un transfert de la calculatrice (8191 au plus)
 BULK_READ_TIMEOUT_MS = 100
 BULK_WRITE_TIMEOUT_MS = 3000
 BULK_KEEPALIVE = 0.25      # s sans écriture : paquet vide (la calculatrice sait qu'on est là)
@@ -307,8 +308,10 @@ class PyUsbDevice:
 class BulkChannel:
     """Les deux endpoints bulk, chacun servi par son fil : le fil de lecture
     garde une lecture de 0x81 toujours en cours (la calculatrice envoie dès
-    qu'elle a quelque chose), le fil d'écriture envoie le lot confié par
-    submit(). La boucle principale ne bloque jamais."""
+    qu'elle a quelque chose), le fil d'écriture envoie les lots confiés par
+    submit(), jusqu'à BULK_DEPTH à la suite : pendant qu'un lot part, le
+    suivant attend déjà, sans repasser par la boucle principale (pas de trou
+    entre deux écritures). La boucle principale ne bloque jamais."""
 
     def __init__(self, device, stats: UsbStats, clock=time.perf_counter):
         self._device = device
@@ -316,10 +319,9 @@ class BulkChannel:
         self._clock = clock
         self._received = deque()
         self._lock = threading.Lock()
-        self._outgoing = None
+        self._pending = deque()    # (données, trames) : en cours d'écriture, puis en attente
         self._wake = threading.Event()
         self._stop = False
-        self._writing = False
         self._zlp_ok = True
         self.error = None          # message, si la calculatrice a disparu
         self.write_timeouts = 0
@@ -330,13 +332,25 @@ class BulkChannel:
 
     @property
     def busy(self) -> bool:
-        """Un lot est en cours d'écriture."""
-        return self._writing
+        """Plus de place : BULK_DEPTH lots confiés, pas encore écrits."""
+        with self._lock:
+            return len(self._pending) >= BULK_DEPTH
 
-    def submit(self, data: bytes) -> None:
-        assert not self._writing
-        self._outgoing = data
-        self._writing = True
+    @property
+    def writing(self) -> bool:
+        with self._lock:
+            return bool(self._pending)
+
+    @property
+    def frames_in_flight(self) -> int:
+        """Trames des lots confiés, pas encore écrits."""
+        with self._lock:
+            return sum(frames for _, frames in self._pending)
+
+    def submit(self, data: bytes, frames: int = 0) -> None:
+        with self._lock:
+            assert len(self._pending) < BULK_DEPTH
+            self._pending.append((data, frames))
         self._wake.set()
 
     def take_received(self) -> list:
@@ -374,11 +388,13 @@ class BulkChannel:
 
     def _write_loop(self) -> None:
         while not self._stop:
-            self._wake.wait(0.1)
-            self._wake.clear()
-            if self._stop or not self._writing:
+            with self._lock:
+                item = self._pending[0] if self._pending else None
+            if item is None:
+                self._wake.wait(0.1)
+                self._wake.clear()
                 continue
-            data = self._outgoing
+            data = item[0]
             start = self._clock()
             try:
                 if data:
@@ -394,10 +410,11 @@ class BulkChannel:
             except Exception as error:
                 if not self._stop:
                     self.error = str(error)
-                self._writing = False
+                with self._lock:
+                    self._pending.clear()
                 return
-            self._outgoing = None
-            self._writing = False
+            with self._lock:
+                self._pending.popleft()
 
     def _keepalive(self) -> None:
         """Paquet vide ; si le pilote le refuse, un octet nul, que le
@@ -507,8 +524,9 @@ class UsbHostLink:
     def queued_frames(self) -> int:
         """Trames en attente d'écriture vers la calculatrice (en bulk, y
         compris le lot en cours d'écriture)."""
-        in_flight = self._in_flight if self._bulk is not None and self._bulk.busy else 0
-        return len(self._frames) + in_flight
+        if self._bulk is not None:
+            return len(self._frames) + self._bulk.frames_in_flight
+        return len(self._frames)
 
     def drop_queued(self) -> None:
         self._frames.clear()
@@ -608,20 +626,17 @@ class UsbHostLink:
         if bulk.write_timeouts:
             self.timeouts += bulk.write_timeouts
             bulk.write_timeouts = 0
-        if bulk.busy:
-            return
-        if self._frames:
+        while not bulk.busy and self._frames:
             taken = self._frames.take(BULK_BATCH)
-            if taken:
-                batch = b"".join(frame for _, frame in taken)
-                self._in_flight = len(taken)
-                self.stats.frames_written += len(taken)
-                bulk.submit(batch)
-                self._last_write = now
-                if carries_data(batch):
-                    self._last_traffic = now
-                return
-        if now - self._last_write >= BULK_KEEPALIVE:
+            if not taken:
+                break
+            batch = b"".join(frame for _, frame in taken)
+            self.stats.frames_written += len(taken)
+            bulk.submit(batch, len(taken))
+            self._last_write = now
+            if carries_data(batch):
+                self._last_traffic = now
+        if not bulk.writing and now - self._last_write >= BULK_KEEPALIVE:
             bulk.submit(b"")
             self._last_write = now
 

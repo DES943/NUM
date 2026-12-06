@@ -19,9 +19,9 @@ static size_t makeFrame(uint8_t * out, uint16_t payloadLength, uint8_t fill) {
 }
 
 QUIZ_CASE(ion_link_byte_buffer) {
-  static ByteBuffer buffer;
+  static StaticByteBuffer<4096> buffer;
   buffer.clear();
-  constexpr size_t capacity = ByteBuffer::k_capacity;
+  constexpr size_t capacity = 4096;
   static uint8_t data[capacity];
   for (size_t i = 0; i < capacity; i++) {
     data[i] = i * 7;
@@ -57,8 +57,8 @@ QUIZ_CASE(ion_link_byte_buffer) {
 }
 
 QUIZ_CASE(ion_link_stream_pings) {
-  static ByteBuffer fromHost;
-  static ByteBuffer toHost;
+  static StaticByteBuffer<4096> fromHost;
+  static StaticByteBuffer<4096> toHost;
   fromHost.clear();
   toHost.clear();
   // Flux : octets parasites, trame A (50 octets de charge), PING, trame B, PING
@@ -121,7 +121,7 @@ QUIZ_CASE(ion_link_stream_pings) {
 }
 
 QUIZ_CASE(ion_link_batch_pings) {
-  static ByteBuffer toHost;
+  static StaticByteBuffer<4096> toHost;
   toHost.clear();
   uint8_t batch[128];
   size_t length = makeFrame(batch, 8, 0x11);

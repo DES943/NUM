@@ -57,8 +57,10 @@ public:
   static constexpr uint16_t k_bulkPacketSize = 64;
   /* Un transfert IN dure au plus ce nombre d'octets et finit toujours par un
    * paquet court : la lecture de l'hôte se termine là. */
-  static constexpr size_t k_maxInTransfer = 4095;
-  static constexpr uint16_t k_maxOutPackets = 64;   // par armement de 0x01
+  static constexpr size_t k_maxInTransfer = 8191;
+  /* Par armement de 0x01 (16 Ko) : le cœur accepte les paquets à la suite,
+   * sans attendre le logiciel entre deux ; il NAK quand ils sont reçus. */
+  static constexpr uint16_t k_maxOutPackets = 256;
 
   LinkDevice(const char * serialNumber);
   bool isConfigured() const { return m_configured; }
@@ -124,8 +126,8 @@ private:
   Descriptor * m_descriptors[7];
 
   LinkInterface m_linkInterface;
-  ByteBuffer m_fromHost;
-  ByteBuffer m_toHost;
+  StaticByteBuffer<Ion::USB::Link::k_fromHostBufferSize> m_fromHost;
+  StaticByteBuffer<Ion::USB::Link::k_toHostBufferSize> m_toHost;
   bool m_configured;
   bool m_bulkActive;           // endpoints 1 configurés
   bool m_bulkMode;             // l'hôte parle en bulk

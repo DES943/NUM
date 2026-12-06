@@ -10,6 +10,7 @@ de pi-sim joue le rôle de apps/shared/link/session.cpp.
 import threading
 import time
 
+from pisim import link_usb
 from pisim.frame import FIRST_LAST, Channel, Decoder, Frame, Type, encode
 from pisim.link_usb import (BCD_LINK_V1, BCD_LINK_V2, IDLE_PERIOD, MAX_TRANSFER,
                             REQUEST_READ, REQUEST_STATUS, REQUEST_WRITE,
@@ -372,7 +373,7 @@ def test_bulk_flow_control_loses_nothing():
         assert [payload[0] for payload in received] == list(range(40))
         assert rig.calc.rejected == 0
         assert max(rig.calc.bulk_writes) > BUFFER  # lots plus gros que le tampon : attente, pas de perte
-        assert rig.link.stats.requests["write"] >= 40 * 512 // 4096
+        assert rig.link.stats.requests["write"] >= 40 * 512 // link_usb.BULK_BATCH
     finally:
         rig.close()
 

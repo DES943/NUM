@@ -20,7 +20,7 @@ uint8_t * ByteBuffer::reserve(size_t length) {
   if (length > freeSpace()) {
     return nullptr;
   }
-  if (m_tail + length > k_capacity) {
+  if (m_tail + length > m_capacity) {
     compact();
   }
   return m_data + m_tail;

@@ -17,10 +17,10 @@ namespace USB {
  * que quand la place manque à la fin. */
 class ByteBuffer {
 public:
-  static constexpr size_t k_capacity = Ion::USB::Link::k_bufferSize;
-  ByteBuffer() : m_head(0), m_tail(0) {}
+  ByteBuffer(uint8_t * data, size_t capacity) : m_data(data), m_capacity(capacity), m_head(0), m_tail(0) {}
+  size_t capacity() const { return m_capacity; }
   size_t length() const { return m_tail - m_head; }
-  size_t freeSpace() const { return k_capacity - length(); }
+  size_t freeSpace() const { return m_capacity - length(); }
   const uint8_t * data() const { return m_data + m_head; }
   bool append(const uint8_t * data, size_t length);  // tout ou rien
   size_t take(uint8_t * buffer, size_t bufferSize);  // retire au plus bufferSize octets
@@ -32,9 +32,19 @@ public:
   void clear() { m_head = m_tail = 0; }
 private:
   void compact();
-  uint8_t m_data[k_capacity];
+  uint8_t * m_data;
+  size_t m_capacity;
   size_t m_head;
   size_t m_tail;
+};
+
+// Tampon et sa mémoire
+template <size_t N>
+class StaticByteBuffer : public ByteBuffer {
+public:
+  StaticByteBuffer() : ByteBuffer(m_storage, N) {}
+private:
+  uint8_t m_storage[N];
 };
 
 /* Trames de contrôle PING et PONG (§4 et §10) : en-tête fixe, sans charge. */
