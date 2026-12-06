@@ -29,6 +29,8 @@ import sys
 import threading
 import time
 
+from . import priority
+
 VENDOR_ID = 0x0483
 PRODUCT_ID = 0xC4A7
 BCD_LINK_V1 = 0x0200       # endpoint 0 seul (0x0100 = ancien Chat texte)
@@ -366,6 +368,7 @@ class BulkChannel:
             thread.join(timeout=0.5)
 
     def _read_loop(self) -> None:
+        priority.set_thread("maximale")     # avant la conversion
         while not self._stop:
             start = self._clock()
             try:
@@ -387,6 +390,7 @@ class BulkChannel:
                     self._received.append(data)
 
     def _write_loop(self) -> None:
+        priority.set_thread("maximale")
         while not self._stop:
             with self._lock:
                 item = self._pending[0] if self._pending else None

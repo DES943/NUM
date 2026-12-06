@@ -158,3 +158,65 @@ def test_profile_runs(clip):
     assert fastconv.profile(clip, ["160x120-16bits"], fps=15, seconds=2, workers=1, log=lines.append) == 0
     text = "\n".join(lines)
     assert "avant :" in text and "après :" in text and "jouable" in text
+
+
+def test_rgb565_without_swscale_dither(tmp_path):
+    """Couleur unie entre deux niveaux RGB565 : une seule valeur (swscale
+    trame quand il sort du RGB565 directement, ce qui coûte en LZ4)."""
+    path = str(tmp_path / "uni.mp4")
+    container = av.open(path, "w")
+    stream = container.add_stream("mpeg4", rate=15)
+    stream.width, stream.height, stream.pix_fmt = 320, 240, "yuv420p"
+    for _ in range(2):
+        for packet in stream.encode(av.VideoFrame.from_image(Image.new("RGB", (320, 240), (101, 150, 203)))):
+            container.mux(packet)
+    for packet in stream.encode():
+        container.mux(packet)
+    container.close()
+    fmt = FORMATS["320x240-16bits"]
+    container = av.open(path)
+    stream = container.streams.video[0]
+    graph = fastconv.build_graph(av, stream, fmt, None)
+    graph.push(next(container.decode(stream)))
+    data = fastconv.frame_bytes(graph.pull(), fmt)
+    container.close()
+    middle = data[fmt.width * 2 * 100:fmt.width * 2 * 140]
+    assert len({middle[i] | middle[i + 1] << 8 for i in range(8, len(middle) - 8, 2)}) == 1
+
+
+def test_priorities_never_fail():
+    from pisim import priority
+    assert priority.set_thread("haute") in (True, False)
+    assert priority.set_thread("basse") in (True, False)
+
+
+def test_conversion_waits_for_the_reader(tmp_path, monkeypatch):
+    """Pendant la lecture, la conversion ne court pas loin devant (elle
+    laisserait le CPU au fil d'envoi) ; elle reprend quand la lecture
+    avance. Sans lecteur, elle va jusqu'au bout."""
+    monkeypatch.setattr(convert, "LEAD_MAX_SECONDS", 0.5)
+    monkeypatch.setattr(convert, "LEAD_EASY_SECONDS", 0.2)
+    clip = make_video(str(tmp_path / "long.mp4"), seconds=10, size=(160, 90), band=15)
+    cache = convert.Cache(50, log=lambda _: None, workers=1)
+    cache.start_workers()
+    try:
+        entry, _ = cache.open(clip, "160x120-16bits", 15, True, "bayer", 10.0)
+        tiles = convert.MemoryTiles(cache, entry)
+        wait(entry, lambda: entry.converted_ms >= 1000)
+        time.sleep(1.0)
+        # Premier morceau (2 s) et celui lancé avec lui, puis plus rien
+        assert not entry.complete and entry.converted_ms <= 4000
+        t = 0.0
+        images = 0
+        while (payloads := tiles.payloads_at(t)) is not None:
+            images += bool(payloads)
+            if not tiles.ready(t):
+                with entry.lock:
+                    entry.lock.wait(0.05)
+                continue
+            t = round(t + 1 / 15, 4)
+        assert images == 150 and entry.complete
+        tiles.close()
+        assert entry.readers == 0
+    finally:
+        cache.close()

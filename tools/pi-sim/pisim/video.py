@@ -1303,6 +1303,8 @@ class Streamer:
             time.sleep(0.001)
         self.link.always_active = True
         from .meter import ProcessMeter
+        from . import priority
+        priority.set_thread("haute")    # l'envoi passe avant la conversion (Windows)
         cache = getattr(source, "cache", None)
         self.meter = ProcessMeter(children=cache.worker_pids if cache is not None else None)
         self._usage_sums, self._ahead_min, self._source_ms, self.usage = [0.0, 0.0, 0], None, None, None

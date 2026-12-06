@@ -9,7 +9,7 @@ au plus).
 Maintenant :
 - Recadrage, mise à l'échelle et conversion de couleurs en une passe par
   le moteur C de ffmpeg (graphe de filtres libavfilter/libswscale via
-  PyAV) : `crop`, `scale` (proportions gardées, bilinéaire ; plage
+  PyAV) : `crop`, `scale` (proportions gardées, moyenne « area » ; plage
   complète pour le YUV, comme JPEG), `pad` (bandes noires), puis `format`
   (`rgb565le`, `yuv420p`, ou `rgb24` pour les formats palette, quantifiés
   ensuite par Pillow en C). Les octets sortent tels que la calculatrice
@@ -76,9 +76,17 @@ def build_graph(av, stream, fmt, crop):
         left, top, right, bottom = crop
         nodes.append(graph.add("crop", f"{right - left}:{bottom - top}:{left}:{top}"))
     full = ":out_range=full" if fmt.yuv else ""
+    # « area » : moyenne des pixels source (une vidéo HD réduite 4 ou 8 fois
+    # crénelée par « bilinear » donne du bruit, qui coûte en LZ4 et en delta)
     nodes.append(graph.add("scale", f"{width}:{height}:force_original_aspect_ratio=decrease:"
-                                    f"force_divisible_by=2:flags=bilinear{full}"))
+                                    f"force_divisible_by=2:flags=area{full}"))
     nodes.append(graph.add("pad", f"{width}:{height}:trunc((ow-iw)/4)*2:trunc((oh-ih)/4)*2:color=black"))
+    if _kind(fmt) == "16bits":
+        # YUV -> RGB565 en direct, swscale trame (motif 2 × 2 imposé, sans
+        # option pour l'enlever) : +12 à 25 % d'octets. RGB24 d'abord, puis
+        # RGB565 par troncature (sans trame), comme l'ancien chemin.
+        nodes.append(graph.add("format", "rgb24"))
+        nodes.append(graph.add("scale", "flags=neighbor"))
     nodes.append(graph.add("format", _OUT_FORMATS[_kind(fmt)][0]))
     nodes.append(graph.add("buffersink"))
     graph.link_nodes(*nodes).configure()
@@ -268,6 +276,13 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
     ended = selector is not None and (selector.ended or selector.pending is None)
     return {"records": records, "ended": ended, "n1": n1, "times": times,
             "decoded": selector.decoded if selector else 0, "pid": os.getpid()}
+
+
+def worker_init():
+    """Au démarrage de chaque processus de conversion : priorité basse
+    (l'envoi USB, dans le processus principal, passe avant)."""
+    from . import priority
+    priority.lower_process()
 
 
 def ping() -> int:

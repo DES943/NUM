@@ -1238,12 +1238,16 @@ fil USB :
 
 - **Vraie vidéo lisible par PyAV** (`fastconv`) : recadrage, mise à
   l'échelle et couleurs en une passe par le moteur C de ffmpeg (graphe de
-  filtres libavfilter/libswscale : `crop`, `scale` bilinéaire aux
-  proportions gardées, plage complète pour le YUV comme JPEG, `pad` noir,
-  puis `format` `rgb565le`, `yuv420p` ou `rgb24` ; ce dernier pour les
-  formats palette, quantifiés ensuite par Pillow). Les octets sortent au
-  format de la calculatrice ; restent en Python la découpe en tuiles et la
-  comparaison delta (LZ4 en C).
+  filtres libavfilter/libswscale : `crop`, `scale` aux proportions
+  gardées par moyenne `area` (`bilinear` crénelait les vidéos HD réduites
+  4 à 8 fois), plage complète pour le YUV comme JPEG, `pad` noir, puis
+  `format` `rgb565le`, `yuv420p` ou `rgb24` ; ce dernier pour les formats
+  palette, quantifiés ensuite par Pillow). Le RGB565 passe par du RGB24
+  puis une troncature : en sortie RGB565 directe, swscale trame (motif
+  2 × 2 sans option pour l'enlever), ce qui coûtait 12 à 25 % d'octets
+  (LZ4 et delta). Les octets sortent au format de la calculatrice ;
+  restent en Python la découpe en tuiles et la comparaison delta (LZ4 en
+  C).
 - **Plusieurs processus** (`--workers N`, par défaut le nombre de cœurs
   moins un, 4 au plus : 3 sur un Pi Zero 2 W ; `0` : un seul fil) : la
   vidéo est coupée en morceaux qui commencent sur une image clé de la
@@ -1254,6 +1258,15 @@ fil USB :
   suivants en même temps par les processus (« spawn », démarrés au
   lancement de `library`), remis dans l'ordre. Une source avec très peu
   d'images clés (une toutes les 8 s ou plus) se parallélise mal.
+- **L'envoi passe avant la conversion** (`pisim/priority.py`) : processus
+  de conversion en priorité basse (Windows `BELOW_NORMAL_PRIORITY_CLASS`,
+  ailleurs `nice 10`), fil de conversion en priorité basse, fil d'envoi
+  (`Streamer`) en priorité haute et fils bulk en priorité maximale
+  (Windows ; ailleurs, monter une priorité demande d'être root). Pendant
+  la lecture, la conversion se modère : au-delà de 10 s d'avance, un seul
+  morceau à la fois ; au-delà de 30 s, elle attend que la lecture avance.
+  Sans lecture (vidéo quittée), elle va jusqu'au bout au rythme de tous
+  les processus.
 - Autres sources (GIF, PNG animés, PyAV absent : ffmpeg en ligne de
   commande) : l'ancien chemin, un seul fil (décodage réduit à au plus
   2 fois la taille du format, Pillow ensuite) ; un GIF garde ses index.
@@ -1330,6 +1343,56 @@ sauf sources à 30 i/s) :
 26 s de préparation ; 160x120 pas jouable non plus. Conclusion : la
 liaison (473 Ko/s au plus) n'est pas le goulot principal ; c'est la
 conversion dans pi-sim, puis le décodage sur la calculatrice.
+
+**Mesures après `fastconv`** (9c3b4a43f, même calculatrice, Windows,
+bulk). `pisim profile film.mp4` (10 s, 15 i/s, 4 processus) :
+160x120-16bits 3,6 ms/image, 455 i/s ; 320x240-16bits 7,1 ms, 348 i/s ;
+320x240-yuv420 6,5 ms, 296 i/s ; 160x120-palette 4,1 ms, 322 i/s. La
+conversion n'est plus le goulot sur PC. Mais `library --bench` a
+**régressé** :
+
+| Source | Format | i/s | Sautées | Avant (un fil) | Décodage / écran calc. (ms/image) |
+|---|---|---|---|---|---|
+| Film | 160x120-16bits | 11,1 | 186 | 18,4 i/s | |
+| | 320x240-16bits | 3,2 | | 5,2 i/s | |
+| | 320x240-yuv420 | | | | 45 / 11 (avant 37 / 6) |
+| Échantillon test-160x120-16bits | 160x120-16bits | 10,0 | | 13,9 i/s | |
+| Enregistrement d'écran | 160x120-16bits | 27,2 | | | |
+| | 320x240-16bits | 9,4 | 205 | | (CPU pi-sim 240 %) |
+| Échantillons GIF/PNG | 320x240 | 3–4 | | | (250–430 Ko/s) |
+
+Causes (corrigées ensuite) :
+
+1. **Les processus de conversion prenaient le CPU au fil d'envoi.** Le
+   banc convertit d'avance 11 s, puis la conversion continue pendant
+   l'essai : 4 processus à 100 % sur tous les cœurs, à la même priorité
+   que le fil d'envoi USB (l'ancien chemin n'occupait qu'un cœur, à cause
+   du GIL). Le `Streamer` mesure le temps de préparation + envoi d'une
+   image ; dès qu'il dépasse la durée d'une image, il n'en envoie plus
+   qu'une sur N. D'où les images sautées.
+2. **Les images sautées coûtent plus cher à la calculatrice.** Quand le
+   `Streamer` saute des images, `payloads_at` envoie les tuiles de toutes
+   les images sautées avec la suivante (sinon l'écran serait faux) :
+   l'image envoyée porte plus de tuiles, donc plus de décodage et d'écran
+   **par image**. C'est ce que montrent les 45 / 11 ms en YUV : la
+   calculatrice n'est pas plus lente, elle reçoit plus par image. Le
+   compteur de cycles compte aussi les interruptions USB qui tombent
+   pendant le décodage. L'effet s'entretient : plus d'images sautées, des
+   images plus lourdes, encore plus d'images sautées.
+3. **Plus d'octets par image.** swscale trame le RGB565 et `bilinear`
+   crénèle la réduction. Sur une mire 1280x720 à 15 i/s : 160x120-16bits
+   5,4 Ko/image (ancien chemin 4,8), 320x240-16bits 14,4 Ko (13,0) ; avec
+   `area` et la troncature : 4,1 et 10,8 Ko, YUV 12,7 → 11,8 Ko.
+4. Ni le transfert des morceaux entre processus (moins de 1 Mo par
+   morceau de 2 s, désérialisé hors du fil d'envoi) ni l'attente des
+   images clés (le banc ne commence qu'avec 11 s converties) ne
+   ralentissaient l'envoi.
+
+Sur Mac (simulateur en TCP), `library --bench` donne les mêmes i/s avec
+`--workers 0` et avec 4 processus : la limite y est le débit TCP du
+simulateur (~185 tuiles par image en 320x240), et le simulateur, qui joue
+la calculatrice, partage le CPU avec les processus. À mesurer sur la
+vraie calculatrice, avec et sans `--workers 0`.
 
 `pisim profile` sur Mac (Apple Silicon, H.264 1280x720 à 30 i/s, 15 i/s
 visés, un cœur, ms par image) : le décodage H.264 domine (~4 ms, deux

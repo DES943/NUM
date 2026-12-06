@@ -32,13 +32,18 @@ import time
 from collections import OrderedDict, deque
 from concurrent.futures import TimeoutError as FutureTimeout
 
-from . import fastconv, meter
+from . import fastconv, meter, priority
 from .numv import NumvTiles
 from .video import (FORMATS, LAST_OF_IMAGE, FileSource, PilConverter, Tiler, VideoError, _pil, display_name)
 
 BUFFER_SECONDS = 3.0            # avance de la conversion avant de lire (et de reprendre)
 KEEP_BEHIND_SECONDS = 5.0       # fenêtre glissante : ce qui reste derrière la lecture
 AHEAD_WHEN_FULL_SECONDS = 10.0  # vidéo plus grosse que le cache : avance gardée au plus
+# Pendant la lecture, la conversion ne prend pas tout le CPU : au-delà de
+# LEAD_EASY_SECONDS d'avance, un seul morceau à la fois ; au-delà de
+# LEAD_MAX_SECONDS, elle attend (le fil d'envoi passe avant)
+LEAD_EASY_SECONDS = 10.0
+LEAD_MAX_SECONDS = 30.0
 CROP_SAMPLE_SECONDS = 2.0       # bandes noires cherchées sur ce début
 CROP_THRESHOLD = 24             # en dessous (luminance 0-255) : noir
 PALETTE_BYTES = 512
@@ -118,6 +123,7 @@ class Converted:
         self.error = None
         self.partial = False            # fenêtre glissante, ou pas depuis le début : pas gardée
         self.play_ms = 0                # où en est la lecture (fenêtre glissante, avance)
+        self.readers = 0                # MemoryTiles ouverts dessus (conversion modérée pendant la lecture)
         self.images = 0
         self.convert_ms = 0.0           # décodage + conversion d'une image, moyenne glissante
         self.crop = None                # sur les images réduites (NativeConverter)
@@ -211,6 +217,7 @@ class Converter(threading.Thread):
 
     def run(self):
         entry = self.entry
+        priority.set_thread("basse")
         try:
             self._convert()
         except Exception as error:      # fichier abîmé, décodeur refusé : la lecture s'arrête proprement
@@ -240,6 +247,24 @@ class Converter(threading.Thread):
             entry.trim(entry.play_ms - KEEP_BEHIND_SECONDS * 1000)
             if entry.bytes < cache.limit_bytes or \
                     entry.converted_ms - entry.play_ms < AHEAD_WHEN_FULL_SECONDS * 1000:
+                return
+            with entry.lock:
+                entry.lock.wait(0.1)
+
+    def _lead_ms(self, until_ms):
+        """Avance sur la lecture (en ms) si on convertissait jusqu'à
+        until_ms ; None si personne ne lit."""
+        entry = self.entry
+        if not entry.readers:
+            return None
+        return until_ms - entry.play_ms
+
+    def _wait_lead(self, from_ms):
+        """Lecture en cours : pas plus de LEAD_MAX_SECONDS d'avance."""
+        entry = self.entry
+        while not self.stop_event.is_set():
+            lead = self._lead_ms(from_ms)
+            if lead is None or lead < LEAD_MAX_SECONDS * 1000:
                 return
             with entry.lock:
                 entry.lock.wait(0.1)
@@ -356,6 +381,7 @@ class Converter(threading.Thread):
                 if executor is None:
                     if number >= last_n:
                         break
+                    self._wait_lead(int(number * 1000 / fps))
                     n1 = plan(number)
                     mark = emitted[0]
                     result = fastconv.convert_chunk(job(number, n1, 0), emit=emit, stop=self.stop_event.is_set)
@@ -374,9 +400,15 @@ class Converter(threading.Thread):
                                 return
                     for record in result["records"]:
                         entry.add(record, bool(record[1] & 1))
-                    # Le suivant part dès qu'une place se libère
-                    if number < last_n:
+                    # Le suivant part dès qu'une place se libère ; pendant la
+                    # lecture, avec assez d'avance, un seul à la fois
+                    while number < last_n and not self.stop_event.is_set():
+                        lead = self._lead_ms(int(number * 1000 / fps))
+                        easy = lead is not None and lead >= LEAD_EASY_SECONDS * 1000
+                        if inflight and (easy or len(inflight) >= workers):
+                            break
                         self._wait_room()
+                        self._wait_lead(int(number * 1000 / fps))
                         n_next = plan(number)
                         inflight.append((executor.submit(fastconv.convert_chunk, job(number, n_next, 1)), n_next))
                         number = n_next
@@ -430,6 +462,7 @@ class Converter(threading.Thread):
             palette = self._emit(tiler, converter, t, image, palette)
             self._account(began, cpu_began)
             self._wait_room()
+            self._wait_lead(int(number * 1000 / fps))
         if source.duration and not entry.duration:
             entry.duration = source.duration
 
@@ -490,7 +523,8 @@ class Cache:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
                 self._executor = ProcessPoolExecutor(max_workers=self.workers,
-                                                     mp_context=multiprocessing.get_context("spawn"))
+                                                     mp_context=multiprocessing.get_context("spawn"),
+                                                     initializer=fastconv.worker_init)
             except (OSError, ImportError, ValueError) as error:
                 self.log(f"processus de conversion impossibles ({error}) : un seul fil")
                 self.workers = 0
@@ -642,12 +676,17 @@ class MemoryTiles(NumvTiles):
         self.palette = None
         self._position = entry.base
         self._last_ms = 0
+        with entry.lock:
+            entry.readers += 1
 
     @property
     def duration(self):
         return self.entry.duration
 
     def close(self):
+        with self.entry.lock:
+            self.entry.readers -= 1
+            self.entry.lock.notify_all()
         self.cache.release(self.entry)
 
     def __del__(self):
@@ -707,7 +746,12 @@ class MemoryTiles(NumvTiles):
                         target = (time_ms, index)
         if target is None:
             # La lecture attend (PRÉPARATION) que la conversion reparte d'ici
-            self.entry = entry = self.cache.restart(entry, t)
+            new = self.cache.restart(entry, t)
+            with entry.lock:
+                entry.readers -= 1
+            with new.lock:
+                new.readers += 1
+            self.entry = entry = new
             self._seek_to(entry.base)
             return entry.start_ms / 1000
         # De l'image clé jusqu'à t : appliquées sans être envoyées (l'écran
