@@ -182,25 +182,37 @@ def _rate(result: dict) -> str:
 def run(link, session, log, pings: int = 100, duration: float = 10.0,
         connect_timeout: float = 15.0) -> int:
     bench = Bench(link, session, log=log)
+
+    def timeouts(before):
+        n = link.timeouts - before
+        if n:
+            log(f"  ! {n} requête(s) USB expirée(s) (500 ms chacune)")
+
     try:
         bench.connect(connect_timeout)
 
         log(f"latence aller-retour (PING/PONG, {pings} essais)…")
+        before = link.timeouts
         lat = bench.latency(pings)
         log(f"  moyenne {lat['mean']:.1f} ms, max {lat['max']:.1f} ms "
             f"(min {lat['min']:.1f}, médiane {lat['median']:.1f}), "
             f"perdus {lat['lost']}/{lat['count']}")
+        timeouts(before)
 
         log(f"débit Pi -> calculatrice ({duration:g} s, trames de {session.mtu} octets)…")
+        before = link.timeouts
         up = bench.upload(duration)
         log(f"  {_rate(up)}")
         log(f"  {up['frames']} trames reçues sur {up['sent_frames']} envoyées, "
             f"{up['lost']} perdues (trous de numérotation)")
+        timeouts(before)
 
         log(f"débit calculatrice -> Pi ({duration:g} s, trames de {session.mtu} octets)…")
+        before = link.timeouts
         down = bench.download(duration)
         log(f"  {_rate(down)}")
         log(f"  {down['frames']} trames reçues sur {down['sent_frames']} envoyées")
+        timeouts(before)
     except BenchError as error:
         log(f"échec : {error}")
         return 1

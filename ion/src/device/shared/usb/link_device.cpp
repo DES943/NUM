@@ -88,7 +88,8 @@ LinkDevice::LinkDevice(const char * serialNumber) :
   m_toHost(),
   m_configured(false),
   m_rejectedWrites(0),
-  m_lastHostRequest(0)
+  m_lastHostRequest(0),
+  m_requestCount(0)
 {
 }
 
@@ -140,6 +141,9 @@ bool LinkDevice::processSetupInRequest(SetupPacket * request, uint8_t * transfer
     *transferBufferLength = m_extendedCompatIdDescriptor.copy(transferBuffer, transferBufferMaxLength);
     return true;
   }
+  if (request->bRequest() == k_requestRead || request->bRequest() == k_requestStatus || request->bRequest() == k_requestWrite) {
+    m_requestCount++;
+  }
   switch (request->bRequest()) {
     case k_requestRead:
     {
@@ -180,16 +184,45 @@ bool LinkDevice::processSetupInRequest(SetupPacket * request, uint8_t * transfer
   }
 }
 
+/* Trames de contrôle PING et PONG (§4 et §10) : en-tête fixe, sans charge. */
+static constexpr uint8_t k_pingFrame[12] = {0x4E, 0x4D, 0x01, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2A, 0x7D};
+static constexpr uint8_t k_pongFrame[12] = {0x4E, 0x4D, 0x01, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8A, 0x38};
+
+size_t LinkDevice::answerPings(uint8_t * data, size_t length) {
+  size_t read = 0;
+  size_t kept = 0;
+  while (read + 10 <= length) {
+    size_t frameLength = 12 + (data[read + 8] | (data[read + 9] << 8));
+    if (read + frameLength > length) {
+      break;                             // pas une trame entière : on garde tel quel
+    }
+    if (frameLength == sizeof(k_pingFrame) && memcmp(data + read, k_pingFrame, sizeof(k_pingFrame)) == 0) {
+      /* PONG tout de suite. S'il n'y a pas la place, tant pis : l'hôte
+       * renverra un PING. */
+      m_toHost.append(k_pongFrame, sizeof(k_pongFrame));
+    } else {
+      memmove(data + kept, data + read, frameLength);
+      kept += frameLength;
+    }
+    read += frameLength;
+  }
+  // Fin éventuelle qui n'est pas une trame entière : gardée
+  memmove(data + kept, data + read, length - read);
+  return kept + (length - read);
+}
+
 /* Requêtes avec données venant du PC (OUT) : appelé une fois tout reçu. */
 void LinkDevice::wholeDataReceivedCallback(SetupPacket * request, uint8_t * transferBuffer, uint16_t * transferBufferLength) {
   if (request->requestType() == SetupPacket::RequestType::Vendor
       && request->bRequest() == k_requestWrite
       && request->followingTransaction() == SetupPacket::TransactionType::OutTransaction) {
     m_lastHostRequest = Ion::Timing::millis();
+    m_requestCount++;
+    size_t length = answerPings(transferBuffer, *transferBufferLength);
     /* Le PC ne doit pas envoyer plus que la place annoncée par ÉTAT. Sinon,
      * le lot est ignoré en entier (jamais à moitié) et compté : les canaux
      * confirmés renverront leurs trames. */
-    if (!m_fromHost.append(transferBuffer, *transferBufferLength)) {
+    if (length > 0 && !m_fromHost.append(transferBuffer, length)) {
       m_rejectedWrites++;
     }
   }

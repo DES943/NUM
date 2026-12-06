@@ -58,6 +58,10 @@ public:
   bool isConfigured() const { return m_configured; }
   void unconfigure() { m_configured = false; }      // câble débranché
   uint64_t lastHostRequest() const { return m_lastHostRequest; }
+  // Nombre de requêtes NUM Link traitées (sert à savoir s'il en arrive encore)
+  uint32_t requestCount() const { return m_requestCount; }
+  // Un transfert de l'endpoint 0 est en cours (données ou statut)
+  bool transferInProgress() const { return m_ep0.state() != Endpoint0::State::Idle && m_ep0.state() != Endpoint0::State::Stalled; }
   ByteBuffer * fromHost() { return &m_fromHost; }
   ByteBuffer * toHost() { return &m_toHost; }
 
@@ -76,6 +80,10 @@ private:
 
   // Trames entières de m_toHost qui tiennent dans maxLength octets
   size_t wholeFramesLength(size_t maxLength) const;
+  /* Répond tout de suite aux PING du lot et les retire : la latence ne
+   * dépend plus de l'application (docs/protocole.md, §6.4). Renvoie la
+   * nouvelle longueur du lot. */
+  size_t answerPings(uint8_t * data, size_t length);
 
   DeviceDescriptor m_deviceDescriptor;
   InterfaceDescriptor m_interfaceDescriptor;
@@ -95,6 +103,7 @@ private:
   bool m_configured;
   uint16_t m_rejectedWrites;   // lots ÉCRIRE ignorés faute de place
   uint64_t m_lastHostRequest;
+  uint32_t m_requestCount;
 };
 
 }

@@ -15,6 +15,19 @@ void Device::poll() {
   // Read the interrupts
   class OTG::GINTSTS intsts(OTG.GINTSTS()->get());
 
+  /* IN transactions.
+   * The interrupt is done AFTER THE HANSDHAKE of the transaction.
+   * NUM : traitées AVANT le Rx FIFO. Si la boucle de service est lente (NUM
+   * Link sert la pile par fenêtres), le paquet de statut d'une requête OUT
+   * et le SETUP de la requête suivante peuvent être en attente ensemble :
+   * il faut d'abord terminer la première (wholeDataReceivedCallback), sinon
+   * le SETUP écrase la requête et ses données sont perdues. */
+  if (OTG.DIEPINT(0)->getXFRC()) { // We only check endpoint 0.
+    m_ep0.processINpacket();
+    // Clear the Transfer Completed Interrupt
+    OTG.DIEPINT(0)->setXFRC(true);
+  }
+
   /* SETUP or OUT transaction
    * If the Rx FIFO is not empty, there is a SETUP or OUT transaction.
    * The interrupt is done AFTER THE HANSDHAKE of the transaction. */
@@ -56,14 +69,6 @@ void Device::poll() {
     }
 
     m_ep0.discardUnreadData();
-  }
-
-  /* IN transactions.
-   * The interrupt is done AFTER THE HANSDHAKE of the transaction. */
-  if (OTG.DIEPINT(0)->getXFRC()) { // We only check endpoint 0.
-    m_ep0.processINpacket();
-    // Clear the Transfer Completed Interrupt
-    OTG.DIEPINT(0)->setXFRC(true);
   }
 
   // Handle USB RESET. ENUMDNE = **SPEED** Enumeration Done

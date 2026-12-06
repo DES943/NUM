@@ -145,6 +145,7 @@ class UsbHostLink:
         self._warned_missing = False
         # Banc de mesure : interroger au rythme rapide même sans données
         self.always_active = False
+        self.timeouts = 0          # requêtes expirées (calculatrice occupée)
 
     # Branchés sur la session
 
@@ -191,7 +192,7 @@ class UsbHostLink:
         try:
             self._exchange()
         except UsbTimeout:
-            pass                   # calculatrice occupée : on réessaiera
+            self.timeouts += 1     # calculatrice occupée : on réessaiera
         except UsbGone as error:
             self._drop(f"calculatrice déconnectée ({error})")
             return

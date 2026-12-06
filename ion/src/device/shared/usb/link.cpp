@@ -17,9 +17,12 @@ static LinkDevice * s_device = nullptr;
 static char s_serialNumber[Ion::Device::SerialNumber::Length + 1];
 
 static constexpr uint64_t k_hostTimeoutMs = 2000;
-/* Durée d'un service : assez pour un lot de 2048 octets (une trentaine de
- * paquets de 64 octets), sans bloquer l'interface. */
-static constexpr uint64_t k_serviceMs = 3;
+/* Service : on traite toutes les requêtes en attente. On continue tant que
+ * l'hôte en envoie (il enchaîne ÉTAT, ÉCRIRE et LIRE), et on s'arrête après
+ * 1 ms sans nouvelle requête, ou au bout de 12 ms pour ne pas bloquer
+ * l'interface. */
+static constexpr uint64_t k_serviceQuietMs = 1;
+static constexpr uint64_t k_serviceMaxMs = 12;
 /* Énumération : Windows abandonne si le périphérique répond trop lentement
  * (et ne réessaie qu'au prochain branchement). On sert donc la pile en
  * continu jusqu'à la configuration. */
@@ -91,13 +94,30 @@ bool service() {
    * pilote qui s'installe) : l'énumération demande des réponses rapides,
    * on écoute donc plus longtemps (au prix d'un clavier un peu lent tant
    * que le câble est branché sur un simple chargeur). */
-  uint64_t duration = s_device->isConfigured() ? k_serviceMs : 100;
   size_t received = s_device->fromHost()->length();
   size_t pending = s_device->toHost()->length();
   uint64_t start = Ion::Timing::millis();
-  do {
-    s_device->poll();
-  } while (Ion::Timing::millis() - start < duration);
+  if (!s_device->isConfigured()) {
+    do {
+      s_device->poll();
+    } while (Ion::Timing::millis() - start < 100);
+  } else {
+    uint64_t lastActivity = start;
+    uint32_t requests = s_device->requestCount();
+    while (true) {
+      s_device->poll();
+      uint64_t now = Ion::Timing::millis();
+      if (s_device->requestCount() != requests || s_device->transferInProgress()) {
+        requests = s_device->requestCount();
+        lastActivity = now;
+      }
+      /* Au moins 1 ms d'écoute, puis 1 ms de calme (millis() avance par pas
+       * de 1 ms : « > » garantit un vrai intervalle). */
+      if (now - lastActivity > k_serviceQuietMs || now - start >= k_serviceMaxMs) {
+        break;
+      }
+    }
+  }
   // Activité : des octets sont arrivés, ou le PC a lu ce qui attendait
   return s_device->fromHost()->length() > received || s_device->toHost()->length() < pending;
 }

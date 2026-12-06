@@ -35,6 +35,7 @@ class TcpServerLink:
     # Banc de mesure : en TCP, rien n'attend (envoi direct)
     always_active = False
     queued_frames = 0
+    timeouts = 0
 
     def drop_queued(self) -> None:
         pass

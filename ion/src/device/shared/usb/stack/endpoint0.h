@@ -53,6 +53,7 @@ public:
   void stallTransaction();
   void computeZeroLengthPacketNeeded();
   void setState(State state) { m_state = state; }
+  State state() const { return m_state; }
   void sendSomeData(); // Writes the next data packet and updates the state.
   void clearForOutTransactions(uint16_t wLength);
 

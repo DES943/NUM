@@ -11,7 +11,13 @@ bool RequestRecipient::processSetupRequest(SetupPacket * request, uint8_t * tran
       m_ep0->stallTransaction();
       return false;
     }
-    if (*transferBufferLength > 0) {
+    if (*transferBufferLength > 0 || request->wLength() > 0) {
+      /* NUM : une requête IN qui annonce des données (wLength > 0) a une
+       * phase de données, même si la réponse est vide : on envoie un paquet
+       * vide, puis on attend le statut OUT de l'hôte. Avant, elle était
+       * traitée comme une requête sans données : le statut de l'hôte restait
+       * refusé (NAK) et la requête expirait côté hôte (500 ms par LIRE vide
+       * de NUM Link). */
       m_ep0->computeZeroLengthPacketNeeded();
       m_ep0->sendSomeData();
     } else {

@@ -324,6 +324,10 @@ Réponse à ÉTAT :
 | 2 | octets en attente d'émission |
 | 2 | lots ÉCRIRE refusés faute de place, depuis l'ouverture de l'app |
 
+Une requête IN qui annonce des données (`wLength` > 0) a toujours une phase
+de données, même vide (LIRE quand rien n'attend) : la calculatrice envoie un
+paquet de longueur nulle, puis l'hôte envoie son statut.
+
 **Contrôle de flux USB.** L'hôte lit ÉTAT avant d'écrire et n'envoie pas
 plus que la place libre annoncée. Si une écriture arrive quand même sans
 place, la calculatrice ignore le lot **en entier** (jamais à moitié) et
@@ -362,8 +366,14 @@ service. Le protocole demande donc :
   protocole sans attendre son minuteur) ;
 - un appel régulier depuis les boucles qui bloquent l'interface (jeux,
   scripts Python) ;
-- pendant chaque service, traiter toutes les requêtes en attente (quelques
-  millisecondes), sans attente active inutile.
+- pendant chaque service, traiter toutes les requêtes en attente (fait :
+  le service continue tant que l'hôte enchaîne des requêtes ou qu'un
+  transfert est en cours, et s'arrête après 1 ms de calme, 12 ms au plus) ;
+- répondre aux `PING` de l'hôte **pendant le service**, dans Ion : la
+  calculatrice ajoute le `PONG` (trame fixe, §10) à ses trames à envoyer et
+  retire le `PING` du lot. La latence ne dépend donc plus de l'application.
+  La session de la calculatrice ne voit pas ces `PING` ; elle reste vivante
+  grâce à ses propres `PING` et aux `PONG` de l'hôte (§5.1)
 
 Ordres de grandeur attendus (à mesurer avec la commande de test de `pi-sim`) :
 latence du canal rapide de l'ordre de 10 ms, débit du canal fiable de
