@@ -26,7 +26,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Décision** — fait : le bootloader n'est pas modifié. Choix du slot par le menu, flash du slot A par le menu Installation (4, puis 1), secours par 6 + reset, jamais de flash pendant qu'Epsilon tourne : dans le README (§1, §5, §8) et AIDE.md (5. Sécurité).
 
 ### P3 — App « Flash » dans Labo
-- [ ] **Flash** — à faire : afficher l'entrée Labo > Outils > Flash (déjà dans `k_menuItems`, `visible = false`), qui met la calculatrice en mode DFU à la demande. Brancher un PC n'ouvrira alors plus ce mode tout seul. Condition : garantir d'abord un moyen de secours indépendant de NUM (reset + 6 du bootloader).
+- [x] **Flash** — fait : Labo > Outils > Flash ouvre le mode mise à jour (DFU, écran « MODE MISE À JOUR » : slot A, 0x90000000, webDFU, Retour, secours 6 + reset). Sans câble, le Labo attend le branchement. Brancher un PC ou le Pi n'ouvre plus ce mode : la calculatrice charge et continue. `NUM_USB_AUTO_DFU=1` rend l'ancien comportement. Inaccessible en mode examen (Labo caché, `enterFlashMode` refuse).
 
 ### P4 — pi-sim plus efficace
 - [ ] **Conversion ×2 à ×3 plus efficace** — à faire.

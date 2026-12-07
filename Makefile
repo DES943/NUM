@@ -46,6 +46,8 @@ ifeq ($(INCLUDE_ULAB), 1)
   SFLAGS += -DINCLUDE_ULAB
 endif
 
+SFLAGS += -DNUM_USB_AUTO_DFU=$(NUM_USB_AUTO_DFU)
+
 ifdef HOME_DISPLAY_EXTERNALS
   ifneq ($(filter external,$(apps_list)),)
     SFLAGS += -DHOME_DISPLAY_EXTERNALS

@@ -37,8 +37,12 @@ ci-dessous). Discussion sert aussi aux fichiers et au banc.
   choisit, OK ouvre. Dans une app du Labo, Retour revient au menu sans le
   code ; Home revient à l'Accueil (le code sera redemandé).
 - **Outils** : Diagnostic (câble USB, NUM Link, version, mémoire libre,
-  dernier banc) et Masquer Labo (le retire de l'Accueil ; pour le retrouver,
-  refaire les 3 appuis).
+  dernier banc), Flash (mode mise à jour pour webDFU : voir 5. Sécurité) et
+  Masquer Labo (le retire de l'Accueil ; pour le retrouver, refaire les 3
+  appuis).
+- **Brancher un PC ou le Pi** n'ouvre plus « calculatrice connectée » : la
+  calculatrice charge et continue. Les apps du Labo ouvrent leur liaison
+  comme avant ; le mode mise à jour s'ouvre par Outils > Flash.
 - **Un reset (bouton au dos) efface l'activation** : elle est gardée dans
   la mémoire vive, comme les scripts. Refaire les 3 appuis.
 - **Mode examen** : le Labo et ses apps sont cachés et inaccessibles.
@@ -444,10 +448,11 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 | `OSError: [Errno 48] Address already in use` (Mac) ou `[WinError 10048]` | port 5555 déjà pris (un autre pi-sim tcp tourne) | fermer l'autre pi-sim, ou `--port 6000` et lancer le simulateur avec `NUM_LINK_PORT=6000` |
 | `calculatrice déconnectée ([Errno 32] Pipe error)` ou `calculatrice déconnectée ([Errno 19] No such device …)`, `session perdue (plus rien reçu depuis 3 s)`, `l'autre côté a fermé la session` | câble débranché, app quittée (Home), calculatrice éteinte ou en veille | rouvrir l'app : pi-sim se reconnecte seul ; sinon débrancher et rebrancher le câble, ou relancer pi-sim |
 | `calculatrice : pas de bilan reçu (liaison fermée ?)` | la liaison a été coupée avant que la calculatrice envoie son Bilan (câble, Home pendant la lecture, Ctrl+C trop tôt) | sans gravité : les chiffres de pi-sim restent ; pour un bilan complet, arrêter avec Retour sur la calculatrice |
-| écran « LA CALCULATRICE EST CONNECTÉE » | câble branché hors des apps NUM Link : mode calculatrice connectée (webDFU) | Retour sur la calculatrice, puis ouvrir Discussion, Fichiers, Vidéo ou Pong dans le Labo |
+| écran « MODE MISE À JOUR » | Labo > Outils > Flash est ouvert : la calculatrice attend webDFU | Retour sur la calculatrice (retour au menu du Labo), puis ouvrir Discussion, Fichiers, Vidéo ou Pong |
+| webDFU ne trouve pas la calculatrice branchée | brancher un PC n'ouvre plus le mode mise à jour | Labo > Outils > Flash sur la calculatrice |
 | plus de Labo sur l'Accueil | reset (bouton au dos), mode examen, ou « Masquer Labo » | refaire les 3 appuis sur « Numéro de série » (Paramètres > À propos) ; en mode examen, le Labo reste caché |
 | « Trop d'erreurs, réessayez dans … s » | 3 codes faux à la suite | attendre la fin du décompte (30 s, puis doublé à chaque série, 5 min au plus) |
-| webDFU ne voit plus la calculatrice | une app NUM Link est ouverte : la calculatrice n'est pas un périphérique DFU tant que la liaison est ouverte ; ou une autre page web lui parle | Home pour quitter l'app, débrancher et rebrancher ; fermer les autres pages (my.numworks.com, autre webDFU) ; Chrome ou Edge seulement |
+| webDFU ne voit plus la calculatrice | pas en mode mise à jour (une app NUM Link est ouverte, ou Flash n'a pas été ouvert) ; ou une autre page web lui parle | Home pour quitter l'app, puis Labo > Outils > Flash ; fermer les autres pages (my.numworks.com, autre webDFU) ; Chrome ou Edge seulement |
 | la vidéo ne passe pas en 2x quand OK est tenu (le badge « 2x » s'affiche quand même) | pi-sim trop ancien : il ignore la commande VITESSE | mettre pi-sim à jour (clé : `build_portable.py … --maj`) |
 | Pong : la raquette de pi-sim saccade sur la calculatrice | OS NUM trop ancien sur la calculatrice (avant le lissage de la raquette) | reflasher `epsilon.A.bin` dans le slot A |
 | une app ne répond plus | blocage pendant la liaison | 1) Home ; 2) débrancher le câble ; 3) en dernier recours, bouton reset au dos (trou, avec un trombone) : la calculatrice redémarre et **efface ses données (scripts compris)** ; sauvegarder les scripts avant si la liaison marche encore |
@@ -465,15 +470,18 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 | reset (bouton au dos) | menu du bootloader |
 | menu, puis 1 | NUM (slot A) |
 | menu, puis 3 | Epsilon (slot B, examens) |
-| menu, puis 4, puis 1 | mode flash des slots (Flash Slots) |
+| menu, puis 4, puis 1 | mode flash des slots (Flash Slots), quand NUM ne démarre plus |
+| NUM : Labo > Outils > Flash | mode mise à jour de NUM (écran « MODE MISE À JOUR »), la façon habituelle |
 | 6 tenu + reset | mode de secours (écran noir, « STM32 BOOTLOADER ») : marche même si les slots sont effacés ; réinstaller avec la récupération de TI-Planet |
 
 - Tenir 1, 3 ou 4 pendant le reset ne fait rien : passer par le menu.
   **Jamais 4 puis 2** (Flash Bootloader) : le mode de secours dépend du
   bootloader.
-- **Flasher seulement le slot A**, depuis le bootloader : reset, 4, 1,
-  brancher, puis le webDFU de TI-Planet dans Chrome ou Edge, à l'adresse
-  0x90000000, avec le fichier `builds/device/slotA/epsilon.A.bin`.
+- **Flasher seulement le slot A** : Labo > Outils > Flash (ou, si NUM ne
+  démarre plus, reset, 4, 1 dans le menu du bootloader), brancher, puis le
+  webDFU de TI-Planet dans Chrome ou Edge, à l'adresse 0x90000000, avec le
+  fichier `builds/device/slotA/epsilon.A.bin`. Brancher un PC n'ouvre plus
+  ce mode tout seul : la calculatrice charge et continue.
 - **Jamais de flash pendant qu'Epsilon (slot B) tourne** : le slot A est
   alors verrouillé, et un site NumWorks (numworks.com, my.numworks.com)
   ouvert avec la calculatrice branchée pourrait remplacer le bootloader

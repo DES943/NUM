@@ -119,7 +119,9 @@ QUIZ_CASE(labo_menu_tabs) {
   quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Media)) == 1);   // YouTube caché
   menu.nextTab(1);
   quiz_assert(menu.selected() == Entry::Diagnostic);
-  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Hide);           // Flash caché
+  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Flash);
+  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Hide);
+  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Tools)) == 3);
   menu.nextTab(1);
   quiz_assert(menu.tab() == static_cast<int>(Tab::Link));
   menu.nextTab(-1);

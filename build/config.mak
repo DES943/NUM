@@ -19,3 +19,7 @@ ESCHER_LOG_EVENTS_BINARY ?= 0
 THEME_NAME ?= epsilon_light
 THEME_REPO ?= local
 INCLUDE_ULAB ?= 1
+# NUM : 1 = brancher un PC ouvre tout seul « calculatrice connectée » (DFU),
+# comme dans Upsilon. 0 (défaut) : la calculatrice charge et continue ; le
+# mode mise à jour s'ouvre par Labo > Outils > Flash.
+NUM_USB_AUTO_DFU ?= 0

@@ -132,7 +132,7 @@ private:
 };
 
 /* Menu à onglets : ◄ ► change d'onglet, ▲ ▼ choisit une entrée.
- * Les entrées « prévues » (Flash, Internet, ChatGPT, YouTube) sont dans la
+ * Les entrées « prévues » (Internet, ChatGPT, YouTube) sont dans la
  * table mais pas encore visibles : il suffira de passer visible à vrai. */
 enum class Entry : uint8_t {
   Chat, Files, Pong, Video, Diagnostic, Hide,
@@ -156,7 +156,7 @@ constexpr MenuItem k_menuItems[] = {
   {Tab::Media, Entry::Video, true},
   {Tab::Media, Entry::YouTube, false},
   {Tab::Tools, Entry::Diagnostic, true},
-  {Tab::Tools, Entry::Flash, false},
+  {Tab::Tools, Entry::Flash, true},
   {Tab::Tools, Entry::Hide, true},
 };
 constexpr int k_numberOfMenuItems = sizeof(k_menuItems) / sizeof(k_menuItems[0]);

@@ -26,7 +26,8 @@ Le bootloader n'est pas modifié ; détails et vérifications dans [docs/resets.
 | reset (bouton au dos, avec un trombone) | menu du bootloader |
 | menu → **1** | démarre **NUM** (slot A) |
 | menu → **3** | démarre **Epsilon** (slot B, examens) |
-| menu → **4**, puis **1** | « Flash Slots » : mode flash, pour installer NUM (voir §5) |
+| menu → **4**, puis **1** | « Flash Slots » : mode flash, pour installer NUM quand NUM ne démarre plus (voir §5) |
+| NUM : **Labo > Outils > Flash** | mode mise à jour (DFU) de NUM, la façon habituelle d'installer une nouvelle version (voir §5) |
 | **6** tenu + reset | **mode de secours** : écran noir, la calculatrice apparaît comme « STM32 BOOTLOADER » ; marche même si les deux slots sont effacés. On réinstalle ensuite avec la récupération de TI-Planet (webDFU) |
 
 Tenir 1, 3 ou 4 pendant le reset ne fait rien de spécial : passer par le menu. **Ne jamais choisir 4 → 2 (« Flash Bootloader »)** : le mode de secours dépend du bootloader, un bootloader abîmé ne se répare qu'en ouvrant la calculatrice.
@@ -64,7 +65,7 @@ Discussion, Fichiers, Pong et Vidéo ne sont pas sur l'Accueil : elles sont dans
   - Liaison : Discussion, Fichiers.
   - Jeux : Pong.
   - Médias : Vidéo.
-  - Outils : Diagnostic, Masquer Labo.
+  - Outils : Diagnostic, Flash (mode mise à jour pour webDFU, avec le secours 6 + reset rappelé à l'écran ; la calculatrice branchée n'ouvre plus ce mode toute seule), Masquer Labo.
 
   Retour depuis une de ces apps revient au menu sans redemander le code. Home revient à l'Accueil, et rouvrir le Labo redemande le code.
 - **Reset** : l'activation est gardée dans la mémoire vive de la calculatrice, comme les scripts. Un reset l'efface : refaire les 3 appuis.
@@ -268,14 +269,14 @@ make PLATFORM=simulator test.bin -j8 && ./output/release/simulator/macos/$(uname
 ### Tester le Chat avec la vraie calculatrice (USB, Windows / Mac)
 1. Flasher `builds/device/slotA/epsilon.A.bin` dans le slot A (voir partie 5).
 2. Sur l'ordinateur, il faut Python 3.10 ou plus et le dossier `tools/pi-sim` du dépôt (`git clone`, ou copie du dossier). Installer pi-sim une seule fois : sous Windows, voir « pi-sim sous Windows » ci-dessous ; sur Mac, comme pour le simulateur (`requirements.txt` contient aussi pyusb et libusb).
-3. Brancher la calculatrice et ouvrir **Labo > Liaison > Discussion** : elle quitte le mode « calculatrice connectée » et devient un périphérique **NUM Link**. Windows installe le pilote WinUSB tout seul (la première fois, cela peut prendre quelques secondes).
+3. Brancher la calculatrice et ouvrir **Labo > Liaison > Discussion** : elle devient un périphérique **NUM Link**. Windows installe le pilote WinUSB tout seul (la première fois, cela peut prendre quelques secondes).
 4. Lancer pi-sim (depuis `tools\pi-sim`) :
    ```bat
    py -m pisim usb
    ```
    pi-sim affiche `liaison USB ouverte`, puis `connecté à « NUM »`. On discute comme avec le simulateur ; les options `--echo`, `--say`, `--no-input` et `--duration` marchent aussi.
 
-En quittant Discussion, la calculatrice redevient « calculatrice connectée » (webDFU fonctionne à nouveau) ; pi-sim l'attend et se reconnecte tout seul à la prochaine ouverture.
+En quittant Discussion, la calculatrice se déconnecte de l'USB (elle charge seulement ; pour webDFU : Labo > Outils > Flash) ; pi-sim l'attend et se reconnecte tout seul à la prochaine ouverture.
 
 Sur l'écran de la calculatrice :
 - pastille verte = connecté, rouge = pas de liaison ;
@@ -356,13 +357,15 @@ Le script (bibliothèque standard seulement, pas de PowerShell) télécharge le 
 Prérequis : le **bootloader Upsilon** est déjà installé sur la calculatrice.
 
 1. Compiler : `./scripts/build-device.sh` (ajouter `--push` pour l'envoyer aussi sur GitHub)
-2. Mettre la calculatrice en mode flash **par le bootloader** : reset, puis dans le menu **4** (Installer Mode) et **1** (« Flash Slots »), et la brancher en USB. **Jamais pendant qu'Epsilon (slot B) tourne** : le bootloader verrouille alors le slot A, et un site NumWorks ouvert pourrait remplacer le bootloader par l'installation officielle (NUM disparaîtrait, peut-être pour de bon).
+2. Mettre la calculatrice en mode mise à jour : dans NUM, **Labo > Outils > Flash**, puis brancher le câble USB (l'écran « MODE MISE À JOUR » s'affiche ; Retour annule). **Brancher un PC n'ouvre plus ce mode tout seul** : la calculatrice charge et continue. Si NUM ne démarre plus : reset, puis dans le menu du bootloader **4** (Installer Mode) et **1** (« Flash Slots »). **Jamais pendant qu'Epsilon (slot B) tourne** : le bootloader verrouille alors le slot A, et un site NumWorks ouvert pourrait remplacer le bootloader par l'installation officielle (NUM disparaîtrait, peut-être pour de bon).
 3. Ouvrir le **webDFU de TI-Planet** dans **Chrome ou Edge** (Safari ne gère pas WebUSB).
 4. Sélectionner `builds/device/slotA/epsilon.A.bin` et le flasher dans le **slot A** (le slot A fait 4 Mo ; l'OS en occupe environ 1,2 Mo).
 5. **Ne pas toucher au slot B** (Epsilon 26.4.1 officiel).
 6. Fermer les autres pages qui peuvent parler à la calculatrice (ex. my.numworks.com), sinon le flash échoue.
 
-Ne jamais débrancher la calculatrice pendant un flash. Si la calculatrice ne démarre plus : **6** + reset (mode de secours), puis la récupération de TI-Planet.
+Ne jamais débrancher la calculatrice pendant un flash. Si la calculatrice ne démarre plus : **6** + reset (mode de secours, vérifié sur la calculatrice), puis le webDFU de TI-Planet.
+
+Pour retrouver l'ancien comportement d'Upsilon (brancher un PC ouvre « calculatrice connectée » tout seul), compiler avec `NUM_USB_AUTO_DFU=1` (`build/config.mak`, désactivé par défaut).
 
 ---
 

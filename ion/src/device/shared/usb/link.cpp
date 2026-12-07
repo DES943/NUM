@@ -149,11 +149,15 @@ void stop() {
    * masques disparaissent, le mode DFU retrouve l'état qu'il attend. */
   Ion::Device::USB::initOTG();
   Ion::Timing::msleep(100);
-  // Retour au comportement normal : si le câble est branché, le PC
-  // ré-énumère la calculatrice en mode DFU (« calculatrice connectée »).
+  /* Retour au comportement normal. Avec NUM_USB_AUTO_DFU, le PC ré-énumère
+   * la calculatrice en mode DFU (« calculatrice connectée ») ; sinon l'USB
+   * reste déconnecté (la calculatrice charge seulement) jusqu'à Labo > Flash
+   * ou la prochaine app NUM Link. */
+#if NUM_USB_AUTO_DFU
   if (Ion::USB::isPlugged()) {
     Ion::USB::enable();
   }
+#endif
 }
 
 bool isActive() {

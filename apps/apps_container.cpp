@@ -165,6 +165,12 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
       } else if (Ion::USB::Link::isActive()) {
         // Une application a ouvert NUM Link : elle gère l'USB, pas de mode DFU
         didProcessEvent = true;
+      } else if (!NUM_USB_AUTO_DFU) {
+        /* NUM : brancher un PC n'ouvre plus le mode DFU (Labo > Flash le
+         * fait à la demande). L'USB reste déconnecté, la calculatrice charge. */
+        Ion::USB::clearEnumerationInterrupt();
+        Ion::USB::disable();
+        didProcessEvent = true;
       } else if (switchTo(usbConnectedAppSnapshot())) {
         Ion::USB::DFU(true);
         // Update LED when exiting DFU mode
@@ -260,7 +266,7 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
       if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
         displayExamModePopUp(GlobalPreferences::ExamMode::Off);
         window()->redraw();
-      } else {
+      } else if (NUM_USB_AUTO_DFU) {
         Ion::USB::enable();
       }
       // Update brightness when USB is plugged
@@ -531,9 +537,35 @@ void AppsContainer::activateExamMode(GlobalPreferences::ExamMode examMode) {
 }
 
 void AppsContainer::examDeactivatingPopUpIsDismissed() {
-  if (Ion::USB::isPlugged()) {
+  if (NUM_USB_AUTO_DFU && Ion::USB::isPlugged()) {
     Ion::USB::enable();
   }
+}
+
+bool AppsContainer::enterFlashMode() {
+  /* Labo > Outils > Flash : même écran et même mode DFU qu'au branchement
+   * dans Upsilon, mais seulement à la demande. Jamais en mode examen. */
+  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()
+      || !Ion::USB::isPlugged() || Ion::USB::Link::isActive()) {
+    return false;
+  }
+  updateBatteryState();
+  if (!switchTo(usbConnectedAppSnapshot())) {
+    return false;
+  }
+  window()->redraw(true);
+  Ion::USB::enable();
+  // Bloque jusqu'à Retour, débranchement ou fin du flash
+  Ion::USB::DFU(true);
+#if !NUM_USB_AUTO_DFU
+  Ion::USB::disable();
+#endif
+  Ion::LED::updateColorWithPlugAndCharge();
+  // Retour au menu du Labo, sans redemander le code
+  App::Snapshot * labo = laboAppSnapshot();
+  Labo::RequestMenuOnNextOpen();
+  switchTo(labo != nullptr ? labo : appSnapshotAtIndex(0));
+  return true;
 }
 
 void AppsContainer::storageDidChangeForRecord(const Ion::Storage::Record record) {

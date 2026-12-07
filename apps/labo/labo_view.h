@@ -8,7 +8,7 @@ namespace Labo {
 
 /* Ce que montre l'écran : rempli par LaboController, lu par LaboView. */
 struct Screen {
-  enum class Mode : uint8_t { Code, Menu, ConfirmHide, Diagnostic };
+  enum class Mode : uint8_t { Code, Menu, ConfirmHide, Diagnostic, FlashCable };
   enum class Info : uint8_t { None, Wrong, Locked, Unlocked };
   static constexpr int k_diagnosticLines = 5;
   static constexpr int k_lineLength = 64;

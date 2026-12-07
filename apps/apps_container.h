@@ -35,6 +35,8 @@ public:
   App::Snapshot * usbConnectedAppSnapshot();
   // NUM : le Labo (HomeVisibility::LaboEntry), nullptr s'il n'est pas compilé
   App::Snapshot * laboAppSnapshot();
+  // Labo > Flash : mode mise à jour (DFU) à la demande ; faux si impossible
+  bool enterFlashMode();
   void reset();
   Poincare::Context * globalContext();
   MathToolbox * mathToolbox();

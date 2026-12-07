@@ -81,6 +81,18 @@ bool LaboController::handleEvent(Ion::Events::Event event) {
         return true;
       }
       return false;
+    case Screen::Mode::FlashCable:
+      /* Câble branché : événement USBPlug (pas la minuterie, dont la boucle
+       * suivrait encore ce contrôleur détruit par le changement d'app) */
+      if (event == Ion::Events::USBPlug && Ion::USB::isPlugged()) {
+        AppsContainer::sharedAppsContainer()->enterFlashMode();
+        return true;
+      }
+      if (event == Ion::Events::Back) {
+        setMode(Screen::Mode::Menu);
+        return true;
+      }
+      return event.isKeyboardEvent() && event != Ion::Events::OnOff && event != Ion::Events::Home;
     case Screen::Mode::Diagnostic:
       if (event == Ion::Events::Back || event == Ion::Events::OK || event == Ion::Events::EXE) {
         setMode(Screen::Mode::Menu);
@@ -188,6 +200,14 @@ void LaboController::open(Entry entry) {
       return;
     case Entry::Hide:
       setMode(Screen::Mode::ConfirmHide);
+      return;
+    case Entry::Flash:
+      /* Câble branché : mode mise à jour tout de suite (le conteneur ferme le
+       * Labo, ce contrôleur n'existe plus au retour). Sinon, on attend le
+       * câble (événement USBPlug). */
+      if (!AppsContainer::sharedAppsContainer()->enterFlashMode()) {
+        setMode(Screen::Mode::FlashCable);
+      }
       return;
     default:
       return;                    // prévues, pas encore visibles

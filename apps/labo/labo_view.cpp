@@ -121,6 +121,7 @@ void LaboView::drawRect(KDContext * ctx, KDRect rect) const {
     case Screen::Mode::Code: drawCode(ctx, rect); return;
     case Screen::Mode::Menu: drawMenu(ctx, rect); return;
     case Screen::Mode::ConfirmHide: drawConfirm(ctx, rect); return;
+    case Screen::Mode::FlashCable: drawConfirm(ctx, rect); return;
     case Screen::Mode::Diagnostic: drawDiagnostic(ctx, rect); return;
   }
 }
@@ -258,23 +259,38 @@ void LaboView::drawMenu(KDContext * ctx, KDRect rect) const {
   ctx->fillRect(KDRect(0, listBottom, width, bounds().height() - listBottom).intersectedWith(rect), Palette::BackgroundApps);
 }
 
-/* ---------- Masquer Labo ---------- */
+/* ---------- Masquer Labo, Flash (câble à brancher) ---------- */
 
 void LaboView::drawConfirm(KDContext * ctx, KDRect rect) const {
   KDColor background = Palette::BackgroundApps;
   KDCoordinate width = bounds().width();
   struct Line { I18n::Message message; const KDFont * font; KDColor color; KDCoordinate height; };
-  const Line lines[] = {
-    {I18n::Message::Default, KDFont::SmallFont, background, 24},
+  static const Line hideLines[] = {
+    {I18n::Message::Default, KDFont::SmallFont, Palette::BackgroundApps, 24},
     {I18n::Message::LaboHideTitle, KDFont::LargeFont, Palette::PrimaryText, 30},
     {I18n::Message::LaboHideLine1, KDFont::SmallFont, Palette::PrimaryText, 20},
     {I18n::Message::LaboHideLine2, KDFont::SmallFont, Palette::PrimaryText, 20},
     {I18n::Message::LaboHideLine3, KDFont::SmallFont, Palette::PrimaryText, 20},
-    {I18n::Message::Default, KDFont::SmallFont, background, 40},
+    {I18n::Message::Default, KDFont::SmallFont, Palette::BackgroundApps, 40},
     {I18n::Message::LaboHideKeys, KDFont::SmallFont, Palette::SecondaryText, 20},
   };
+  static const Line flashLines[] = {
+    {I18n::Message::Default, KDFont::SmallFont, Palette::BackgroundApps, 16},
+    {I18n::Message::LaboFlashTitle, KDFont::LargeFont, Palette::PrimaryText, 30},
+    {I18n::Message::LaboFlashLine1, KDFont::SmallFont, Palette::PrimaryText, 20},
+    {I18n::Message::LaboFlashLine2, KDFont::SmallFont, Palette::PrimaryText, 20},
+    {I18n::Message::Default, KDFont::SmallFont, Palette::BackgroundApps, 8},
+    {I18n::Message::LaboFlashLine3, KDFont::SmallFont, Palette::PrimaryText, 20},
+    {I18n::Message::LaboFlashLine4, KDFont::SmallFont, Palette::YellowDark, 20},
+    {I18n::Message::Default, KDFont::SmallFont, Palette::BackgroundApps, 24},
+    {I18n::Message::LaboFlashKeys, KDFont::SmallFont, Palette::SecondaryText, 20},
+  };
+  bool flash = m_screen->mode == Screen::Mode::FlashCable;
+  const Line * lines = flash ? flashLines : hideLines;
+  int count = flash ? sizeof(flashLines) / sizeof(Line) : sizeof(hideLines) / sizeof(Line);
   KDCoordinate y = 0;
-  for (const Line & line : lines) {
+  for (int i = 0; i < count; i++) {
+    const Line & line = lines[i];
     KDRect r(0, y, width, line.height);
     if (rect.intersects(r)) {
       DrawLine(ctx, r, line.message == I18n::Message::Default ? "" : I18n::translate(line.message), line.font, line.color, background, true);

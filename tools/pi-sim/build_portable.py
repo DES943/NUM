@@ -283,6 +283,14 @@ Double-clic :
 Mettre les films (MP4, MOV, MKV, GIF…) dans videos\\ : ce dossier est gardé
 quand on refait la clé. Windows installe seul le pilote WinUSB de la
 calculatrice. Ne pas débrancher la clé pendant que pi-sim tourne.
+
+Flasher NUM (fichier epsilon.A.bin) : sur la calculatrice, Labo > Outils >
+Flash, brancher le câble, puis le webDFU de TI-Planet dans Chrome ou Edge,
+slot A (0x90000000). Brancher la calculatrice n'ouvre plus ce mode tout
+seul. Jamais pendant qu'Epsilon (slot B) tourne, et jamais avec un site
+NumWorks ouvert.
+Secours, si la calculatrice ne démarre plus : tenir 6 et appuyer sur reset
+(au dos), puis le webDFU de TI-Planet.
 """
 
 

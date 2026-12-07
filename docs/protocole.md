@@ -703,10 +703,12 @@ est partagé avec le DFU et réglé avant l'énumération ; l'agrandir demande
 de déplacer le FIFO de l'endpoint 0 pendant la configuration, sans gain
 attendu tant que l'interruption suit.
 
-**Retour au mode DFU.** À la sortie de l'application, l'interruption est
-coupée et le contrôleur remis à zéro comme au démarrage (endpoints, FIFO,
-masques), puis reconnecté : le PC retrouve la calculatrice en DFU,
-flashable comme avant.
+**Sortie de l'application.** L'interruption est coupée et le contrôleur
+remis à zéro comme au démarrage (endpoints, FIFO, masques). L'USB reste
+ensuite déconnecté (la calculatrice charge seulement) : brancher un PC
+n'ouvre plus le mode DFU, qui s'ouvre à la demande par Labo > Outils >
+Flash. Avec `NUM_USB_AUTO_DFU=1` (ancien comportement), la calculatrice est
+reconnectée et le PC la retrouve en DFU, flashable comme avant.
 
 **Côté hôte** (`pi-sim`, `link_usb.py`) : un fil garde une lecture de
 `0x81` en cours, un autre écrit les lots confiés par la boucle principale
