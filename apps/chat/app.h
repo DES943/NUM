@@ -19,6 +19,7 @@ public:
     I18n::Message upperName() override;
     const Image * icon() override;
     bool slowKeyRepeat() override { return true; }
+    HomeVisibility homeVisibility() override { return HomeVisibility::LaboOnly; }
   };
   class Snapshot : public ::App::Snapshot {
   public:

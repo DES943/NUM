@@ -1,0 +1,73 @@
+#ifndef LABO_LABO_VIEW_H
+#define LABO_LABO_VIEW_H
+
+#include <escher.h>
+#include "logic.h"
+
+namespace Labo {
+
+/* Ce que montre l'écran : rempli par LaboController, lu par LaboView. */
+struct Screen {
+  enum class Mode : uint8_t { Code, Menu, ConfirmHide, Diagnostic };
+  enum class Info : uint8_t { None, Wrong, Locked, Unlocked };
+  static constexpr int k_diagnosticLines = 5;
+  static constexpr int k_lineLength = 64;
+
+  Mode mode;
+  Info info;
+  int attemptsLeft;
+  int lockSeconds;
+  uint64_t now;
+  const CodePad * pad;
+  const Menu * menu;
+  char diagnostic[k_diagnosticLines][k_lineLength];
+};
+
+/* Un seul View, mais chaque changement ne salit que sa zone (cases du code,
+ * ligne d'information, onglets, rangées) et chaque pixel est peint une
+ * seule fois : pas de fond effacé puis repeint, donc pas de clignotement. */
+class LaboView : public View {
+public:
+  LaboView(const Screen * screen) : View(), m_screen(screen) {}
+  void drawRect(KDContext * ctx, KDRect rect) const override;
+
+  void reloadAll() { markRectAsDirty(bounds()); }
+  void reloadCode() { markRectAsDirty(boxesRect()); }
+  void reloadInfo() { markRectAsDirty(infoRect()); }
+  void reloadTabs() { markRectAsDirty(KDRect(0, 0, bounds().width(), bounds().height())); }
+  void reloadRows(int first, int last);
+  void reloadDiagnosticLine(int line) { markRectAsDirty(diagnosticLineRect(line)); }
+
+private:
+  static constexpr KDCoordinate k_tabHeight = 26;
+  static constexpr KDCoordinate k_rowHeight = 44;
+  static constexpr KDCoordinate k_listTop = k_tabHeight + 4;
+  static constexpr KDCoordinate k_boxWidth = 40;
+  static constexpr KDCoordinate k_boxHeight = 48;
+  static constexpr KDCoordinate k_boxGap = 12;
+  static constexpr KDCoordinate k_boxesTop = 56;
+  static constexpr KDCoordinate k_lineHeight = 22;
+
+  KDRect boxesRect() const;
+  KDRect boxRect(int i) const;
+  KDRect infoRect() const;
+  KDRect rowRect(int row) const;
+  KDRect diagnosticLineRect(int line) const;
+
+  void drawCode(KDContext * ctx, KDRect rect) const;
+  void drawMenu(KDContext * ctx, KDRect rect) const;
+  void drawConfirm(KDContext * ctx, KDRect rect) const;
+  void drawDiagnostic(KDContext * ctx, KDRect rect) const;
+  void drawBox(KDContext * ctx, int i) const;
+  /* Texte dans une bande : le fond autour du texte et le texte (avec son
+   * fond) couvrent la bande exactement une fois */
+  static void DrawLine(KDContext * ctx, KDRect line, const char * text, const KDFont * font,
+                       KDColor text_color, KDColor background, bool centered, KDCoordinate left = 12);
+  static void FillExcept(KDContext * ctx, KDRect area, KDRect hole, KDColor color);
+
+  const Screen * m_screen;
+};
+
+}
+
+#endif

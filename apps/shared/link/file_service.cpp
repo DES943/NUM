@@ -129,6 +129,7 @@ FileService::FileService(Session * session) :
   m_rxInPlace(false),
   m_txState(TxState::Idle),
   m_lastTxId(0),
+  m_activity{},
   m_listing(false)
 {
   // Reste d'un transfert interrompu par un redémarrage
@@ -194,6 +195,7 @@ bool FileService::reliableReceived(uint8_t port, uint8_t flags, const uint8_t * 
     case k_result:
       if (length >= 2 && m_txState != TxState::Idle && data[1] == m_txId) {
         m_txState = TxState::Idle;
+        note(length >= 3 && data[2] == k_resultOk ? Action::Sent : Action::Failed, m_txName);
       }
       return true;
     case k_cancel:
@@ -363,7 +365,9 @@ bool FileService::handleEnd(const uint8_t * data, size_t length) {
   if (result == k_resultOk) {
     m_rxActive = false;
     storage->notifyChangeToDelegate(storage->recordNamed(m_rxName));
+    note(Action::Received, m_rxName);
   } else {
+    note(Action::Failed, m_rxName);
     abortReceive();
   }
   reply(k_result, id, result);
@@ -432,6 +436,9 @@ bool FileService::handleDelete(const uint8_t * data, size_t length) {
   }
   bool found = !record.isNull();
   destroy(record);
+  if (found) {
+    note(Action::Deleted, name);
+  }
   reply(k_result, 0, found ? k_resultOk : k_resultWriteFailed);
   return true;
 }
@@ -538,6 +545,18 @@ void FileService::reliableReset() {
   abortReceive();
   m_txState = TxState::Idle;
   m_listing = false;
+}
+
+void FileService::note(Action action, const char * name) {
+  switch (action) {
+    case Action::Received: m_activity.received++; break;
+    case Action::Sent: m_activity.sent++; break;
+    case Action::Deleted: m_activity.deleted++; break;
+    case Action::Failed: m_activity.failed++; break;
+    default: break;
+  }
+  m_activity.last = action;
+  strlcpy(m_activity.lastName, name, sizeof(m_activity.lastName));
 }
 
 }

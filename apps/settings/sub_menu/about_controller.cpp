@@ -7,6 +7,8 @@
 #include <poincare/integer.h>
 #include <poincare/number.h>
 #include <ion/storage.h>
+#include <ion/timing.h>
+#include <apps/labo/session.h>
 
 #include <poincare/preferences.h>
 
@@ -38,6 +40,16 @@ bool AboutController::handleEvent(Ion::Events::Event event) {
   if ((event == Ion::Events::Six || event == Ion::Events::LowerT || event == Ion::Events::UpperT) && childLabel == I18n::Message::FccId && !GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
     Container::activeApp()->displayModalViewController(&m_hardwareTestPopUpController, 0.f, 0.f, Metric::ExamPopUpTopMargin, Metric::PopUpRightMargin, Metric::ExamPopUpBottomMargin, Metric::PopUpLeftMargin);
     return true;
+  }
+  /* NUM : 3 appuis sur OK sur « Numéro de série » en moins de 3 s ajoutent
+   * le Labo à l'Accueil (aucun autre indice ; jamais en mode examen) */
+  if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+    if (childLabel != I18n::Message::SerialNumber || GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
+      m_laboTaps.reset();
+    } else if (m_laboTaps.tap(Ion::Timing::millis())) {
+      Container::activeApp()->displayWarning(Labo::Activate() ? I18n::Message::LaboAdded : I18n::Message::LaboAlreadyActive);
+      return true;
+    }
   }
   if (event == Ion::Events::OK || event == Ion::Events::EXE || event == Ion::Events::Right) {
     if (!(event == Ion::Events::Right)) {

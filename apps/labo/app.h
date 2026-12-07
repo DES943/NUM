@@ -1,0 +1,43 @@
+#ifndef LABO_APP_H
+#define LABO_APP_H
+
+#include <escher.h>
+#include "labo_controller.h"
+#include "logic.h"
+
+namespace Labo {
+
+/* Labo : app cachée qui regroupe les apps NUM (Discussion, Fichiers, Pong,
+ * Vidéo) et des outils. Activée par 3 appuis sur « Numéro de série »
+ * (Paramètres > À propos), protégée par un code (labo_config.h) demandé à
+ * chaque ouverture depuis l'Accueil. Cachée en mode examen. */
+class App : public ::App {
+public:
+  class Descriptor : public ::App::Descriptor {
+  public:
+    I18n::Message name() override;
+    I18n::Message upperName() override;
+    const Image * icon() override;
+    bool slowKeyRepeat() override { return true; }
+    HomeVisibility homeVisibility() override { return HomeVisibility::LaboEntry; }
+  };
+  class Snapshot : public ::App::Snapshot {
+  public:
+    App * unpack(Container * container) override;
+    Descriptor * descriptor() override;
+    void reset() override;
+    // Gardés d'une ouverture à l'autre : le blocage ne se lève pas en sortant
+    Lockout * lockout() { return &m_lockout; }
+    Menu * menu() { return &m_menu; }
+  private:
+    Lockout m_lockout;
+    Menu m_menu;
+  };
+private:
+  App(Snapshot * snapshot);
+  LaboController m_controller;
+};
+
+}
+
+#endif

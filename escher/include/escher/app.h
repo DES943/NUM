@@ -41,6 +41,12 @@ public:
     /* NUM : répétition des touches tenues deux fois plus lente (apps NUM :
      * Labo et ses apps ; les apps d'origine d'Upsilon gardent 50 ms) */
     virtual bool slowKeyRepeat() { return false; }
+    /* NUM : où l'application est visible.
+     * Always : Accueil et raccourcis ; LaboOnly : seulement depuis le menu
+     * du Labo (Discussion, Fichiers, Pong, Vidéo) ; LaboEntry : le Labo
+     * lui-même, sur l'Accueil une fois activé et hors mode examen. */
+    enum class HomeVisibility : uint8_t { Always, LaboOnly, LaboEntry };
+    virtual HomeVisibility homeVisibility() { return HomeVisibility::Always; }
   };
   class Snapshot {
   public:

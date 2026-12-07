@@ -17,6 +17,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -70,8 +71,19 @@ def main():
         env = dict(os.environ, NUM_SCREENSHOT=os.path.abspath(args.png))
         if os.path.exists(args.png):
             os.remove(args.png)
-        subprocess.run([args.bin, "--headless", "--volatile", "--load-state-file", nws],
-                       env=env, cwd=tmp, timeout=60, stdout=subprocess.DEVNULL)
+        process = subprocess.Popen([args.bin, "--headless", "--volatile", "--load-state-file", nws],
+                                   env=env, cwd=tmp, stdout=subprocess.DEVNULL)
+        # Une app à liaison (Fichiers, Discussion…) garde le simulateur en
+        # vie : on l'arrête dès que la capture est écrite
+        deadline = time.time() + 60
+        while process.poll() is None and time.time() < deadline:
+            if os.path.exists(args.png) and os.path.getsize(args.png) > 0:
+                time.sleep(0.3)
+                break
+            time.sleep(0.05)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
     if not os.path.exists(args.png):
         sys.exit("Pas de capture : %s" % args.png)
     print(args.png)

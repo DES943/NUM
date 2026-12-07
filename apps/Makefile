@@ -51,6 +51,7 @@ apps_src += $(addprefix apps/,\
   global_preferences.cpp \
   host_filemanager.cpp \
   i18n.py \
+  labo/session.cpp \
   lock_view.cpp \
   main.cpp \
   math_toolbox.cpp \

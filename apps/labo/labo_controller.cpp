@@ -1,0 +1,306 @@
+#include "labo_controller.h"
+#include "session.h"
+#include "../apps_container.h"
+#include "../global_preferences.h"
+#include "apps/i18n.h"
+#include <apps/shared/link/session.h>
+#include <ion.h>
+#include <ion/usb.h>
+#include <string.h>
+
+namespace Labo {
+
+static const struct {
+  Ion::Events::Event event;
+  char digit;
+} k_digits[] = {
+  {Ion::Events::Zero, '0'}, {Ion::Events::One, '1'}, {Ion::Events::Two, '2'},
+  {Ion::Events::Three, '3'}, {Ion::Events::Four, '4'}, {Ion::Events::Five, '5'},
+  {Ion::Events::Six, '6'}, {Ion::Events::Seven, '7'}, {Ion::Events::Eight, '8'},
+  {Ion::Events::Nine, '9'},
+};
+
+LaboController::LaboController(Responder * parentResponder, Lockout * lockout, Menu * menu, bool openMenu) :
+  ViewController(parentResponder),
+  Timer(1),
+  m_screen(),
+  m_pad(),
+  m_lockout(lockout),
+  m_menu(menu),
+  m_view(&m_screen),
+  m_revealing(false)
+{
+  m_screen.mode = openMenu ? Screen::Mode::Menu : Screen::Mode::Code;
+  m_screen.info = Screen::Info::None;
+  m_screen.pad = &m_pad;
+  m_screen.menu = m_menu;
+  m_screen.now = Ion::Timing::millis();
+  updateLock(false);
+}
+
+void LaboController::viewWillAppear() {
+  ViewController::viewWillAppear();
+  setNext(nullptr);              // voir ChatController::viewWillAppear
+  AppsContainer::sharedAppsContainer()->addTimer(this);
+  m_view.reloadAll();
+}
+
+void LaboController::viewDidDisappear() {
+  AppsContainer::sharedAppsContainer()->removeTimer(this);
+  ViewController::viewDidDisappear();
+}
+
+void LaboController::setMode(Screen::Mode mode) {
+  m_screen.mode = mode;
+  if (mode == Screen::Mode::Diagnostic) {
+    updateDiagnostic(false);
+  }
+  m_view.reloadAll();
+}
+
+bool LaboController::handleEvent(Ion::Events::Event event) {
+  m_screen.now = Ion::Timing::millis();
+  // Mode examen : le Labo n'existe pas (l'Accueil et les raccourcis le cachent déjà)
+  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
+    return false;
+  }
+  switch (m_screen.mode) {
+    case Screen::Mode::Code:
+      return handleCodeEvent(event);
+    case Screen::Mode::Menu:
+      return handleMenuEvent(event);
+    case Screen::Mode::ConfirmHide:
+      if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+        Deactivate();
+        AppsContainer * container = AppsContainer::sharedAppsContainer();
+        container->switchTo(container->appSnapshotAtIndex(0));
+        return true;
+      }
+      if (event == Ion::Events::Back) {
+        setMode(Screen::Mode::Menu);
+        return true;
+      }
+      return false;
+    case Screen::Mode::Diagnostic:
+      if (event == Ion::Events::Back || event == Ion::Events::OK || event == Ion::Events::EXE) {
+        setMode(Screen::Mode::Menu);
+        return true;
+      }
+      return false;
+  }
+  return false;
+}
+
+bool LaboController::handleCodeEvent(Ion::Events::Event event) {
+  // Retour : annule et revient à l'Accueil (géré par le conteneur)
+  if (event == Ion::Events::Back || event == Ion::Events::Home) {
+    return false;
+  }
+  if (m_lockout->locked(m_screen.now)) {
+    return true;                 // touches ignorées pendant le blocage
+  }
+  if (event == Ion::Events::Backspace) {
+    if (m_pad.backspace()) {
+      m_view.reloadCode();
+    }
+    return true;
+  }
+  for (const auto & d : k_digits) {
+    if (event != d.event) {
+      continue;
+    }
+    if (!m_pad.add(d.digit, m_screen.now)) {
+      return true;
+    }
+    if (m_screen.info != Screen::Info::None) {
+      m_screen.info = Screen::Info::None;
+      m_view.reloadInfo();
+    }
+    if (!m_pad.complete()) {
+      m_revealing = true;
+      m_view.reloadCode();
+      return true;
+    }
+    // 4 chiffres : vérification tout de suite
+    if (m_pad.matches(k_laboCode)) {
+      m_lockout->succeed();
+      m_pad.clear();
+      m_menu->reset();
+      setMode(Screen::Mode::Menu);
+      return true;
+    }
+    m_pad.clear();
+    m_revealing = false;
+    if (m_lockout->fail(m_screen.now)) {
+      updateLock(false);
+    } else {
+      m_screen.info = Screen::Info::Wrong;
+      m_screen.attemptsLeft = m_lockout->attemptsLeft();
+    }
+    m_view.reloadCode();
+    m_view.reloadInfo();
+    return true;
+  }
+  // OK, flèches… : rien à faire ici, mais pas de sortie involontaire
+  return event.isKeyboardEvent() && event != Ion::Events::OnOff && event != Ion::Events::Home;
+}
+
+bool LaboController::handleMenuEvent(Ion::Events::Event event) {
+  if (event == Ion::Events::Left || event == Ion::Events::Right) {
+    m_menu->nextTab(event == Ion::Events::Right ? 1 : -1);
+    m_view.reloadTabs();
+    return true;
+  }
+  if (event == Ion::Events::Up || event == Ion::Events::Down) {
+    int before = m_menu->row();
+    if (m_menu->moveRow(event == Ion::Events::Down ? 1 : -1)) {
+      m_view.reloadRows(before, m_menu->row());
+    }
+    return true;
+  }
+  if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+    open(m_menu->selected());
+    return true;
+  }
+  return false;                  // Retour, Home : l'Accueil
+}
+
+static ::App::Snapshot * SnapshotNamed(I18n::Message name) {
+  AppsContainer * container = AppsContainer::sharedAppsContainer();
+  for (int i = 1; i < container->numberOfApps(); i++) {
+    ::App::Snapshot * snapshot = container->appSnapshotAtIndex(i);
+    if (snapshot->descriptor()->name() == name) {
+      return snapshot;
+    }
+  }
+  return nullptr;
+}
+
+void LaboController::open(Entry entry) {
+  I18n::Message app = I18n::Message::Default;
+  switch (entry) {
+    case Entry::Chat: app = I18n::Message::ChatApp; break;
+    case Entry::Files: app = I18n::Message::FilesApp; break;
+    case Entry::Pong: app = I18n::Message::PongApp; break;
+    case Entry::Video: app = I18n::Message::VideoApp; break;
+    case Entry::Diagnostic:
+      setMode(Screen::Mode::Diagnostic);
+      return;
+    case Entry::Hide:
+      setMode(Screen::Mode::ConfirmHide);
+      return;
+    default:
+      return;                    // prévues, pas encore visibles
+  }
+  ::App::Snapshot * snapshot = SnapshotNamed(app);
+  if (snapshot != nullptr) {
+    AppsContainer::sharedAppsContainer()->switchTo(snapshot);
+  }
+}
+
+void LaboController::updateLock(bool redraw) {
+  uint64_t now = m_screen.now;
+  if (m_lockout->locked(now)) {
+    int seconds = m_lockout->remainingSeconds(now);
+    if (m_screen.info != Screen::Info::Locked || m_screen.lockSeconds != seconds) {
+      m_screen.info = Screen::Info::Locked;
+      m_screen.lockSeconds = seconds;
+      if (redraw) {
+        m_view.reloadInfo();
+        m_view.reloadCode();
+      }
+    }
+  } else if (m_screen.info == Screen::Info::Locked) {
+    m_screen.info = Screen::Info::Unlocked;
+    if (redraw) {
+      m_view.reloadInfo();
+      m_view.reloadCode();
+    }
+  }
+}
+
+// Pas de printf : nombres composés à la main
+static void Append(char * buffer, const char * text) {
+  strlcat(buffer, text, Screen::k_lineLength);
+}
+
+static void AppendNumber(char * buffer, uint32_t value) {
+  char digits[11];
+  int n = 0;
+  do {
+    digits[n++] = '0' + value % 10;
+    value /= 10;
+  } while (value > 0 && n < 10);
+  char text[11];
+  for (int i = 0; i < n; i++) {
+    text[i] = digits[n - 1 - i];
+  }
+  text[n] = 0;
+  Append(buffer, text);
+}
+
+void LaboController::updateDiagnostic(bool redraw) {
+  char lines[Screen::k_diagnosticLines][Screen::k_lineLength];
+  for (int i = 0; i < Screen::k_diagnosticLines; i++) {
+    lines[i][0] = 0;
+  }
+  // Câble USB
+  Append(lines[0], I18n::translate(I18n::Message::LaboUsbCable));
+  Append(lines[0], I18n::translate(Ion::USB::isPlugged() ? I18n::Message::LaboUsbPlugged : I18n::Message::LaboUsbUnplugged));
+  // NUM Link : ouverte seulement dans les apps du Labo
+  Append(lines[1], I18n::translate(I18n::Message::LaboLinkLabel));
+  Append(lines[1], I18n::translate(Ion::USB::Link::isActive() ? I18n::Message::LaboLinkOpen : I18n::Message::LaboLinkClosed));
+  // Version : le commit de NUM, puis la base Upsilon
+  Append(lines[2], I18n::translate(I18n::Message::LaboVersionLabel));
+  Append(lines[2], Ion::patchLevel());
+  Append(lines[2], " (Upsilon ");
+  Append(lines[2], Ion::upsilonVersion());
+  Append(lines[2], ")");
+  // Mémoire libre (stockage des scripts et données)
+  Append(lines[3], I18n::translate(I18n::Message::LaboMemoryLabel));
+  AppendNumber(lines[3], Ion::Storage::sharedStorage()->availableSize() / 1024);
+  Append(lines[3], I18n::translate(I18n::Message::LaboMemoryOf));
+  AppendNumber(lines[3], Ion::Storage::k_storageSize / 1024);
+  Append(lines[3], I18n::translate(I18n::Message::LaboKilobytes));
+  // Dernier banc reçu de pi-sim depuis le démarrage
+  const Link::LastBench & bench = Link::lastBench();
+  Append(lines[4], I18n::translate(I18n::Message::LaboBenchLabel));
+  if (!bench.valid) {
+    Append(lines[4], I18n::translate(I18n::Message::LaboBenchNone));
+  } else {
+    AppendNumber(lines[4], bench.bytes / 1024);
+    Append(lines[4], I18n::translate(bench.sent ? I18n::Message::LaboBenchSent : I18n::Message::LaboBenchReceived));
+    if (!bench.sent) {
+      Append(lines[4], ", ");
+      AppendNumber(lines[4], bench.lost);
+      Append(lines[4], I18n::translate(I18n::Message::LaboBenchLost));
+    }
+  }
+  for (int i = 0; i < Screen::k_diagnosticLines; i++) {
+    if (strcmp(lines[i], m_screen.diagnostic[i]) != 0) {
+      strlcpy(m_screen.diagnostic[i], lines[i], Screen::k_lineLength);
+      if (redraw) {
+        m_view.reloadDiagnosticLine(i);
+      }
+    }
+  }
+}
+
+bool LaboController::fire() {
+  m_screen.now = Ion::Timing::millis();
+  if (m_screen.mode == Screen::Mode::Code) {
+    // Le dernier chiffre se masque
+    if (m_revealing && !m_pad.revealing(m_screen.now)) {
+      m_revealing = false;
+      m_view.reloadCode();
+    }
+    updateLock(true);
+  } else if (m_screen.mode == Screen::Mode::Diagnostic) {
+    updateDiagnostic(true);
+  }
+  /* Vrai : escher redessine ; sans zone salie, Window::redraw ne fait rien
+   * (pas même l'attente de l'écran) */
+  return true;
+}
+
+}

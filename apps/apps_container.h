@@ -33,6 +33,8 @@ public:
   App::Snapshot * hardwareTestAppSnapshot();
   App::Snapshot * onBoardingAppSnapshot();
   App::Snapshot * usbConnectedAppSnapshot();
+  // NUM : le Labo (HomeVisibility::LaboEntry), nullptr s'il n'est pas compilé
+  App::Snapshot * laboAppSnapshot();
   void reset();
   Poincare::Context * globalContext();
   MathToolbox * mathToolbox();

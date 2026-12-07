@@ -42,6 +42,24 @@ La calculatrice discute avec son module par le câble, et le module se charge de
 
 > ⚠️ Pendant un examen : démarrer sur le **slot B** (Epsilon officiel) et **débrancher le module**.
 
+### Le Labo (apps NUM)
+Discussion, Fichiers, Pong et Vidéo ne sont pas sur l'Accueil : elles sont dans le **Labo**, une app cachée.
+
+- **Activer** : Paramètres > À propos, **3 appuis sur OK** sur « Numéro de série » en moins de 3 s. Message « Labo ajouté à l'Accueil » (ou « Labo déjà activé »). Le Labo apparaît en dernière position sur l'Accueil.
+- **Code** : demandé à chaque ouverture depuis l'Accueil (4 chiffres masqués, le dernier visible une demi-seconde ; Effacer corrige, Retour annule). 3 codes faux : bloqué 30 s, puis le double à chaque nouvelle série, 5 min au plus. Le code est une constante, `k_laboCode` dans `apps/labo/labo_config.h`.
+- **Menu à onglets** : ◄ ► pour l'onglet, ▲ ▼ pour l'entrée, OK pour ouvrir.
+  - Liaison : Discussion, Fichiers.
+  - Jeux : Pong.
+  - Médias : Vidéo.
+  - Outils : Diagnostic, Masquer Labo.
+
+  Retour depuis une de ces apps revient au menu sans redemander le code. Home revient à l'Accueil, et rouvrir le Labo redemande le code.
+- **Reset** : l'activation est gardée dans la mémoire vive de la calculatrice, comme les scripts. Un reset l'efface : refaire les 3 appuis.
+- **Mode examen** : le Labo et ses apps sont cachés et inaccessibles. Les raccourcis (Maj + chiffre, EE, Maj + Ans) ne mènent jamais vers une app du Labo.
+- **Discrétion, pas sécurité** : le code est dans le dépôt. Il évite de tomber sur ces apps par hasard, rien de plus.
+
+Captures : `docs/captures/labo-*.png` (refaites avec `scripts/sim-capture.py`).
+
 ---
 
 ## 2. Installation (Mac)
@@ -147,7 +165,7 @@ cd tools/pi-sim
 # Terminal 2 : le simulateur
 ./scripts/build-simu.sh --run
 ```
-Dans le simulateur, ouvrir **Chat** (touche `8` deux fois depuis le menu). pi-sim affiche `connecté à « NUM »`. Ensuite :
+Dans le simulateur, ouvrir le **Labo** puis **Liaison > Discussion** (voir « Le Labo » plus haut). pi-sim affiche `connecté à « NUM »`. Ensuite :
 - une ligne tapée dans le terminal de pi-sim, puis Entrée, s'affiche sur la calculatrice ;
 - un message envoyé avec EXE sur la calculatrice s'affiche dans le terminal (`calculatrice : …`) ;
 - `/ls`, `/send`, `/get`, `/rm` gèrent les fichiers de la calculatrice sans quitter le chat (voir « Fichiers » ci-dessous) ;
@@ -170,7 +188,7 @@ NUM_LINK_PORT=6000 ./output/release/simulator/macos/epsilon.app/Contents/MacOS/E
 ```
 (`NUM_LINK_HOST` change l'adresse, par défaut `127.0.0.1`.)
 
-**Fichiers** (service fichiers, port 2, canal 1 fiable : `docs/protocole.md`, §8.2). Tant que Discussion est ouverte, pi-sim peut lister, envoyer, récupérer et supprimer des fichiers ; le chat continue de marcher pendant un transfert :
+**Fichiers** (service fichiers, port 2, canal 1 fiable : `docs/protocole.md`, §8.2). Tant que **Labo > Fichiers** (ou Discussion) est ouverte, pi-sim peut lister, envoyer, récupérer et supprimer des fichiers ; l'écran Fichiers montre l'attente de pi-sim, le transfert en cours, les compteurs et le dernier fichier ; le chat continue de marcher pendant un transfert :
 ```bash
 cd tools/pi-sim
 .venv/bin/python -m pisim ls --link tcp                 # tous les fichiers (taille, nom)
@@ -194,7 +212,7 @@ cd tools/pi-sim
 .venv/bin/python -m pisim pong --link tcp          # flèches haut/bas (ou z/s) dans le terminal, q quitte
 .venv/bin/python -m pisim pong --link tcp --auto   # pi-sim joue seul
 ```
-Dans le simulateur, ouvrir **Pong** (touche `0` deux fois depuis le menu ; c'est la 10ᵉ app, External n'a plus de chiffre). La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La calculatrice calcule le jeu à cadence fixe (62 images/s) sans jamais attendre le Pi, lui envoie l'état 30 fois par seconde et rejoue la raquette du Pi selon l'heure du Pi, avec un petit retard qui s'adapte à la liaison (30 à 150 ms) : elle glisse sans à-coups même quand l'USB livre les messages par paquets. Côté pi-sim, la raquette glisse aussi (sous Windows, à vitesse constante tant que la touche est tenue). La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
+Dans le simulateur, ouvrir **Labo > Jeux > Pong**. La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La calculatrice calcule le jeu à cadence fixe (62 images/s) sans jamais attendre le Pi, lui envoie l'état 30 fois par seconde et rejoue la raquette du Pi selon l'heure du Pi, avec un petit retard qui s'adapte à la liaison (30 à 150 ms) : elle glisse sans à-coups même quand l'USB livre les messages par paquets. Côté pi-sim, la raquette glisse aussi (sous Windows, à vitesse constante tant que la touche est tenue). La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
 
 **Vidéo** (canal 3, `docs/protocole.md`, §8.6 et §8.7) : pi-sim sert une bibliothèque de vidéos, la calculatrice en choisit une et l'affiche en plein écran (images en tuiles).
 ```bash
@@ -211,13 +229,13 @@ cd tools/pi-sim
 .venv/bin/python -m pisim stream --link tcp              # mire animée (dégradé qui défile + compteur)
 .venv/bin/python -m pisim stream --link tcp --bench      # chaque format 10 s, puis un tableau
 ```
-Dans le simulateur, ouvrir **Vidéo** (touche `0`, puis flèche droite et OK : c'est la 11ᵉ app, sans chiffre). Avec `library`, l'app affiche un accueil à deux entrées :
+Dans le simulateur, ouvrir **Labo > Médias > Vidéo**. Avec `library`, l'app affiche un accueil à deux entrées :
 - **Réglages** : taille (160x120 agrandie ×2, ou 320x240), couleurs (16 bits, 256 couleurs, YUV 4:2:0), images/s max (10, 15, 20, 30), delta (oui/non), tramage (256 couleurs : aucun, léger, fort), mesures affichées au début ; ↑/↓ choisit, ←/→ change, la phrase en bas explique. Ils restent jusqu'à la réinitialisation de la calculatrice ; « Valeurs par défaut » remet 160x120, 16 bits, 15 images/s, delta.
 - **Vidéos** : la liste de pi-sim (nom, durée) ; une vidéo grisée dit pourquoi (pas de décodeur, fichier illisible). OK la lit avec les réglages.
 
 **Une seule source par film** : mettre le film tel quel dans `tools/pi-sim/videos/` (MP4, MOV, MKV, GIF, PNG animé…), un seul fichier, sans le convertir. À la lecture, pi-sim le convertit selon les réglages de la calculatrice : bandes noires retirées et image agrandie au maximum sans déformer (comme `scripts/make-videos.sh`), taille, couleurs, images/s, delta, tramage. La lecture commence dès que ~3 s sont prêtes et la conversion continue pendant ce temps ; si elle prend du retard, la calculatrice affiche « Préparation n % » au lieu de sauter des images. Les versions converties restent en mémoire seulement (jamais sur le disque), 200 Mo au plus par défaut (`--cache-mo`, moins si la machine a peu de mémoire) : relire avec les mêmes réglages part tout de suite. Les vraies vidéos (PyAV) sont recadrées, mises à l'échelle et converties en couleurs par les filtres C de ffmpeg, sur plusieurs processus (`--workers N`, par défaut cœurs − 1, 4 au plus), en priorité basse : l'envoi USB passe avant, et pendant la lecture la conversion ne court pas plus de 30 s devant. Une source tramée (GIF « bayer ») est détectée et lissée avant conversion (`--lisser auto|oui|non`) ; une tuile presque identique à ce que montre la calculatrice n'est pas renvoyée (`--tolerance N`, 3 par défaut) ; les tuiles sont comprimées en LZ4 HC (`--lz4 hc|rapide`). Si la liaison ne suit pas, pi-sim baisse d'abord les images/s (régulièrement, jusqu'à 7,5 i/s), puis la qualité (les petits changements attendent, 2 s au plus). `scripts/make-videos.sh --sans-tramage` produit des GIF sans trame. `profile FICHIER` dit où part le temps, étape par étape, et combien d'images/s la machine convertit. `--limiter-cpu 8` ralentit la conversion pour voir sur un PC ce que ferait le Pi. La charge de pi-sim (CPU, mémoire, cache, ms de conversion par image, avance sur la lecture) s'affiche dans sa console, part deux fois par seconde vers la calculatrice (ligne de mesures, Bilan) et s'ajoute aux tableaux de `bench`, `stream --bench` et `library --bench`. `scripts/make-videos.sh` et `prepare` (`.numv`) restent pour préparer à la main ; un `.numv` est lu tel quel, dans son format.
 
-Pendant la lecture : OK met en pause ou reprend ; **OK tenu** lit en **2x** tant qu'on le tient (badge « 2x » en haut, comme YouTube ; commande VITESSE, `docs/protocole.md` §8.7), ←/→ recule ou avance de 5 s (tenues, les sauts s'enchaînent), Boîte à outils garde la barre de lecture affichée (ou la laisse se cacher), ↑/↓ masque ou affiche la ligne de mesures (images/s, Ko/s, tuiles perdues, images sautées, % USB, % CPU de pi-sim ; sur deux lignes ou plus quand tout ne tient pas, sans couper une mesure), Retour arrête et revient à la liste. La **barre de lecture** (comme sur YouTube : temps écoulé, partie lue en rouge, partie déjà convertie en gris clair, temps restant et durée) apparaît 3 s au début, après une reprise et à chaque ←/→, et reste pendant la pause. À la fin (ou après Retour), l'écran **Bilan** reste jusqu'à un appui, puis la liste revient ; pi-sim affiche ce bilan à côté de ses propres chiffres, même quand on quitte l'app (Home). Sans bibliothèque (`video`, `stream`), l'app attend le flux. Un **cercle de chargement** tourne pendant la préparation et avant la première image. Partout sur la calculatrice, une flèche tenue se répète après 0,2 s, même quand une app à liaison est ouverte : toutes les 50 ms dans les apps d'origine, toutes les 100 ms (deux fois plus lentement) dans les apps NUM (Discussion, Pong, Vidéo).
+Pendant la lecture : OK met en pause ou reprend ; **OK tenu** lit en **2x** tant qu'on le tient (badge « 2x » en haut, comme YouTube ; commande VITESSE, `docs/protocole.md` §8.7), ←/→ recule ou avance de 5 s (tenues, les sauts s'enchaînent), Boîte à outils garde la barre de lecture affichée (ou la laisse se cacher), ↑/↓ masque ou affiche la ligne de mesures (images/s, Ko/s, tuiles perdues, images sautées, % USB, % CPU de pi-sim ; sur deux lignes ou plus quand tout ne tient pas, sans couper une mesure), Retour arrête et revient à la liste. La **barre de lecture** (comme sur YouTube : temps écoulé, partie lue en rouge, partie déjà convertie en gris clair, temps restant et durée) apparaît 3 s au début, après une reprise et à chaque ←/→, et reste pendant la pause. À la fin (ou après Retour), l'écran **Bilan** reste jusqu'à un appui, puis la liste revient ; pi-sim affiche ce bilan à côté de ses propres chiffres, même quand on quitte l'app (Home). Sans bibliothèque (`video`, `stream`), l'app attend le flux. Un **cercle de chargement** tourne pendant la préparation et avant la première image. Partout sur la calculatrice, une flèche tenue se répète après 0,2 s, même quand une app à liaison est ouverte : toutes les 50 ms dans les apps d'origine, toutes les 100 ms (deux fois plus lentement) dans les apps NUM (Labo, Discussion, Fichiers, Pong, Vidéo).
 - Formats : `160x120-palette` (par défaut ; 256 couleurs, LZ4, agrandi ×2), `320x240-palette` (256 couleurs, plein écran), `160x120-16bits` (agrandi ×2), `320x240-16bits` (plein écran, très lourd en USB), `160x120-yuv420` et `320x240-yuv420` (couleurs vraies à 12 bits par pixel, ~25 % de moins que le 16 bits, converties par la calculatrice). Essayer un échantillon 16 bits en YUV : `video samples/test-320x240-16bits.png --format 320x240-yuv420`.
 - Lecture en temps réel : si la liaison ne suit pas, pi-sim envoie une image sur 2, 3… à intervalles réguliers au lieu de ralentir ; le Bilan compte les images sautées et donne le temps de décodage et d'écran par image. `--delta` (tuiles changées seulement) est le défaut pour `video` et `library` (`--no-delta` pour tout envoyer).
 - Bancs : `stream --bench` (mire, les six formats) et `library --bench` (chaque vidéo de la bibliothèque, et sa version YUV si elle est en 16 bits ; `--bench-formats all` : les six formats, ou une liste séparée par des virgules ; la conversion est faite avant chaque essai), à lancer avec `--link ep0` puis `--link bulk` pour comparer. Le format écrit dans le nom du fichier (`film-320x240-256c.gif`, `film-160x120-16bits.png`, comme les produit `scripts/make-videos.sh`) est pris tel quel ; `--format` l'impose.
@@ -237,7 +255,7 @@ make PLATFORM=simulator test.bin -j8 && ./output/release/simulator/macos/$(uname
 ### Tester le Chat avec la vraie calculatrice (USB, Windows / Mac)
 1. Flasher `builds/device/slotA/epsilon.A.bin` dans le slot A (voir partie 5).
 2. Sur l'ordinateur, il faut Python 3.10 ou plus et le dossier `tools/pi-sim` du dépôt (`git clone`, ou copie du dossier). Installer pi-sim une seule fois : sous Windows, voir « pi-sim sous Windows » ci-dessous ; sur Mac, comme pour le simulateur (`requirements.txt` contient aussi pyusb et libusb).
-3. Brancher la calculatrice et ouvrir **Discussion** : elle quitte le mode « calculatrice connectée » et devient un périphérique **NUM Link**. Windows installe le pilote WinUSB tout seul (la première fois, cela peut prendre quelques secondes).
+3. Brancher la calculatrice et ouvrir **Labo > Liaison > Discussion** : elle quitte le mode « calculatrice connectée » et devient un périphérique **NUM Link**. Windows installe le pilote WinUSB tout seul (la première fois, cela peut prendre quelques secondes).
 4. Lancer pi-sim (depuis `tools\pi-sim`) :
    ```bat
    py -m pisim usb
@@ -340,7 +358,9 @@ Ne jamais débrancher la calculatrice pendant un flash.
 | Dossier | Rôle |
 |---|---|
 | `apps/` | les applications, une par dossier |
-| `apps/chat/` | **notre app Chat** |
+| `apps/labo/` | **Labo** : app cachée (activation, code, menu à onglets, Diagnostic) qui ouvre les apps NUM |
+| `apps/chat/` | **notre app Chat** (Discussion) |
+| `apps/files/` | **app Fichiers** : service fichiers de NUM Link, écran d'attente de pi-sim |
 | `apps/pong/` | **app Pong** : démo du canal 3, calculatrice contre pi-sim |
 | `apps/video/` | **app Vidéo** : bibliothèque de vidéos du Pi (liste, lecture, pause, avance) et flux d'images en tuiles sur le canal 3 |
 | `apps/shared/link/` | **protocole NUM Link côté calculatrice** (trames, session, service fichiers, client TCP du simulateur ; `Makefile` à inclure par toute app qui ouvre la liaison) |

@@ -5,9 +5,10 @@
  *
  * Les cases sont numérotées dans l'ordre d'affichage (0 : en haut à gauche).
  * Viennent d'abord les applications intégrées visibles (dans l'ordre de
- * apps_layout.csv, sans celles qu'on cache : Labo et ses apps), puis les
- * applications externes si le réglage « Afficher » est actif. Une case au-delà
- * de numberOfIcons() est vide : jamais dessinée, jamais sélectionnable. */
+ * apps_layout.csv, sans les apps du Labo), puis les applications externes
+ * si le réglage « Afficher » est actif, et enfin le Labo s'il est activé
+ * (toujours en dernière position). Une case au-delà de numberOfIcons() est
+ * vide : jamais dessinée, jamais sélectionnable. */
 
 namespace Home {
 
@@ -25,7 +26,7 @@ public:
     int index;
   };
 
-  Grid() : m_numberOfApps(0), m_numberOfExternals(0) {}
+  Grid() : m_numberOfApps(0), m_numberOfExternals(0), m_trailingApp(-1) {}
 
   // Application intégrée suivante, dans l'ordre d'affichage
   void addApp(int snapshotIndex) {
@@ -37,8 +38,11 @@ public:
    * elles ne prennent alors aucune case */
   void setExternals(int count, bool shown) { m_numberOfExternals = shown && count > 0 ? count : 0; }
 
+  // Application en dernière position, après les externes (le Labo)
+  void setTrailingApp(int snapshotIndex) { m_trailingApp = snapshotIndex; }
+
   int numberOfApps() const { return m_numberOfApps; }
-  int numberOfIcons() const { return m_numberOfApps + m_numberOfExternals; }
+  int numberOfIcons() const { return m_numberOfApps + m_numberOfExternals + (m_trailingApp >= 0 ? 1 : 0); }
   int numberOfRows(int columns) const {
     int icons = numberOfIcons();
     return icons == 0 ? 1 : (icons - 1) / columns + 1;
@@ -51,7 +55,10 @@ public:
     if (position < m_numberOfApps) {
       return Entry{Kind::App, m_apps[position]};
     }
-    return Entry{Kind::External, position - m_numberOfApps};
+    if (position < m_numberOfApps + m_numberOfExternals) {
+      return Entry{Kind::External, position - m_numberOfApps};
+    }
+    return Entry{Kind::App, m_trailingApp};
   }
 
   // Case d'une application intégrée, -1 si elle n'est pas affichée
@@ -60,6 +67,9 @@ public:
       if (m_apps[i] == snapshotIndex) {
         return i;
       }
+    }
+    if (m_trailingApp >= 0 && m_trailingApp == snapshotIndex) {
+      return numberOfIcons() - 1;
     }
     return -1;
   }
@@ -79,6 +89,7 @@ private:
   int m_apps[k_maxApps];
   int m_numberOfApps;
   int m_numberOfExternals;
+  int m_trailingApp;
 };
 
 }

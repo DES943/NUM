@@ -41,6 +41,19 @@ public:
   virtual void fastReceived(uint8_t port, const uint8_t * data, size_t length) = 0;
 };
 
+/* NUM : dernier rapport de banc envoyé à pi-sim (Diagnostic du Labo).
+ * Gardé après la fermeture de la session ; POD sans constructeur (pas de
+ * constructeur statique sur la calculatrice). */
+struct LastBench {
+  bool valid;
+  bool sent;           // rapport d'envoi (calculatrice → Pi), sinon de réception
+  uint64_t atMs;
+  uint32_t bytes;
+  uint32_t frames;
+  uint32_t lost;
+};
+const LastBench & lastBench();
+
 class Session {
 public:
   static constexpr uint8_t k_roleCalculator = 1;

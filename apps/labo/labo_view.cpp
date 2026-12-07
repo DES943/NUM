@@ -1,0 +1,313 @@
+#include "labo_view.h"
+#include "apps/i18n.h"
+#include <escher/palette.h>
+#include <string.h>
+
+namespace Labo {
+
+static I18n::Message EntryName(Entry entry) {
+  switch (entry) {
+    case Entry::Chat: return I18n::Message::ChatApp;
+    case Entry::Files: return I18n::Message::FilesApp;
+    case Entry::Pong: return I18n::Message::PongApp;
+    case Entry::Video: return I18n::Message::VideoApp;
+    case Entry::Diagnostic: return I18n::Message::LaboDiagnostic;
+    case Entry::Hide: return I18n::Message::LaboHide;
+    case Entry::Flash: return I18n::Message::LaboFlash;
+    case Entry::Internet: return I18n::Message::LaboInternet;
+    case Entry::ChatGPT: return I18n::Message::LaboChatGPT;
+    case Entry::YouTube: return I18n::Message::LaboYouTube;
+  }
+  return I18n::Message::LaboDiagnostic;
+}
+
+static I18n::Message EntryHelp(Entry entry) {
+  switch (entry) {
+    case Entry::Chat: return I18n::Message::LaboChatHelp;
+    case Entry::Files: return I18n::Message::LaboFilesHelp;
+    case Entry::Pong: return I18n::Message::LaboPongHelp;
+    case Entry::Video: return I18n::Message::LaboVideoHelp;
+    case Entry::Diagnostic: return I18n::Message::LaboDiagnosticHelp;
+    case Entry::Hide: return I18n::Message::LaboHideHelp;
+    case Entry::Flash: return I18n::Message::LaboFlashHelp;
+    case Entry::Internet: return I18n::Message::LaboInternetHelp;
+    case Entry::ChatGPT: return I18n::Message::LaboChatGPTHelp;
+    case Entry::YouTube: return I18n::Message::LaboYouTubeHelp;
+  }
+  return I18n::Message::LaboDiagnosticHelp;
+}
+
+static I18n::Message TabName(int tab) {
+  switch (static_cast<Tab>(tab)) {
+    case Tab::Link: return I18n::Message::LaboTabLink;
+    case Tab::Games: return I18n::Message::LaboTabGames;
+    case Tab::Media: return I18n::Message::LaboTabMedia;
+    case Tab::Tools: return I18n::Message::LaboTabTools;
+  }
+  return I18n::Message::LaboTabLink;
+}
+
+// Pas de printf sur la calculatrice : les nombres sont composés à la main
+static void AppendNumber(char * buffer, size_t size, int value) {
+  char digits[12];
+  int n = 0;
+  unsigned v = value < 0 ? 0 : value;
+  do {
+    digits[n++] = '0' + v % 10;
+    v /= 10;
+  } while (v > 0 && n < 11);
+  size_t length = strlen(buffer);
+  while (n > 0 && length + 1 < size) {
+    buffer[length++] = digits[--n];
+  }
+  buffer[length] = 0;
+}
+
+void LaboView::FillExcept(KDContext * ctx, KDRect area, KDRect hole, KDColor color) {
+  hole = hole.intersectedWith(area);
+  if (hole.isEmpty()) {
+    ctx->fillRect(area, color);
+    return;
+  }
+  // Au-dessus, en dessous, à gauche et à droite du trou
+  ctx->fillRect(KDRect(area.x(), area.y(), area.width(), hole.y() - area.y()), color);
+  ctx->fillRect(KDRect(area.x(), hole.bottom() + 1, area.width(), area.bottom() - hole.bottom()), color);
+  ctx->fillRect(KDRect(area.x(), hole.y(), hole.x() - area.x(), hole.height()), color);
+  ctx->fillRect(KDRect(hole.right() + 1, hole.y(), area.right() - hole.right(), hole.height()), color);
+}
+
+void LaboView::DrawLine(KDContext * ctx, KDRect line, const char * text, const KDFont * font,
+                        KDColor textColor, KDColor background, bool centered, KDCoordinate left) {
+  KDSize size = font->stringSize(text);
+  KDCoordinate width = size.width() < line.width() ? size.width() : line.width();
+  KDCoordinate x = centered ? line.x() + (line.width() - width) / 2 : line.x() + left;
+  KDCoordinate y = line.y() + (line.height() - size.height()) / 2;
+  KDRect textRect(x, y, width, size.height());
+  FillExcept(ctx, line, textRect, background);
+  ctx->drawString(text, KDPoint(x, y), font, textColor, background);
+}
+
+KDRect LaboView::boxRect(int i) const {
+  KDCoordinate total = k_codeLength * k_boxWidth + (k_codeLength - 1) * k_boxGap;
+  KDCoordinate x0 = (bounds().width() - total) / 2;
+  return KDRect(x0 + i * (k_boxWidth + k_boxGap), k_boxesTop, k_boxWidth, k_boxHeight);
+}
+
+KDRect LaboView::boxesRect() const {
+  return KDRect(0, k_boxesTop, bounds().width(), k_boxHeight);
+}
+
+KDRect LaboView::infoRect() const {
+  return KDRect(0, k_boxesTop + k_boxHeight + 16, bounds().width(), k_lineHeight);
+}
+
+KDRect LaboView::rowRect(int row) const {
+  return KDRect(0, k_listTop + row * k_rowHeight, bounds().width(), k_rowHeight);
+}
+
+KDRect LaboView::diagnosticLineRect(int line) const {
+  return KDRect(0, 40 + line * k_lineHeight, bounds().width(), k_lineHeight);
+}
+
+void LaboView::reloadRows(int first, int last) {
+  if (first > last) {
+    int t = first; first = last; last = t;
+  }
+  markRectAsDirty(rowRect(first).unionedWith(rowRect(last)));
+}
+
+void LaboView::drawRect(KDContext * ctx, KDRect rect) const {
+  switch (m_screen->mode) {
+    case Screen::Mode::Code: drawCode(ctx, rect); return;
+    case Screen::Mode::Menu: drawMenu(ctx, rect); return;
+    case Screen::Mode::ConfirmHide: drawConfirm(ctx, rect); return;
+    case Screen::Mode::Diagnostic: drawDiagnostic(ctx, rect); return;
+  }
+}
+
+/* ---------- Code ---------- */
+
+void LaboView::drawBox(KDContext * ctx, int i) const {
+  KDRect box = boxRect(i);
+  const CodePad * pad = m_screen->pad;
+  bool focused = i == pad->length() && m_screen->info != Screen::Info::Locked;
+  KDColor border = focused ? Palette::YellowDark : Palette::ListCellBorder;
+  KDCoordinate thickness = focused ? 2 : 1;
+  // Bord
+  ctx->fillRect(KDRect(box.x(), box.y(), box.width(), thickness), border);
+  ctx->fillRect(KDRect(box.x(), box.bottom() + 1 - thickness, box.width(), thickness), border);
+  ctx->fillRect(KDRect(box.x(), box.y() + thickness, thickness, box.height() - 2 * thickness), border);
+  ctx->fillRect(KDRect(box.right() + 1 - thickness, box.y() + thickness, thickness, box.height() - 2 * thickness), border);
+  KDRect inside(box.x() + thickness, box.y() + thickness, box.width() - 2 * thickness, box.height() - 2 * thickness);
+  KDColor background = Palette::ListCellBackground;
+  char shown = pad->shown(i, m_screen->now);
+  if (shown == '*') {
+    // Point plein (•), dessiné : la police n'a pas ce caractère
+    constexpr int k_radius = 6;
+    KDCoordinate cx = inside.x() + inside.width() / 2;
+    KDCoordinate cy = inside.y() + inside.height() / 2;
+    KDRect dot(cx - k_radius, cy - k_radius, 2 * k_radius, 2 * k_radius);
+    FillExcept(ctx, inside, dot, background);
+    for (int dy = 0; dy < 2 * k_radius; dy++) {
+      int y2 = 2 * dy + 1 - 2 * k_radius;
+      int half = 0;
+      while ((2 * half + 1) * (2 * half + 1) + y2 * y2 <= 4 * k_radius * k_radius) {
+        half++;
+      }
+      KDCoordinate y = dot.y() + dy;
+      ctx->fillRect(KDRect(dot.x(), y, k_radius - half, 1), background);
+      ctx->fillRect(KDRect(cx - half, y, 2 * half, 1), Palette::PrimaryText);
+      ctx->fillRect(KDRect(cx + half, y, k_radius - half, 1), background);
+    }
+  } else if (shown != 0) {
+    char text[2] = {shown, 0};
+    DrawLine(ctx, inside, text, KDFont::LargeFont, Palette::PrimaryText, background, true);
+  } else {
+    ctx->fillRect(inside, background);
+  }
+}
+
+void LaboView::drawCode(KDContext * ctx, KDRect rect) const {
+  KDColor background = Palette::BackgroundApps;
+  KDCoordinate width = bounds().width();
+  // Titre
+  KDRect title(0, 0, width, 22);
+  KDRect gapTop(0, 22, width, k_boxesTop - 22);
+  if (rect.intersects(title)) {
+    DrawLine(ctx, KDRect(0, 0, width, 22), I18n::translate(I18n::Message::LaboCodeTitle), KDFont::LargeFont, Palette::PrimaryText, background, true);
+  }
+  ctx->fillRect(gapTop.intersectedWith(rect), background);
+  // Cases et l'espace entre elles
+  KDRect boxes = boxesRect();
+  if (rect.intersects(boxes)) {
+    KDCoordinate x = 0;
+    for (int i = 0; i < k_codeLength; i++) {
+      KDRect box = boxRect(i);
+      ctx->fillRect(KDRect(x, boxes.y(), box.x() - x, boxes.height()), background);
+      drawBox(ctx, i);
+      x = box.right() + 1;
+    }
+    ctx->fillRect(KDRect(x, boxes.y(), width - x, boxes.height()), background);
+  }
+  KDRect info = infoRect();
+  ctx->fillRect(KDRect(0, boxes.bottom() + 1, width, info.y() - boxes.bottom() - 1).intersectedWith(rect), background);
+  // Ligne d'information (rouge : code faux ou blocage)
+  if (rect.intersects(info)) {
+    char text[Screen::k_lineLength] = "";
+    KDColor color = Palette::Red;
+    switch (m_screen->info) {
+      case Screen::Info::Wrong:
+        strlcpy(text, I18n::translate(I18n::Message::LaboWrongCode), sizeof(text));
+        AppendNumber(text, sizeof(text), m_screen->attemptsLeft);
+        break;
+      case Screen::Info::Locked:
+        strlcpy(text, I18n::translate(I18n::Message::LaboLocked), sizeof(text));
+        AppendNumber(text, sizeof(text), m_screen->lockSeconds);
+        strlcat(text, " s", sizeof(text));
+        break;
+      case Screen::Info::Unlocked:
+        strlcpy(text, I18n::translate(I18n::Message::LaboUnlocked), sizeof(text));
+        color = Palette::SecondaryText;
+        break;
+      default:
+        break;
+    }
+    DrawLine(ctx, info, text, KDFont::SmallFont, color, background, true);
+  }
+  KDRect hint(0, bounds().height() - 30, width, 22);
+  ctx->fillRect(KDRect(0, info.bottom() + 1, width, hint.y() - info.bottom() - 1).intersectedWith(rect), background);
+  if (rect.intersects(hint)) {
+    DrawLine(ctx, hint, I18n::translate(I18n::Message::LaboCodeHint), KDFont::SmallFont, Palette::SecondaryText, background, true);
+  }
+  ctx->fillRect(KDRect(0, hint.bottom() + 1, width, bounds().height() - hint.bottom() - 1).intersectedWith(rect), background);
+}
+
+/* ---------- Menu à onglets ---------- */
+
+void LaboView::drawMenu(KDContext * ctx, KDRect rect) const {
+  KDCoordinate width = bounds().width();
+  const Menu * menu = m_screen->menu;
+  // Onglets : ◄ ► pour changer (l'actif en couleur)
+  KDCoordinate tabWidth = width / k_numberOfTabs;
+  for (int t = 0; t < k_numberOfTabs; t++) {
+    KDRect tab(t * tabWidth, 0, t == k_numberOfTabs - 1 ? width - t * tabWidth : tabWidth, k_tabHeight);
+    if (!rect.intersects(tab)) {
+      continue;
+    }
+    bool active = t == menu->tab();
+    DrawLine(ctx, tab, I18n::translate(TabName(t)), KDFont::SmallFont,
+             active ? Palette::TabTextActive : Palette::TabText,
+             active ? Palette::TabBackgroundActive : Palette::TabBackground, true);
+  }
+  ctx->fillRect(KDRect(0, k_tabHeight, width, k_listTop - k_tabHeight).intersectedWith(rect), Palette::BackgroundApps);
+  // Entrées : nom, puis une ligne d'explication
+  int count = Menu::NumberOfEntries(menu->tab());
+  for (int row = 0; row < count; row++) {
+    KDRect r = rowRect(row);
+    if (!rect.intersects(r)) {
+      continue;
+    }
+    bool selected = row == menu->row();
+    KDColor background = selected ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
+    Entry entry = Menu::EntryAt(menu->tab(), row);
+    DrawLine(ctx, KDRect(r.x(), r.y(), r.width(), 23), I18n::translate(EntryName(entry)), KDFont::LargeFont, Palette::PrimaryText, background, false);
+    DrawLine(ctx, KDRect(r.x(), r.y() + 23, r.width(), r.height() - 24), I18n::translate(EntryHelp(entry)), KDFont::SmallFont, Palette::SecondaryText, background, false);
+    ctx->fillRect(KDRect(r.x(), r.bottom(), r.width(), 1), Palette::ListCellBorder);
+  }
+  KDCoordinate listBottom = k_listTop + count * k_rowHeight;
+  ctx->fillRect(KDRect(0, listBottom, width, bounds().height() - listBottom).intersectedWith(rect), Palette::BackgroundApps);
+}
+
+/* ---------- Masquer Labo ---------- */
+
+void LaboView::drawConfirm(KDContext * ctx, KDRect rect) const {
+  KDColor background = Palette::BackgroundApps;
+  KDCoordinate width = bounds().width();
+  struct Line { I18n::Message message; const KDFont * font; KDColor color; KDCoordinate height; };
+  const Line lines[] = {
+    {I18n::Message::Default, KDFont::SmallFont, background, 24},
+    {I18n::Message::LaboHideTitle, KDFont::LargeFont, Palette::PrimaryText, 30},
+    {I18n::Message::LaboHideLine1, KDFont::SmallFont, Palette::PrimaryText, 20},
+    {I18n::Message::LaboHideLine2, KDFont::SmallFont, Palette::PrimaryText, 20},
+    {I18n::Message::LaboHideLine3, KDFont::SmallFont, Palette::PrimaryText, 20},
+    {I18n::Message::Default, KDFont::SmallFont, background, 40},
+    {I18n::Message::LaboHideKeys, KDFont::SmallFont, Palette::SecondaryText, 20},
+  };
+  KDCoordinate y = 0;
+  for (const Line & line : lines) {
+    KDRect r(0, y, width, line.height);
+    if (rect.intersects(r)) {
+      DrawLine(ctx, r, line.message == I18n::Message::Default ? "" : I18n::translate(line.message), line.font, line.color, background, true);
+    }
+    y += line.height;
+  }
+  ctx->fillRect(KDRect(0, y, width, bounds().height() - y).intersectedWith(rect), background);
+}
+
+/* ---------- Diagnostic ---------- */
+
+void LaboView::drawDiagnostic(KDContext * ctx, KDRect rect) const {
+  KDColor background = Palette::BackgroundApps;
+  KDCoordinate width = bounds().width();
+  KDRect title(0, 4, width, 28);
+  ctx->fillRect(KDRect(0, 0, width, 4).intersectedWith(rect), background);
+  if (rect.intersects(title)) {
+    DrawLine(ctx, title, I18n::translate(I18n::Message::LaboDiagnostic), KDFont::LargeFont, Palette::PrimaryText, background, true);
+  }
+  ctx->fillRect(KDRect(0, title.bottom() + 1, width, diagnosticLineRect(0).y() - title.bottom() - 1).intersectedWith(rect), background);
+  for (int i = 0; i < Screen::k_diagnosticLines; i++) {
+    KDRect r = diagnosticLineRect(i);
+    if (rect.intersects(r)) {
+      DrawLine(ctx, r, m_screen->diagnostic[i], KDFont::SmallFont, Palette::PrimaryText, background, false);
+    }
+  }
+  KDCoordinate y = diagnosticLineRect(Screen::k_diagnosticLines - 1).bottom() + 1;
+  KDRect keys(0, bounds().height() - 30, width, 22);
+  ctx->fillRect(KDRect(0, y, width, keys.y() - y).intersectedWith(rect), background);
+  if (rect.intersects(keys)) {
+    DrawLine(ctx, keys, I18n::translate(I18n::Message::LaboDiagnosticKeys), KDFont::SmallFont, Palette::SecondaryText, background, true);
+  }
+  ctx->fillRect(KDRect(0, keys.bottom() + 1, width, bounds().height() - keys.bottom() - 1).intersectedWith(rect), background);
+}
+
+}

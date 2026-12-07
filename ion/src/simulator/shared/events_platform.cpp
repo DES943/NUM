@@ -200,19 +200,21 @@ Event getPlatformEvent() {
      * the subsequent ones. */
     SDL_FlushEvents(0, UINT32_MAX);
   }
-  /* NUM : tant que la liaison TCP est ouverte, pi-sim peut encore faire
-   * avancer l'application ; on reste en vie (le processus est arrêté de
-   * l'extérieur). */
-  if (Simulator::Window::isHeadless() && !USB::Link::isActive()) {
-    if (Simulator::Journal::replayJournal() == nullptr || Simulator::Journal::replayJournal()->isEmpty()) {
-      /* We don't want to keep the simulator process alive if there's no chance
-       * we're ever going to provide it with new events to process. */
-      /* NUM : NUM_SCREENSHOT=fichier.png enregistre l'écran une fois les
-       * touches rejouées (captures de la doc, scripts/sim-capture.py) */
-      const char * screenshot = getenv("NUM_SCREENSHOT");
-      if (screenshot != nullptr && screenshot[0] != 0) {
-        Simulator::Platform::saveImage(Simulator::Framebuffer::address(), Ion::Display::Width, Ion::Display::Height, screenshot);
-      }
+  if (Simulator::Window::isHeadless()
+      && (Simulator::Journal::replayJournal() == nullptr || Simulator::Journal::replayJournal()->isEmpty())) {
+    /* NUM : NUM_SCREENSHOT=fichier.png enregistre l'écran une fois les
+     * touches rejouées, une seule fois (captures de la doc,
+     * scripts/sim-capture.py) */
+    static bool sScreenshotSaved = false;
+    const char * screenshot = getenv("NUM_SCREENSHOT");
+    if (!sScreenshotSaved && screenshot != nullptr && screenshot[0] != 0) {
+      sScreenshotSaved = true;
+      Simulator::Platform::saveImage(Simulator::Framebuffer::address(), Ion::Display::Width, Ion::Display::Height, screenshot);
+    }
+    /* NUM : tant que la liaison TCP est ouverte, pi-sim peut encore faire
+     * avancer l'application ; on reste en vie (le processus est arrêté de
+     * l'extérieur). Sinon, plus rien ne viendra : on s'arrête. */
+    if (!USB::Link::isActive()) {
       return Termination;
     }
   }

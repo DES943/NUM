@@ -12,17 +12,39 @@ deux versions : tools/pi-sim/AIDE.md dans le dépôt, AIDE.txt sur la clé USB.
    Tant qu'aucune de ces apps n'est ouverte, pi-sim attend.
 3. Lancer pi-sim (voir le tableau ci-dessous).
 
-| Je veux…                         | App sur la calculatrice | Clé USB (double-clic) | Commande               |
-|----------------------------------|-------------------------|-----------------------|------------------------|
-| discuter                         | Discussion              | Discussion.bat        | `pisim usb`            |
-| envoyer ou lister des scripts    | Discussion              | Console.bat           | `pisim send a.py`      |
-| regarder des vidéos              | Vidéo                   | Videos.bat            | `pisim library`        |
-| jouer à Pong                     | Pong                    | Console.bat           | `pisim pong`           |
-| mesurer la liaison               | Discussion              | Console.bat           | `pisim bench`          |
+| Je veux…                         | App sur la calculatrice (Labo) | Clé USB (double-clic) | Commande               |
+|----------------------------------|--------------------------------|-----------------------|------------------------|
+| discuter                         | Liaison > Discussion           | Discussion.bat        | `pisim usb`            |
+| envoyer ou lister des scripts    | Liaison > Fichiers             | Console.bat           | `pisim send a.py`      |
+| regarder des vidéos              | Médias > Vidéo                 | Videos.bat            | `pisim library`        |
+| jouer à Pong                     | Jeux > Pong                    | Console.bat           | `pisim pong`           |
+| mesurer la liaison               | Liaison > Discussion           | Console.bat           | `pisim bench`          |
 
-Dans le menu de la calculatrice : Discussion = touche 8 deux fois, Pong =
-touche 0 deux fois, Vidéo = touche 0, puis flèche droite et OK (11e app,
-sans chiffre).
+Ces apps ne sont plus sur l'Accueil : elles sont dans le **Labo** (voir
+ci-dessous). Discussion sert aussi aux fichiers et au banc.
+
+### Le Labo
+
+- **Activer** (une fois) : Paramètres > À propos, 3 appuis sur OK sur la
+  ligne « Numéro de série » en moins de 3 s. Message « Labo ajouté à
+  l'Accueil » (ou « Labo déjà activé »). Le Labo apparaît en dernier sur
+  l'Accueil.
+- **Ouvrir** : Labo sur l'Accueil, puis le code à 4 chiffres (le dernier
+  chiffre reste visible une demi-seconde ; Effacer corrige, Retour annule).
+  Le code est demandé à chaque ouverture depuis l'Accueil. 3 codes faux :
+  bloqué 30 s, puis 1 min, 2 min, 4 min et 5 min au plus.
+- **Menu** : ◄ ► change d'onglet (Liaison, Jeux, Médias, Outils), ▲ ▼
+  choisit, OK ouvre. Dans une app du Labo, Retour revient au menu sans le
+  code ; Home revient à l'Accueil (le code sera redemandé).
+- **Outils** : Diagnostic (câble USB, NUM Link, version, mémoire libre,
+  dernier banc) et Masquer Labo (le retire de l'Accueil ; pour le retrouver,
+  refaire les 3 appuis).
+- **Un reset (bouton au dos) efface l'activation** : elle est gardée dans
+  la mémoire vive, comme les scripts. Refaire les 3 appuis.
+- **Mode examen** : le Labo et ses apps sont cachés et inaccessibles.
+- Ce n'est **pas une protection forte** : le code est écrit dans le dépôt
+  (`apps/labo/labo_config.h`). Il évite seulement de tomber sur ces apps par
+  hasard.
 
 Écrire « pisim » dépend de l'endroit d'où on lance :
 
@@ -409,7 +431,7 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 
 | Message | Cause | Que faire |
 |---|---|---|
-| `en attente de la calculatrice (ouvrir l'app Discussion)` | aucune app NUM Link ouverte, câble débranché ou câble « charge seulement » ; le texte dit Discussion pour toutes les commandes | ouvrir l'app de la commande (Discussion, Vidéo ou Pong) ; essayer un autre câble ou un autre port ; pi-sim se connecte seul dès que l'app s'ouvre |
+| `en attente de la calculatrice (ouvrir l'app Discussion)` | aucune app NUM Link ouverte, câble débranché ou câble « charge seulement » ; le texte dit Discussion pour toutes les commandes | ouvrir l'app de la commande dans le Labo (Discussion, Fichiers, Vidéo ou Pong) ; essayer un autre câble ou un autre port ; pi-sim se connecte seul dès que l'app s'ouvre |
 | `pas de calculatrice (ouvrir l'app Discussion)` (ls, send, get, rm), `échec : pas de réponse : calculatrice (ouvrir l'app Discussion)` (bench), `pas de calculatrice (ouvrir l'app Vidéo)` (video, stream) | l'app n'a pas été ouverte à temps (15 s, ou 30 s pour video et stream) | ouvrir l'app, puis relancer la commande ; `--timeout 60` pour ls, send, get et rm |
 | `calculatrice trouvée, mais protocole 0x… : mettre à jour l'OS NUM (slot A)` | ancien OS NUM sur la calculatrice | reflasher `epsilon.A.bin` dans le slot A (voir 5. Sécurité) |
 | `la calculatrice n'offre pas les endpoints bulk` | `--link bulk` avec un ancien OS | reflasher le slot A, ou `--link ep0` |
@@ -422,7 +444,9 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 | `OSError: [Errno 48] Address already in use` (Mac) ou `[WinError 10048]` | port 5555 déjà pris (un autre pi-sim tcp tourne) | fermer l'autre pi-sim, ou `--port 6000` et lancer le simulateur avec `NUM_LINK_PORT=6000` |
 | `calculatrice déconnectée ([Errno 32] Pipe error)` ou `calculatrice déconnectée ([Errno 19] No such device …)`, `session perdue (plus rien reçu depuis 3 s)`, `l'autre côté a fermé la session` | câble débranché, app quittée (Home), calculatrice éteinte ou en veille | rouvrir l'app : pi-sim se reconnecte seul ; sinon débrancher et rebrancher le câble, ou relancer pi-sim |
 | `calculatrice : pas de bilan reçu (liaison fermée ?)` | la liaison a été coupée avant que la calculatrice envoie son Bilan (câble, Home pendant la lecture, Ctrl+C trop tôt) | sans gravité : les chiffres de pi-sim restent ; pour un bilan complet, arrêter avec Retour sur la calculatrice |
-| écran « LA CALCULATRICE EST CONNECTÉE » | câble branché hors des apps NUM Link : mode calculatrice connectée (webDFU) | Retour sur la calculatrice, puis ouvrir Discussion, Vidéo ou Pong |
+| écran « LA CALCULATRICE EST CONNECTÉE » | câble branché hors des apps NUM Link : mode calculatrice connectée (webDFU) | Retour sur la calculatrice, puis ouvrir Discussion, Fichiers, Vidéo ou Pong dans le Labo |
+| plus de Labo sur l'Accueil | reset (bouton au dos), mode examen, ou « Masquer Labo » | refaire les 3 appuis sur « Numéro de série » (Paramètres > À propos) ; en mode examen, le Labo reste caché |
+| « Trop d'erreurs, réessayez dans … s » | 3 codes faux à la suite | attendre la fin du décompte (30 s, puis doublé à chaque série, 5 min au plus) |
 | webDFU ne voit plus la calculatrice | une app NUM Link est ouverte : la calculatrice n'est pas un périphérique DFU tant que la liaison est ouverte ; ou une autre page web lui parle | Home pour quitter l'app, débrancher et rebrancher ; fermer les autres pages (my.numworks.com, autre webDFU) ; Chrome ou Edge seulement |
 | la vidéo ne passe pas en 2x quand OK est tenu (le badge « 2x » s'affiche quand même) | pi-sim trop ancien : il ignore la commande VITESSE | mettre pi-sim à jour (clé : `build_portable.py … --maj`) |
 | Pong : la raquette de pi-sim saccade sur la calculatrice | OS NUM trop ancien sur la calculatrice (avant le lissage de la raquette) | reflasher `epsilon.A.bin` dans le slot A |
@@ -440,7 +464,7 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
   examens) ni au bootloader Upsilon. Ne jamais flasher un « binpack » :
   c'est l'image pour une calculatrice sans bootloader.
 - **Sauvegarder ses scripts avant un flash** : `pisim ls py`, puis
-  `pisim get NOM DESTINATION` pour chacun (app Discussion ouverte).
+  `pisim get NOM DESTINATION` pour chacun (Labo > Fichiers ouvert).
 - **En examen** : démarrer sur le slot B (Epsilon officiel) et débrancher
   le module (ou la clé, le câble). Le slot A et pi-sim ne servent jamais
   en examen.

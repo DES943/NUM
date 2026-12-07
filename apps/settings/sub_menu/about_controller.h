@@ -4,6 +4,7 @@
 #include "generic_sub_controller.h"
 #include "selectable_view_with_messages.h"
 #include "../../hardware_test/pop_up_controller.h"
+#include "../../labo/logic.h"
 
 namespace Settings {
 
@@ -24,6 +25,7 @@ private:
   bool hasUsernameCell() const;
   MessageTableCellWithBuffer m_cells[k_totalNumberOfCell];
   HardwareTest::PopUpController m_hardwareTestPopUpController;
+  Labo::TripleTap m_laboTaps;
 };
 
 }

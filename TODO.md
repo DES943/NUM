@@ -10,13 +10,19 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Flèches plus lentes** (A2) — fait. Dans les apps NUM, la répétition d'une touche tenue passe à 100 ms au lieu de 50 ; le délai avant la première répétition reste de 200 ms. Les apps d'origine d'Upsilon ne changent pas (`App::Descriptor::slowKeyRepeat`).
 
 ### P1 — Labo
-- [ ] **Labo** (partie B) — à faire : app cachée, activée par 3 appuis sur « Numéro de série » dans Paramètres > À propos, protégée par un code. Elle regroupe Discussion, Fichiers, Pong, Vidéo, Diagnostic et Masquer Labo.
+- [x] **Labo** (partie B) — fait.
+  - Activation : 3 appuis sur « Numéro de série » dans Paramètres > À propos.
+  - Code 0123 (`apps/labo/labo_config.h`), avec blocage progressif.
+  - Menu à onglets : Liaison (Discussion, Fichiers), Jeux (Pong), Médias (Vidéo), Outils (Diagnostic, Masquer Labo).
+  - Caché en mode examen.
+  - Discussion, Pong et Vidéo ne sont plus sur l'Accueil.
+  - L'entrée Flash est prête dans la table du menu mais pas affichée (P3).
 
 ### P2 — Resets
 - [ ] **Étude des resets** (partie C) — à faire : reset simple → Epsilon (slot B) ; reset + 4 → menu du bootloader ; reset + 6 → mode de secours. Résultat dans `docs/resets.md`, sans rien flasher.
 
 ### P3 — App « Flash » dans Labo
-- [ ] **Flash** — à faire : mettre la calculatrice en mode DFU à la demande. Brancher un PC n'ouvrira alors plus ce mode tout seul. Condition : garantir d'abord un moyen de secours indépendant de NUM (reset + 6 du bootloader).
+- [ ] **Flash** — à faire : afficher l'entrée Labo > Outils > Flash (déjà dans `k_menuItems`, `visible = false`), qui met la calculatrice en mode DFU à la demande. Brancher un PC n'ouvrira alors plus ce mode tout seul. Condition : garantir d'abord un moyen de secours indépendant de NUM (reset + 6 du bootloader).
 
 ### P4 — pi-sim plus efficace
 - [ ] **Conversion ×2 à ×3 plus efficace** — à faire.
@@ -110,6 +116,15 @@ Du plus ancien au plus récent.
 - **Aide-mémoire** (`tools/pi-sim/AIDE.md`, `AIDE.txt` sur la clé).
 - **Workflows GitHub hérités** retirés.
 
+- **Labo**
+  - App cachée, avec code et menu à onglets.
+  - App Fichiers : écran d'attente et suivi des transferts.
+  - Diagnostic : câble, liaison, version, mémoire, dernier banc.
+  - Raccourcis protégés.
+  - EE ouvre de nouveau les Paramètres.
+
 ### Corrections
 - **Slot A** : il ne revient plus au bootloader au démarrage (constructeur statique interdit). `build-device.sh` refuse désormais une telle image.
+- **Applications externes masquées** : leurs icônes ne restent plus affichées.
+- **Flèches plus lentes** dans les apps NUM.
 - **Captures du simulateur** : `scripts/sim-capture.py` enregistre une capture d'écran après une suite de touches rejouées.

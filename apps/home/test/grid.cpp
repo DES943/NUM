@@ -58,3 +58,18 @@ QUIZ_CASE(home_grid_position_of_app) {
   quiz_assert(grid.positionOfApp(7) == 1);
   quiz_assert(grid.positionOfApp(4) == -1);
 }
+
+// Labo activé : toujours en dernière position, après les applications externes
+QUIZ_CASE(home_grid_labo_last) {
+  Grid grid = makeGrid(8, 2, true);
+  grid.setTrailingApp(20);
+  quiz_assert(grid.numberOfIcons() == 11);
+  quiz_assert(grid.entryAt(8).kind == Grid::Kind::External);
+  Grid::Entry last = grid.entryAt(10);
+  quiz_assert(last.kind == Grid::Kind::App && last.index == 20);
+  quiz_assert(grid.positionOfApp(20) == 10);
+  // Sans externes : 9e case, chiffre 9
+  Grid alone = makeGrid(8, 2, false);
+  alone.setTrailingApp(20);
+  quiz_assert(alone.positionOfApp(20) == 8);
+}

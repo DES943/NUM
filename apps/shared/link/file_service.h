@@ -76,6 +76,22 @@ public:
 
   bool isReceiving() const { return m_rxActive; }
   bool isSending() const { return m_txState != TxState::Idle; }
+
+  /* Ce qui s'est passé depuis l'ouverture (écran Fichiers du Labo) */
+  enum class Action : uint8_t { None, Received, Sent, Deleted, Failed };
+  struct Activity {
+    uint16_t received;
+    uint16_t sent;
+    uint16_t deleted;
+    uint16_t failed;
+    Action last;
+    char lastName[k_maxNameLength + 1];
+  };
+  const Activity & activity() const { return m_activity; }
+  // Nom du fichier en cours de réception ou d'envoi, sinon nullptr
+  const char * transferName() const {
+    return m_rxActive ? m_rxName : (m_txState != TxState::Idle ? m_txName : nullptr);
+  }
   // Nom de script valide : ([a-z_][a-z0-9_]*)\.py, comme l'application Python
   static bool ScriptNameCompliant(const char * name);
 
@@ -98,6 +114,7 @@ private:
   void abortReceive();
   void sendNextBlock();
   void sendListFrame();
+  void note(Action action, const char * name);
   const char * receivingRecordName() const { return m_rxInPlace ? m_rxName : k_temporaryName; }
 
   Session * m_session;
@@ -122,6 +139,8 @@ private:
   uint32_t m_txSize;
   uint32_t m_txPosition;
   char m_txName[k_maxNameLength + 1];
+
+  Activity m_activity;
 
   // Liste
   bool m_listing;

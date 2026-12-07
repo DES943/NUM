@@ -105,6 +105,12 @@ void Session::resetState() {
   m_benchReplyPending = 0;
 }
 
+static LastBench s_lastBench;
+
+const LastBench & lastBench() {
+  return s_lastBench;
+}
+
 void Session::resetBench() {
   m_benchRxBytes = m_benchRxFrames = m_benchRxLost = 0;
   m_benchHasLastSeq = false;
@@ -715,6 +721,12 @@ void Session::pumpBench() {
     putU32(reply + 33, link.displayWaitMs - m_benchLinkBase.displayWaitMs);
     if (sendNormal(k_portBench, reply, sizeof(reply))) {
       m_benchReplyPending = 0;
+      s_lastBench.valid = true;
+      s_lastBench.sent = sent;
+      s_lastBench.atMs = m_now;
+      s_lastBench.bytes = sent ? m_benchTxBytes : m_benchRxBytes;
+      s_lastBench.frames = sent ? m_benchTxFrames : m_benchRxFrames;
+      s_lastBench.lost = sent ? 0 : m_benchRxLost;
     }
   }
 }

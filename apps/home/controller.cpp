@@ -1,5 +1,6 @@
 #include "controller.h"
 #include "grid.h"
+#include "../labo/session.h"
 #include "app.h"
 #include <apps/home/apps_layout.h>
 #include "../apps_container.h"
@@ -289,7 +290,16 @@ Grid Controller::grid() const {
   Grid result;
   // Case n : n+1-ième application de apps_layout.csv (0 : l'Accueil lui-même)
   for (int i = 1; i < container->numberOfApps(); i++) {
-    result.addApp(PermutedAppSnapshotIndex(i));
+    int index = PermutedAppSnapshotIndex(i);
+    ::App::Descriptor * descriptor = container->appSnapshotAtIndex(index)->descriptor();
+    if (!Labo::ShownOnHome(descriptor)) {
+      continue;      // apps du Labo, et le Labo tant qu'il n'est pas activé
+    }
+    if (descriptor->homeVisibility() == ::App::Descriptor::HomeVisibility::LaboEntry) {
+      result.setTrailingApp(index);
+    } else {
+      result.addApp(index);
+    }
   }
 #ifdef HOME_DISPLAY_EXTERNALS
   result.setExternals(External::Archive::numberOfExecutables(),

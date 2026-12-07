@@ -21,6 +21,7 @@ public:
     I18n::Message upperName() override;
     const Image * icon() override;
     bool slowKeyRepeat() override { return true; }
+    HomeVisibility homeVisibility() override { return HomeVisibility::LaboOnly; }
     bool fullScreen() override { return true; }
   };
   /* Les réglages vivent dans le Snapshot : ils restent d'une ouverture de

@@ -1,4 +1,5 @@
 #include "apps_container.h"
+#include "labo/session.h"
 #include "apps_container_storage.h"
 #include "global_preferences.h"
 #include "exam_mode_configuration.h"
@@ -270,6 +271,17 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
     }
     return true;
   }
+  /* NUM : Retour dans une app du Labo ramène au menu du Labo, sans
+   * redemander le code ; Home ramène à l'Accueil (le code sera redemandé) */
+  if (event == Ion::Events::Back && s_activeApp != nullptr
+      && s_activeApp->snapshot()->descriptor()->homeVisibility() == App::Descriptor::HomeVisibility::LaboOnly) {
+    App::Snapshot * labo = laboAppSnapshot();
+    if (labo != nullptr) {
+      Labo::RequestMenuOnNextOpen();
+      switchTo(labo);
+      return true;
+    }
+  }
   // If key home or key back is pressed, we switch to the home app.
   if (event == Ion::Events::Home || event == Ion::Events::Back) {
     switchTo(appSnapshotAtIndex(0));
@@ -282,23 +294,37 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
   }
 
   // Iterate through the switch events to find the one that matches the event, if one match, switch to the app at the index of the switch event.
+  /* NUM : jamais vers une app du Labo (le code serait contourné), ni vers
+   * le Labo caché ou en mode examen */
   for(int i = 0; i < std::min((int) (sizeof(switch_events) / sizeof(Ion::Events::Event)), APPS_CONTAINER_SNAPSHOT_COUNT); i++) {
     if (event == switch_events[i]) {
+      App::Snapshot * target = appSnapshotAtIndex(i+1);
+      if (!Labo::OpenableByShortcut(target->descriptor())) {
+        return true;
+      }
       m_window.redraw(true);
-      switchTo(appSnapshotAtIndex(i+1));
+      switchTo(target);
       return true;
     }
   }
 
-  // Add EE shortcut to go to the settings (app number 12)
+  // EE : Paramètres (cherchés par leur nom : l'index dépend de EPSILON_APPS)
   if (event == Ion::Events::EE) {
-    switchTo(appSnapshotAtIndex(12));
+    for (int i = 1; i < numberOfApps(); i++) {
+      if (appSnapshotAtIndex(i)->descriptor()->name() == I18n::Message::SettingsApp) {
+        switchTo(appSnapshotAtIndex(i));
+        break;
+      }
+    }
     return true;
   }
 
   // Add Shift + Ans shortcut to go to the previous app
   if (event == Ion::Events::ShiftAns) {
-    switchTo(appSnapshotAtIndex(m_lastAppIndex));
+    App::Snapshot * previous = appSnapshotAtIndex(m_lastAppIndex);
+    if (Labo::OpenableByShortcut(previous->descriptor())) {
+      switchTo(previous);
+    }
     return true;
   }
 
@@ -321,6 +347,15 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
   }
   // Else, the event was not processed.
   return false;
+}
+
+App::Snapshot * AppsContainer::laboAppSnapshot() {
+  for (int i = 1; i < numberOfApps(); i++) {
+    if (appSnapshotAtIndex(i)->descriptor()->homeVisibility() == App::Descriptor::HomeVisibility::LaboEntry) {
+      return appSnapshotAtIndex(i);
+    }
+  }
+  return nullptr;
 }
 
 bool AppsContainer::switchTo(App::Snapshot * snapshot) {
