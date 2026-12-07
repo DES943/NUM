@@ -1,0 +1,29 @@
+# Service pi-sim (bibliothèque vidéo, profil pi) : démarre au boot, sans
+# attendre le réseau, et redémarre s'il s'arrête. Installé par
+# install-pi.sh, qui remplace @UTILISATEUR@ et @DOSSIER@.
+# Réglages : /etc/default/num-link (PISIM_ARGS).
+[Unit]
+Description=NUM Link : pi-sim (bibliothèque vidéo pour la calculatrice)
+After=local-fs.target
+# Pas de network-online.target : le Pi parle à la calculatrice en USB
+
+[Service]
+Type=simple
+User=@UTILISATEUR@
+Group=plugdev
+WorkingDirectory=@DOSSIER@
+Environment=PYTHONUNBUFFERED=1
+Environment=PISIM_ARGS=--profil pi --precalc
+EnvironmentFile=-/etc/default/num-link
+ExecStart=@DOSSIER@/.venv/bin/python -m pisim library $PISIM_ARGS
+Restart=always
+RestartSec=2
+# L'envoi USB passe avant le reste du système ; les processus de
+# conversion baissent eux-mêmes leur priorité (pisim/priority.py)
+Nice=-5
+# Ctrl+C du service : pi-sim arrête lui-même ses processus de conversion
+KillSignal=SIGINT
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

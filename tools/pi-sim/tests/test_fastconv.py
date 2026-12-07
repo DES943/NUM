@@ -119,6 +119,32 @@ def test_chunks_join_like_one_run(clip):
     assert len(seen) == 10 and result["records"] == []
 
 
+@pytest.mark.parametrize("name", ["160x120-16bits", "320x240-yuv420", "160x120-palette"])
+def test_hardware_path_same_output(clip, monkeypatch, name):
+    """Chemin du décodeur matériel (CodecContext à part, graphe construit à
+    la première image), essayé ici avec le décodeur logiciel MPEG-4 : même
+    sortie que le chemin habituel, morceau du milieu compris."""
+    job = {"path": clip, "format": name, "fps": 15, "delta": True, "dither": "bayer",
+           "crop": (0, 30, 320, 150), "threads": 1}
+    usual = [fastconv.convert_chunk(dict(job, n0=n0, n1=n1)) for n0, n1 in ((0, 30), (30, 60))]
+    assert all(r["decoder"] is None for r in usual)
+    monkeypatch.setattr(fastconv, "HARDWARE_DECODERS", {"mpeg4": "mpeg4"})
+    monkeypatch.setattr(fastconv, "_hardware_checked", {})
+    assert "matériel (mpeg4)" in fastconv.describe_decoder(clip)
+    hard = [fastconv.convert_chunk(dict(job, n0=n0, n1=n1)) for n0, n1 in ((0, 30), (30, 60))]
+    assert all(r["decoder"] == "mpeg4" for r in hard)
+    assert [r["records"] for r in hard] == [r["records"] for r in usual]
+    assert hard[1]["ended"] == usual[1]["ended"]
+    # Refusé (préférence ou essai raté) : décodage logiciel
+    monkeypatch.setenv("PISIM_MATERIEL", "non")
+    assert fastconv.convert_chunk(dict(job, n0=0, n1=5))["decoder"] is None
+    assert "logiciel" in fastconv.describe_decoder(clip)
+    monkeypatch.setenv("PISIM_MATERIEL", "auto")
+    monkeypatch.setattr(fastconv, "HARDWARE_DECODERS", {"mpeg4": "inexistant_v4l2m2m"})
+    assert fastconv.convert_chunk(dict(job, n0=0, n1=5))["decoder"] is None
+    assert "inexistant_v4l2m2m absent" in fastconv.describe_decoder(clip)
+
+
 @pytest.mark.parametrize("workers", [0, 2])
 def test_cache_converts_with_processes(clip, workers):
     cache = convert.Cache(50, log=lambda _: None, workers=workers)

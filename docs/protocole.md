@@ -1037,16 +1037,22 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   vidéo avance avec le temps réel, jamais plus lentement. `pi-sim` mesure
   ce que coûte l'envoi d'une image (moyenne glissante : conversion, puis
   attente de place dans la liaison) ; si c'est plus que la durée d'une
-  image de la source, il n'en envoie qu'**une sur n** (n = 2 à 10), à
-  intervalles réguliers, au lieu de prendre au hasard celle qui se trouve
-  prête ; n redescend quand la liaison suit de nouveau. La cadence de la
+  image de la source, il n'en envoie qu'**une sur n**, à intervalles
+  réguliers, au lieu de prendre au hasard celle qui se trouve prête. n va
+  de 1 à 10 par paliers de 1/8 (1,125, 1,25, 1,5…) : le coût mesuré + 5 %,
+  arrondi au palier supérieur ; une sur 1,5 envoie 2 images sur 3, à
+  l'image de la source la plus proche de chaque instant visé. n redescend
+  d'un palier au plus toutes les 0,5 s quand la liaison suit de nouveau
+  (marge de 10 %). Avant, n était entier : un film à 15 i/s dont 11
+  passaient tombait à une sur 2 (7,5 i/s) ; il est maintenant à une sur
+  1,5 (10 i/s). La cadence de la
   source est la plus courte durée d'image vue (GIF à 60/70 ms), `--fps`
   au plus. Les images jamais montrées sont comptées (« images sautées »),
   annoncées dans POSITION et FIN, et affichées dans le Bilan. La mire de
   `stream` part toujours au plus vite.
 - **Adaptation au débit** (vidéos converties à la demande, `library`) :
-  d'abord moins d'images par seconde, régulièrement, jusqu'à 7,5 i/s
-  (une sur 2 à 15 i/s, une sur 4 à 30 i/s) ; si ça ne suffit pas, la
+  d'abord moins d'images par seconde, régulièrement et par paliers fins,
+  jusqu'à 7,5 i/s (une sur 2 à 15 i/s, une sur 4 à 30 i/s) ; si ça ne suffit pas, la
   **qualité** baisse d'un cran par seconde (5 crans) : les tuiles qui
   ont changé de moins de 4, 8, 16, 32 puis 64 (écart 0-255 mesuré à la
   conversion, voir « tolérance » au §8.7) attendent, 2 s au plus, avant
@@ -1512,7 +1518,7 @@ Python seul. Petit-boutiste :
 | Octets | Champ |
 |---|---|
 | 0–3 | `NUMV` |
-| 4 | version (2 ; la 1, sans palette, se lit encore) |
+| 4 | version : 3 si des écarts sont écrits (bit 2), sinon 2 ; la 1, sans palette, se lit encore |
 | 5 | format (code §8.6) |
 | 6–7, 8–9 | largeur, hauteur u16 |
 | 10 | images/s nominal u8 ; 11 réservé |
@@ -1523,11 +1529,17 @@ Python seul. Petit-boutiste :
 | 32 | longueur du nom u8 ; 33–63 nom (UTF-8 NFKD, ≤ 31 octets), complété par des zéros |
 
 - Puis les images, à la suite : instant u32 (ms), drapeaux u8 (bit 0 :
-  image clé ; bit 1 : palette), nombre de tuiles u16, la palette si bit 1
+  image clé ; bit 1 : palette ; bit 2 : écarts, v3), nombre de tuiles
+  u16, la palette si bit 1
   (256 couleurs RGB565 u16, 512 octets), puis pour chaque tuile sa longueur u16
   et la tuile de §8.6 **sans ses 5 premiers octets** (x, y, largeur,
   hauteur, codage, données ; bit « dernière de l'image » à 0). Les tuiles
   restent compressées : `pi-sim` les renvoie telles quelles.
+- Si bit 2 : après les tuiles, un octet par tuile, l'écart 0–255 mesuré à
+  la conversion (comme la conversion à la demande). À la lecture, pi-sim
+  peut alors baisser la qualité quand la liaison ne suit pas (tuiles
+  presque inchangées gardées un moment). Écrits par `library --precalc`
+  (fichiers de `DOSSIER/.precalc/`), pas par `prepare`.
 - Une image clé (toutes les tuiles) chaque seconde et à chaque nouvelle
   palette ; entre deux, seules les tuiles qui ont changé. Formats palette :
   la palette est écrite sur chaque image clé (AVANCE la retrouve), sauf

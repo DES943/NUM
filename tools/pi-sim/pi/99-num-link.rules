@@ -1,0 +1,4 @@
+# Calculatrice NUM Link (VID 0x0483, PID 0xC4A7) : accessible sans root au
+# groupe plugdev (pi-sim tourne sous l'utilisateur du service num-link).
+# Installé par install-pi.sh dans /etc/udev/rules.d/.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="c4a7", MODE="0660", GROUP="plugdev", TAG+="uaccess"

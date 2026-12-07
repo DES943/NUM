@@ -67,13 +67,29 @@ PREPARATION_PERIOD = 0.25       # s entre deux PRÉPARATION
 USAGE_PERIOD = 0.5              # s entre deux CONSO
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
-# Adaptation au débit : d'abord moins d'images par seconde, régulièrement
-# (une sur N), jusqu'à ADAPT_MIN_FPS ; ensuite la qualité baisse : les
+STRIDE_STEP = 0.125             # paliers de l'écart entre deux images envoyées (en images de la source)
+STRIDE_DOWN_PERIOD = 0.5        # s entre deux remontées d'un palier
+# Adaptation au débit : d'abord moins d'images par seconde, par paliers fins
+# (une sur 1,125, 1,25… : l'écart suit le coût mesuré d'une image), jusqu'à
+# ADAPT_MIN_FPS ; ensuite la qualité baisse : les
 # tuiles qui ont changé de moins que QUALITY_STEPS[niveau] (écart 0-255
 # mesuré à la conversion) attendent, 2 s au plus (NumvTiles.min_change).
 ADAPT_MIN_FPS = 7.5
 QUALITY_STEPS = (0, 4, 8, 16, 32, 64)
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
+
+
+def stride_for(ratio: float, margin: float = 1.05) -> float:
+    """Écart (en images de la source) entre deux images envoyées quand une
+    image coûte « ratio » durées d'image : arrondi au palier supérieur, avec
+    5 % de marge, entre 1 et MAX_STRIDE."""
+    steps = math.ceil(ratio * margin / STRIDE_STEP - 1e-9)
+    return min(float(MAX_STRIDE), max(1.0, steps * STRIDE_STEP))
+
+
+def stride_text(stride) -> str:
+    """« 2 », « 1,375 » : l'écart affiché à la française"""
+    return f"{float(stride):g}".replace(".", ",")
 
 
 class Format:
@@ -1558,7 +1574,8 @@ class Streamer:
         # hasard. La mire (pas de cadence propre) part au plus vite.
         regular = getattr(source, "frame_period", None) is not None
         base = period
-        self.stride = 1
+        self.stride = 1.0
+        stride_changed = start
         adaptive = regular and getattr(source, "adaptive", False)
         self.quality = self.quality_max = 0
         quality_changed = start
@@ -1667,26 +1684,30 @@ class Streamer:
                 cost = spent if cost is None else 0.8 * cost + 0.2 * spent
                 if regular:
                     # En 2x, une image de la source ne dure que base / speed
-                    wanted = max(1, min(MAX_STRIDE, math.ceil(cost * speed / base - 0.1)))
-                    floor = max(1, round(speed / (base * ADAPT_MIN_FPS)))  # une sur floor : ADAPT_MIN_FPS
-                    if wanted > self.stride:
-                        if adaptive and wanted > floor and self.quality < len(QUALITY_STEPS) - 1:
+                    need = stride_for(cost * speed / base)
+                    floor = max(1.0, speed / (base * ADAPT_MIN_FPS))   # une sur floor : ADAPT_MIN_FPS
+                    if need > self.stride:
+                        if adaptive and need > floor + 1e-9 and self.quality < len(QUALITY_STEPS) - 1:
                             # Assez d'images/s retirées : la qualité baisse d'un cran par seconde
-                            self.stride = max(self.stride, floor)
+                            self.stride = max(self.stride, stride_for(floor, margin=1.0))
                             if now - quality_changed >= 1.0:
                                 self.quality += 1
                                 self.quality_max = max(self.quality_max, self.quality)
                                 source.min_change = QUALITY_STEPS[self.quality]
                                 quality_changed = now
                         else:
-                            self.stride = wanted
+                            self.stride = need
+                        stride_changed = now
                     elif self.quality > 0 and cost * speed < self.stride * base * 0.6 and now - quality_changed >= 2.0:
                         # De la marge : la qualité remonte d'abord, les images/s ensuite
                         self.quality -= 1
                         source.min_change = QUALITY_STEPS[self.quality]
                         quality_changed = now
-                    elif self.quality == 0 and wanted < self.stride and cost * speed < (self.stride - 1) * base * 0.85:
-                        self.stride -= 1
+                    elif (self.quality == 0 and self.stride > 1.0
+                          and cost * speed < (self.stride - STRIDE_STEP) * base * 0.9
+                          and now - stride_changed >= STRIDE_DOWN_PERIOD):
+                        self.stride = max(1.0, self.stride - STRIDE_STEP)
+                        stride_changed = now
                 target += self.stride * base
                 if report and now - last_report >= 1.0:
                     span = now - last_report
@@ -1748,7 +1769,7 @@ def print_result(result: dict, log) -> None:
     skipped = result.get("skipped") or 0
     log(f"pi-sim : {result['images']} images, {result['tiles']} tuiles en {result['seconds']:.1f} s "
         f"({result['fps']:.1f} images/s, {result['kbps']:.1f} Ko/s)"
-        + (f", {skipped} images sautées (une sur {result.get('stride', 1)} à la fin)" if skipped else ""))
+        + (f", {skipped} images sautées (une sur {stride_text(result.get('stride', 1))} à la fin)" if skipped else ""))
     if result.get("quality_max"):
         log(f"         qualité baissée pour suivre la liaison : niveau {result['quality_max']} sur "
             f"{len(QUALITY_STEPS) - 1} au plus (écart < {QUALITY_STEPS[result['quality_max']]}), "

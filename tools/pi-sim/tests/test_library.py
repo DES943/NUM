@@ -341,7 +341,7 @@ def test_summary_before_bye_is_kept(tmp_path):
 
 class SlowSource:
     """Source à 50 images/s dont chaque image coûte 45 ms à préparer :
-    pi-sim doit n'en envoyer qu'une sur trois, régulièrement."""
+    pi-sim doit en envoyer une sur ~2,4 (paliers de 1/8), régulièrement."""
     frame_period = 0.02
     duration = 10.0
     palette = None
@@ -366,11 +366,23 @@ def test_realtime_regular_skipping():
     source = SlowSource()
     streamer = video.Streamer(wire, wire.pi, lambda _: None, source.fmt, fps=60)
     result = streamer.run(source, "lent", duration=1.5, report=False)
-    assert streamer.stride == 3
-    # Après la mise en route : un écart régulier de 3 périodes
-    steps = [round((b - a) / 0.02) for a, b in zip(source.asked[5:], source.asked[6:])]
-    assert steps and all(step == 3 for step in steps)
-    assert result["stride"] == 3
+    # 45 ms (plus l'envoi) pour 20 ms : ~2,4 périodes au palier de 1/8 ; le
+    # sommeil du système déborde parfois de quelques ms
+    assert 2.25 <= streamer.stride <= 3.5
+    assert (streamer.stride / video.STRIDE_STEP).is_integer()
+    # Après la mise en route : écarts de 2 ou 3 périodes, moyenne = stride
+    gaps = [(b - a) / 0.02 for a, b in zip(source.asked[5:], source.asked[6:])]
+    assert gaps and all(1.9 < gap < streamer.stride + 1.1 for gap in gaps)
+    assert abs(sum(gaps) / len(gaps) - streamer.stride) < 0.3
+    assert result["stride"] == streamer.stride
+
+
+def test_stride_steps():
+    assert video.stride_for(0.5) == 1.0
+    assert video.stride_for(1.0) == 1.125            # 5 % de marge
+    assert video.stride_for(15 / 11) == 1.5          # film 15 i/s, 11 possibles : 10 i/s au lieu de 7,5
+    assert video.stride_for(50) == video.MAX_STRIDE
+    assert video.stride_text(2.0) == "2" and video.stride_text(1.375) == "1,375"
 
 
 def test_play_settings_parsing():

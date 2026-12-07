@@ -81,13 +81,18 @@ def scale_crop(box, sample_size, source_size):
     return left, top, right, bottom
 
 
-def build_graph(av, stream, fmt, crop, smooth=False):
+def build_graph(av, stream, fmt, crop, smooth=False, frame=None):
     """Graphe crop -> [lissage] -> scale -> pad -> format, au format de la
-    calculatrice."""
+    calculatrice. Avec frame : entrée décrite par cette image (décodeur
+    matériel, dont le format de sortie n'est connu qu'à la première image)."""
     from av.filter import Graph
     width, height = fmt.width, fmt.height
     graph = Graph()
-    nodes = [graph.add_buffer(template=stream)]
+    if frame is None:
+        nodes = [graph.add_buffer(template=stream)]
+    else:
+        nodes = [graph.add_buffer(width=frame.width, height=frame.height, format=frame.format.name,
+                                  time_base=frame.time_base or stream.time_base)]
     if crop is not None:
         left, top, right, bottom = crop
         nodes.append(graph.add("crop", f"{right - left}:{bottom - top}:{left}:{top}"))
@@ -147,8 +152,8 @@ class FrameSelector:
     FileSource.frame_at). Une image déjà donnée n'est pas redonnée
     (source plus lente que les images/s demandées)."""
 
-    def __init__(self, container, stream, fps, times):
-        self.frames = container.decode(stream)
+    def __init__(self, container, stream, fps, times, frames=None):
+        self.frames = container.decode(stream) if frames is None else frames
         self.fps, self.times = fps, times
         self.decoded = 0
         self.current = None
@@ -189,6 +194,104 @@ def _open(path, threads):
     stream.thread_type = "AUTO"
     stream.codec_context.thread_count = threads      # 0 : automatique (un seul processus)
     return av, container, stream
+
+
+# --- Décodage matériel ---
+#
+# Le Pi Zero 2 W décode le H.264 dans le VideoCore (décodeur V4L2
+# « mémoire à mémoire », h264_v4l2m2m) : le CPU ne fait plus que les
+# filtres et les tuiles. Choisi quand ffmpeg le propose et qu'un essai sur
+# le fichier donne des images datées ; sinon décodage logiciel, comme
+# avant. PISIM_MATERIEL=auto|oui|non (--materiel), hérité par les
+# processus de conversion ; « oui » le signale s'il manque.
+
+HARDWARE_DECODERS = {"h264": "h264_v4l2m2m"}
+_hardware_checked = {}                  # (chemin, décodeur) -> bool, par processus
+
+
+def hardware_preference() -> str:
+    value = os.environ.get("PISIM_MATERIEL", "auto").strip().lower()
+    return value if value in ("auto", "oui", "non") else "auto"
+
+
+def hardware_codec(av, stream):
+    """Décodeur matériel disponible pour ce flux, ou None."""
+    if hardware_preference() == "non":
+        return None
+    name = HARDWARE_DECODERS.get(stream.codec_context.name)
+    if name is None:
+        return None
+    try:
+        av.codec.Codec(name, "r")
+    except Exception:
+        return None
+    return name
+
+
+def hardware_frames(av, container, stream, codec):
+    """Images décodées par le décodeur « codec » (paquets lus par
+    container), datées sur la base de temps du flux."""
+    context = av.CodecContext.create(codec, "r")
+    source = stream.codec_context
+    if source.extradata:
+        context.extradata = source.extradata
+    context.width, context.height = source.width, source.height
+    for packet in container.demux(stream):
+        for frame in context.decode(packet):        # paquet vide à la fin : vidange
+            if frame.time_base is None:
+                frame.time_base = stream.time_base
+            yield frame
+
+
+def hardware_works(path, codec) -> bool:
+    """Le décodeur matériel donne des images datées et filtrables sur ce
+    fichier (essai sur les premières images, mémorisé par processus)."""
+    key = (path, codec)
+    if key not in _hardware_checked:
+        ok = False
+        av, container, stream = _open(path, 1)
+        try:
+            frames = []
+            for frame in hardware_frames(av, container, stream, codec):
+                if frame.pts is None:
+                    break
+                frames.append(frame)
+                if len(frames) == 2:
+                    break
+            if len(frames) == 2:
+                graph = build_graph(av, stream, FORMATS["160x120-16bits"], None, frame=frames[0])
+                graph.push(frames[0])
+                ok = graph.pull() is not None
+        except Exception:
+            ok = False
+        finally:
+            container.close()
+        _hardware_checked[key] = ok
+    return _hardware_checked[key]
+
+
+def choose_decoder(path, av, stream):
+    """Nom du décodeur matériel à utiliser pour ce fichier, ou None
+    (logiciel)."""
+    codec = hardware_codec(av, stream)
+    return codec if codec is not None and hardware_works(path, codec) else None
+
+
+def describe_decoder(path) -> str:
+    """« matériel (h264_v4l2m2m) » ou « logiciel (h264) » pour ce fichier."""
+    av, container, stream = _open(path, 1)
+    try:
+        name = stream.codec_context.name
+        codec = choose_decoder(path, av, stream)
+    finally:
+        container.close()
+    if codec is not None:
+        return f"matériel ({codec})"
+    wanted = HARDWARE_DECODERS.get(name)
+    why = ""
+    if wanted is not None and hardware_preference() != "non":
+        why = f", {wanted} absent ou refusé"
+    return f"logiciel ({name}{why})"
 
 
 class KeyframeProbe:
@@ -244,17 +347,20 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
     av, container, stream = _open(job["path"], job.get("threads", 1))
     records = []
     selector = None
+    codec = None
     try:
+        codec = choose_decoder(job["path"], av, stream) if job.get("hardware", True) else None
         if n0 > 0:
             container.seek(int(n0 / fps * 1_000_000))    # image clé qui précède
-        graph = build_graph(av, stream, fmt, job["crop"], job.get("smooth", False))
+        frames = hardware_frames(av, container, stream, codec) if codec is not None else None
+        graph = None if codec is not None else build_graph(av, stream, fmt, job["crop"], job.get("smooth", False))
         tiler = Tiler(fmt, delta=job["delta"], refresh=False, tolerance=job.get("tolerance", 0.0),
                       measure=True, hc=job.get("hc", False), engine=job.get("engine"))
         if tiler._lz4 is not None:
             tiler._lz4 = _TimedLz4(tiler._lz4, times)
         converter = PilConverter(fmt, job["dither"]) if _kind(fmt) == "palette" else None
         Image = _pil()
-        selector = FrameSelector(container, stream, fps, times)
+        selector = FrameSelector(container, stream, fps, times, frames)
         last_frame = None
         last_key = None
         palette = None
@@ -269,6 +375,8 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
                 continue
             began = time.perf_counter()
             last_frame = frame
+            if graph is None:
+                graph = build_graph(av, stream, fmt, job["crop"], job.get("smooth", False), frame=frame)
             graph.push(frame)
             data = frame_bytes(graph.pull(), fmt)
             filtered = time.perf_counter()
@@ -310,7 +418,8 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
     # Fin : le décodeur n'a plus rien (les instants suivants montreraient la même image)
     ended = selector is not None and (selector.ended or selector.pending is None)
     return {"records": records, "ended": ended, "n1": n1, "times": times, "spool": job.get("spool") if spool else None,
-            "decoded": selector.decoded if selector else 0, "pid": os.getpid()}
+            "decoded": selector.decoded if selector else 0, "pid": os.getpid(),
+            "decoder": codec if selector is not None else None}
 
 
 def read_spool(path):
@@ -423,7 +532,7 @@ def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int
         return 1
     workers = default_workers() if workers is None else workers
     log(f"{os.path.basename(path)} : {seconds:g} s à {fps} images/s ; {os.cpu_count()} cœurs, "
-        f"{workers} processus de conversion")
+        f"{workers} processus de conversion ; décodage {describe_decoder(path)}")
     rows = []
     crops = {}
     for name in formats:

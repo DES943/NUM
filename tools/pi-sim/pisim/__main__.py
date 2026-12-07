@@ -243,15 +243,29 @@ def run_library(args) -> int:
     _log(f"conversion à la demande : {cache.describe()}, {cache.workers} processus de conversion"
          + (f", processeur {args.limiter_cpu:g} fois plus lent (--limiter-cpu)" if args.limiter_cpu > 1 else ""))
     _log(f"  tolérance {args.tolerance:g}, lissage {args.lisser}, LZ4 {args.lz4}")
-    link, session = _open(args.link, args.host, args.port)
+    precalc = None
+    if args.precalc and not args.bench:
+        # Avant d'attendre la calculatrice : le précalcul avance déjà
+        from . import precalc as precalc_module
+        precalc = precalc_module.Precalc(books, cache, library.PlaySettings(), _log)
+        precalc.start()
+    try:
+        link, session = _open(args.link, args.host, args.port)
+    except BaseException:
+        if precalc is not None:
+            precalc.stop()
+        cache.close()
+        raise
     try:
         if args.bench:
             return library.run_bench(link, session, _log, books, args.bench_seconds,
                                      delta=_delta(args, True), fps=args.fps, formats=args.bench_formats,
                                      cache=cache)
         return library.run_library(link, session, _log, books, delta=_delta(args, True), fps=args.fps,
-                                   cache=cache)
+                                   cache=cache, precalc=precalc)
     finally:
+        if precalc is not None:
+            precalc.stop()
         session.close()
         link.close()
         cache.close()           # processus de conversion arrêtés ici (Ctrl+C compris)
@@ -382,6 +396,9 @@ def build_parser() -> argparse.ArgumentParser:
     engine_options.add_argument("--natif", choices=("auto", "oui", "non"), default=None,
                                 help="module natif des tuiles (C, compilé au premier usage) : auto (s'il "
                                      "compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non")
+    engine_options.add_argument("--materiel", choices=("auto", "oui", "non"), default=None,
+                                help="décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il marche "
+                                     "sur le fichier, sinon logiciel ; par défaut), oui (obligatoire), non")
     engine_options.add_argument("--profil", choices=("pc", "pi"), default="pc",
                                 help="pi : réglages du Pi Zero 2 W (cache 64 Mo, 2 processus de conversion, "
                                      "décodeur matériel si présent) ; pc : par défaut")
@@ -468,6 +485,10 @@ def build_parser() -> argparse.ArgumentParser:
     books.add_argument("--lisser", choices=("auto", "oui", "non"), default="auto",
                        help="flou léger avant conversion, pour les sources tramées (GIF bayer) que ni LZ4 "
                             "ni le delta ne compriment : auto (si la trame est détectée, par défaut), oui, non")
+    books.add_argument("--precalc", action="store_true",
+                       help="convertir d'avance, en arrière-plan, chaque vidéo avec les réglages par défaut de "
+                            "l'app Vidéo (160x120 16 bits, 15 images/s), sur le disque (DOSSIER/.precalc) : "
+                            "lecture immédiate, sans conversion ; en pause pendant une lecture")
     books.add_argument("--limiter-cpu", type=float, default=1.0, metavar="N",
                        help="conversion N fois plus lente, pour simuler un Pi Zero 2 W sur un PC (6 à 10)")
     profiling = sub.add_parser("profile", parents=[engine_options], help="où part le temps de conversion d'une vidéo, avant/après, "
@@ -492,6 +513,15 @@ def build_parser() -> argparse.ArgumentParser:
     streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     streaming.add_argument("--bench", action="store_true", help="chaque format pendant 10 s, puis un tableau")
     streaming.add_argument("--bench-seconds", type=float, default=10.0, help="durée par format pour --bench (10)")
+    checking = sub.add_parser("selftest", parents=[engine_options],
+                              help="vérifier l'installation sans calculatrice (modules, moteurs, décodage "
+                                   "matériel, conversion de chaque format, mémoire, USB)")
+    checking.add_argument("--seconds", type=float, default=10.0, help="durée de la vidéo de test (10)")
+    checking.add_argument("--workers", type=int, default=None, metavar="N",
+                          help="processus de conversion (par défaut : cœurs - 1, 4 au plus)")
+    checking.add_argument("--rapide", action="store_true", help="sans la mesure de conversion")
+    checking.add_argument("--video", metavar="FICHIER",
+                          help="mesurer la conversion sur cette vidéo au lieu d'une vidéo de test générée")
     return parser
 
 
@@ -516,8 +546,27 @@ def _apply_engine(args) -> None:
             native.set_preference(args.natif)
         except native.NativeUnavailable as e:
             raise SystemExit(f"--natif oui : module natif indisponible ({e})")
+    if getattr(args, "materiel", None):
+        os.environ["PISIM_MATERIEL"] = args.materiel
+        if args.materiel == "oui" and not hardware_available():
+            raise SystemExit("--materiel oui : décodeur h264_v4l2m2m absent de ce ffmpeg (PyAV)")
     if hasattr(args, "natif"):
         _log(native.describe())
+
+
+def hardware_available() -> bool:
+    """ffmpeg (PyAV) propose un décodeur matériel (fastconv.HARDWARE_DECODERS)."""
+    av = video.decoders().av
+    if av is None:
+        return False
+    from . import fastconv
+    for name in fastconv.HARDWARE_DECODERS.values():
+        try:
+            av.codec.Codec(name, "r")
+            return True
+        except Exception:
+            pass
+    return False
 
 
 def apply_pi_profile(args) -> None:
@@ -548,6 +597,9 @@ def _dispatch(args) -> int:
         return fastconv.profile(args.file, formats, args.fps, args.seconds, args.workers, _log)
     if args.command == "prepare":
         return run_prepare(args)
+    if args.command == "selftest":
+        from . import selftest
+        return selftest.run(_log, workers=args.workers, seconds=args.seconds, quick=args.rapide, source=args.video)
     if args.command in ("video", "stream"):
         return run_video(args)
     if args.command == "pong":

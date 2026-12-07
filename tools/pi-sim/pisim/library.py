@@ -230,10 +230,11 @@ def describe_item(item: Item) -> str:
 class Server:
     """Répond au catalogue pendant que la calculatrice est connectée."""
 
-    def __init__(self, link, session, library: Library, log, delta=False, fps=30, cache=None):
+    def __init__(self, link, session, library: Library, log, delta=False, fps=30, cache=None, precalc=None):
         self.link, self.session, self.library, self.log = link, session, library, log
         self.delta, self.fps = delta, fps
         self.cache = cache if cache is not None else convert.Cache(log=log)
+        self.precalc = precalc          # precalc.Precalc (--precalc), ou None
 
     def _service(self):
         # Sans lire les messages reçus : ils restent dans la file
@@ -285,6 +286,10 @@ class Server:
                 delta, fps = settings.delta, settings.fps
                 tiles = video.open_tiles(item.path, None, delta, self.log)
                 how = f".numv tel quel ({tiles.fmt.name})"
+            elif self.precalc is not None and (ready := self.precalc.ready_path(item, settings)) is not None:
+                delta, fps = settings.delta, settings.fps
+                tiles = video.open_tiles(ready, None, delta, self.log)
+                how = "précalculée (--precalc)"
             else:
                 # Converti à la demande (ou repris du cache), pendant la lecture
                 delta, fps = settings.delta, settings.fps
@@ -299,12 +304,16 @@ class Server:
             return True
         self.log(f"lecture : {item.name} ({item.decoder or 'Pillow'}) ; {settings.describe()} ; {how}")
         streamer = Streamer(self.link, self.session, self.log, tiles.fmt, delta, fps)
+        if self.precalc is not None:
+            self.precalc.pause()        # le CPU va à la lecture
         try:
             result = streamer.run(tiles, item.name)
         except VideoError as error:
             self.log(f"échec : {error}")
             return True
         finally:
+            if self.precalc is not None:
+                self.precalc.resume()
             close = getattr(tiles, "close", None)
             if close is not None:
                 close()
@@ -334,9 +343,9 @@ class Server:
         return True
 
 
-def run_library(link, session, log, library: Library, delta=False, fps=30, cache=None) -> int:
+def run_library(link, session, log, library: Library, delta=False, fps=30, cache=None, precalc=None) -> int:
     """Sert la bibliothèque, calculatrice après calculatrice, jusqu'à Ctrl+C."""
-    server = Server(link, session, library, log, delta, fps, cache)
+    server = Server(link, session, library, log, delta, fps, cache, precalc)
     try:
         while True:
             video.wait_connected(link, session, log, timeout=None)
@@ -345,6 +354,8 @@ def run_library(link, session, log, library: Library, delta=False, fps=30, cache
             log("calculatrice partie ; en attente (Ctrl+C pour finir)")
     except KeyboardInterrupt:
         pass
+    if precalc is not None:
+        precalc.stop()
     server.cache.close()
     log("bibliothèque arrêtée")
     return 0

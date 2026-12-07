@@ -44,3 +44,5 @@ tools/pi-sim/samples/.DS_Store
 
 # Module natif de pi-sim compilé au premier usage (pisim/native)
 tools/pi-sim/pisim/native/build/
+# Vidéos précalculées par pisim library --precalc
+.precalc/

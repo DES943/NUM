@@ -31,9 +31,11 @@ Statut : **à faire**, **en cours** ou **fait**.
 ### P4 — pi-sim plus efficace
 - [x] **Module natif des tuiles** — fait : `pisim/native` (C, compilé au premier usage, repli numpy puis Python, sortie identique), `--natif`, tableau Python / numpy / natif dans `profile`. Tuiles + LZ4 ×2,2 à ×2,4 ; conversion complète ×1,2 à ×1,7 sur Mac (le décodage et la palette Pillow ne changent pas). Mesures : `docs/performances.md`.
 - [x] **Mémoire bornée** — fait : la hausse d'un essai à l'autre venait des gros résultats sérialisés des processus de conversion ; images écrites au fil de l'eau, processus recyclés, mémoire rendue au système. `--profil pi` : 107 à 147 Mo sur Mac (pic 174) ; à mesurer sur le Pi.
-- [ ] **Décodage H.264 matériel sur le Pi** — à faire.
-- [ ] **Adaptation plus fine de la cadence** — à faire : le film 320x240 tombe au plancher de 7,5 images/s alors qu'environ 11 sont possibles.
-- [ ] **`--precalc`**, **`pisim selftest`**, **`install-pi.sh`** — à faire.
+- [x] **Décodage H.264 matériel sur le Pi** — fait : `h264_v4l2m2m` quand ffmpeg le propose et qu'il marche sur le fichier, sinon logiciel (`--materiel auto|oui|non`). Même sortie, vérifiée par le même chemin avec MPEG-4. Gain à mesurer sur le Pi.
+- [x] **Adaptation plus fine de la cadence** — fait : écart par paliers de 1/8 (film à 11 i/s possibles : 10 i/s au lieu de 7,5).
+- [x] **`--precalc`** — fait : bibliothèque convertie d'avance sur le disque (`.precalc/`, `.numv` v3 avec écarts), en pause pendant une lecture.
+- [x] **`pisim selftest`** — fait : modules, moteurs, décodage matériel, images/s par format, mémoire, USB.
+- [x] **`install-pi.sh`** — fait, pas encore lancé sur un Pi : paquets apt, venv, module natif, règle udev, service `num-link`, démarrage rapide ; procédure et vérifications dans `docs/pi.md`.
 
 ### P5 — Décodage vidéo plus léger sur la calculatrice
 - [ ] **Décodage plus léger** — à faire : moins de CPU, moins de chaleur, plus d'images/s.
@@ -47,9 +49,9 @@ Statut : **à faire**, **en cours** ou **fait**.
 
 ### P8 — Plus tard
 - [ ] **Son** — à faire : Bluetooth ou carte I2S sur le Pi.
-- [ ] **Démarrage du Pi** — à faire : `install-pi.sh`, service systemd, démarrage en moins de 10 s.
+- [ ] **Démarrage du Pi** — script et service faits (`tools/pi-sim/pi/`, `docs/pi.md`) ; à vérifier sur le Pi : démarrage en moins de 10 s.
 - [ ] **Système en lecture seule sur le Pi** — à faire.
-- [ ] **C++ et H.264 matériel sur le Pi** — à faire : réécrire en C++ et décoder le H.264 avec le matériel du Pi.
+- [ ] **C++ sur le Pi** — à faire : réécrire en C++ (le H.264 matériel est fait en P4).
 
 ## Fait
 

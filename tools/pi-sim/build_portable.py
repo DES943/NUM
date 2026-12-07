@@ -238,7 +238,7 @@ def prepare_destination(dest):
 
 def copy_sources(dest):
     # native/build : module natif compilé sur la machine de construction (jamais pour Windows)
-    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "build")
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "build", ".precalc")
     shutil.copytree(os.path.join(HERE, "pisim"), os.path.join(dest, "pisim"), ignore=ignore)
     shutil.copytree(os.path.join(HERE, "samples"), os.path.join(dest, "samples"), ignore=ignore)
     os.makedirs(os.path.join(dest, "videos"), exist_ok=True)

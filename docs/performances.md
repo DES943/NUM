@@ -89,10 +89,67 @@ Correctifs :
 - en profil pi, le premier morceau aussi est converti hors du processus
   principal.
 
+### Cadence adaptée au débit
+
+Avant, l'écart entre deux images envoyées était entier (une sur 1, 2,
+3…). Un film à 15 i/s dont la liaison ne passait que 11 tombait donc à une
+sur 2, soit 7,5 i/s, le plancher. Maintenant l'écart va par paliers de
+1/8 : le coût mesuré d'une image, plus 5 %, arrondi au palier supérieur.
+Il ne redescend que d'un palier toutes les 0,5 s, avec 10 % de marge.
+
+| Liaison (i/s possibles sur 15) | Avant : écart, i/s envoyées | Après : écart, i/s envoyées |
+|---|---|---|
+| 14 | 2 → 7,5 | 1,125 → 13,3 |
+| 11 (film 320x240 à 473 Ko/s) | 2 → 7,5 | 1,5 → 10,0 |
+| 9 | 2 → 7,5 | 1,75 → 8,6 |
+| 7 | 3 → 5,0 | 2,25 → 6,7 |
+
+Ce sont les valeurs de `video.stride_for`, testées dans
+`tests/test_library.py`. Sur le banc lent du test (45 ms par image pour
+20 ms), l'écart mesuré est de 2,375 à 2,5, contre 3 avant.
+
+### Décodage H.264 matériel
+
+Le Pi Zero 2 W a un décodeur H.264 matériel, `h264_v4l2m2m`. `fastconv`
+le prend quand ffmpeg le propose et qu'un essai sur le fichier donne des
+images datées et filtrables. Sinon, il décode par logiciel. Le graphe de
+filtres est construit à partir de la première image décodée, car le
+format de sortie du décodeur matériel n'est pas connu avant.
+
+Ce chemin, sans le matériel, est vérifié sur Mac avec le décodeur
+logiciel MPEG-4 passé par le même code (`test_hardware_path_same_output`) :
+la sortie est identique octet pour octet, morceau du milieu compris.
+
+Gain attendu sur le Pi : le décodage logiciel d'un H.264 640x360 y prend
+de l'ordre de 5 à 10 ms par image, sur un cœur A53. Le matériel le retire
+presque entièrement du CPU. Mesure à faire avec `pisim selftest` et
+`pisim profile`.
+
+### Précalcul (`library --precalc`)
+
+Vidéo de test générée (H.264 640x360, 30 s), réglages par défaut,
+2 processus de conversion. Indicatif : la vidéo générée est plus simple
+qu'un film.
+
+| | Mac | Mac, `--limiter-cpu 8` (≈ Pi) |
+|---|---|---|
+| À la demande : 3 s prêtes (départ de la lecture) | 0,07 s | 0,22 s |
+| Précalcul complet des 30 s | 0,3 s | 2,6 s |
+| Précalculée : première image prête | 0,2 ms | 0,6 ms |
+
+Une vidéo précalculée ne demande, pendant la lecture, ni conversion ni
+processus de conversion. Le CPU du Pi reste alors à l'envoi USB.
+
 ### À mesurer sur le Pi
 
 - `pisim selftest` : conversion par format, et ce qui est jouable.
 - `pisim library --profil pi --bench` : mémoire réelle (colonne mém.),
   cible < 150 Mo.
 - Décodage matériel `h264_v4l2m2m` : `pisim selftest` indique s'il est
-  utilisé.
+  utilisé ; `pisim profile FILM --materiel non` puis `--materiel auto`
+  donnent le gain.
+- `library --profil pi --precalc` : durée du précalcul d'un film, et
+  lecture sans « Préparation ».
+- Démarrage : `systemd-analyze`, et le temps jusqu'à ce que la liste
+  apparaisse dans l'app Vidéo (objectif : moins de 10 s, voir
+  [pi.md](pi.md)).

@@ -242,10 +242,20 @@ la demande, en mémoire seulement. Dossiers par défaut : samples et videos
   dans `pisim/native/build` ; sinon numpy s'il est installé, sinon Python
   (Windows, clé portable). Même résultat, octet pour octet. auto par
   défaut ; oui : erreur s'il ne compile pas ; non : jamais.
+- `--materiel auto|oui|non` : décodage H.264 par le matériel du Pi
+  (h264_v4l2m2m), essayé sur chaque fichier ; sinon décodage logiciel,
+  même résultat. auto par défaut ; oui : erreur s'il manque ; non : jamais.
 - `--profil pi` : réglages du Pi Zero 2 W : cache 64 Mo, 2 processus de
   conversion (3 en tout), recyclés tous les 4 morceaux, premier morceau
   aussi hors du processus principal (moins de 150 Mo en tout), décodeur
   vidéo matériel s'il existe. `--profil pc` par défaut.
+- `--precalc` : convertit d'avance, en arrière-plan, chaque vidéo avec les
+  réglages par défaut de l'app Vidéo (160x120, 16 bits, 15 images/s,
+  delta), sur le disque dans `DOSSIER/.precalc`. Une lecture avec ces
+  réglages part tout de suite, sans conversion. Le précalcul se met en
+  pause pendant une lecture ; une vidéo modifiée est reconvertie, les
+  fichiers périmés sont effacés. Autres réglages : conversion à la demande,
+  comme sans l'option.
 - `--bench` : essaie chaque vidéo (et sa version YUV si elle est en 16
   bits) pendant `--bench-seconds 10`, puis un tableau ;
   `--bench-formats all` ou une liste séparée par des virgules.
@@ -258,7 +268,13 @@ pisim library --cache-mo 100 --limiter-cpu 8
 pisim library --bench --bench-formats all
 pisim library --workers 0
 pisim library --profil pi --natif oui
+pisim library --profil pi --precalc
 ```
+
+Quand la liaison ne suit pas, pi-sim saute des images régulièrement : une
+sur 1,125, 1,25, 1,5… (paliers de 1/8, ajustés au coût mesuré de chaque
+image), jusqu'à 7,5 images/s ; ensuite seulement la qualité baisse. La
+console l'affiche à la fin (« une sur 1,5 à la fin »).
 
 
 ### Pong
@@ -336,10 +352,34 @@ et combien d'images/s cette machine convertit. Pas de calculatrice.
 leur sortie est identique. numpy est facultatif (`py -m pip install
 --user numpy`).
 
+La première ligne dit aussi quel décodage sert : « matériel
+(h264_v4l2m2m) » sur le Pi, sinon « logiciel ».
+
 ```
 pisim profile videos\film.mp4
 pisim profile videos\film.mp4 --formats all --fps 20
 pisim profile videos\film.mp4 --natif non
+pisim profile videos\film.mp4 --materiel non
+```
+
+**pisim selftest** : vérifie l'installation sans calculatrice, en une
+minute environ : Python et modules, moteur de tuiles, décodage matériel,
+conversion de chaque format (images/s atteintes face aux 15 visées),
+mémoire, USB (libusb, calculatrice branchée, accès sans root sous Linux).
+Chaque ligne commence par « ok », « !! » (à corriger) ou « -- »
+(facultatif absent).
+
+- `--video FICHIER` : mesurer sur cette vidéo (défaut : une vidéo de test
+  générée).
+- `--seconds N` : durée mesurée (10).
+- `--workers N` : processus de conversion.
+- `--rapide` : sans la mesure de conversion.
+- `--natif`, `--materiel`, `--profil` : comme pour library.
+
+```
+pisim selftest
+pisim selftest --profil pi
+pisim selftest --video videos\film.mp4 --rapide
 ```
 
 
@@ -356,6 +396,9 @@ pisim profile videos\film.mp4 --natif non
   la documentation quand Python et les bibliothèques n'ont pas changé.
   Le dossier videos de la clé est toujours gardé.
 - **Tests** (Mac, dans tools/pi-sim) : `.venv/bin/python -m pytest`.
+- **Raspberry Pi** : `sudo sh pi/install-pi.sh` (dans tools/pi-sim)
+  installe tout et lance pi-sim au démarrage (service num-link). Détails :
+  docs/pi.md à la racine du dépôt. Journal : `journalctl -u num-link -f`.
 
 
 ## 3. Ce qui s'affiche

@@ -9,7 +9,8 @@ Format (petit-boutiste, docs/protocole.md §8.7) :
 
   En-tête, 64 octets :
     0   « NUMV »
-    4   version (2 ; la version 1, sans palette, se lit encore)
+    4   version (3 si des écarts sont écrits, sinon 2 ; la version 1, sans
+        palette, se lit encore)
     5   format (code §8.6 : 0 à 3)
     6   largeur u16, 8 hauteur u16
     10  images par seconde (nominal) u8, 11 réservé
@@ -20,11 +21,13 @@ Format (petit-boutiste, docs/protocole.md §8.7) :
     32  longueur du nom u8, 33 nom (UTF-8 NFKD, 31 octets au plus)
   Images, à la suite :
     instant en ms u32, drapeaux u8 (bit 0 : image clé, toutes les tuiles ;
-    bit 1 : palette, v2), nombre de tuiles u16, [palette : 256 couleurs
-    RGB565 u16, 512 octets, si bit 1], puis pour chaque tuile : longueur u16
-    et la tuile
+    bit 1 : palette, v2 ; bit 2 : écarts, v3), nombre de tuiles u16,
+    [palette : 256 couleurs RGB565 u16, 512 octets, si bit 1], puis pour
+    chaque tuile : longueur u16 et la tuile
     sans les 5 premiers octets de §8.6 (x u16, y u16, largeur, hauteur,
-    codage, données ; le bit « dernière de l'image » n'est pas gardé).
+    codage, données ; le bit « dernière de l'image » n'est pas gardé) ;
+    [écarts : un octet par tuile, 0-255, mesurés à la conversion
+    (Tiler.scores), si bit 2 : la qualité peut baisser à la lecture].
   Index (une entrée par image clé, une par seconde environ) :
     « NUMI », puis instant en ms u32, n° d'image u32, position u64.
 
@@ -50,11 +53,13 @@ from .video import (DEFAULT_DITHER, FORMAT_BY_CODE, FORMATS, LAST_OF_IMAGE, File
 
 MAGIC = b"NUMV"
 INDEX_MAGIC = b"NUMI"
-VERSION = 2
-VERSIONS = (1, 2)
+VERSION = 2                     # sans écarts
+VERSION_SCORES = 3              # avec les écarts des tuiles (bit 2)
+VERSIONS = (1, 2, 3)
 HEADER_SIZE = 64
 KEY = 0x01
 HAS_PALETTE = 0x02
+HAS_SCORES = 0x04
 PALETTE_SIZE = 512
 _HEADER = struct.Struct("<4sBBHHBBIIQIB")      # 33 octets, puis le nom
 _IMAGE = struct.Struct("<IBH")
@@ -62,7 +67,8 @@ _INDEX = struct.Struct("<IIQ")
 
 
 class Header:
-    def __init__(self, fmt, fps, images, duration_ms, index_offset, index_count, name):
+    def __init__(self, fmt, fps, images, duration_ms, index_offset, index_count, name, version=VERSION):
+        self.version = version
         self.fmt, self.fps = fmt, fps
         self.images, self.duration_ms = images, duration_ms
         self.index_offset, self.index_count = index_offset, index_count
@@ -77,7 +83,7 @@ def _pack_header(header: Header) -> bytes:
             break
         except UnicodeDecodeError:
             name = name[:-1]
-    data = _HEADER.pack(MAGIC, VERSION, header.fmt.code, header.fmt.width, header.fmt.height,
+    data = _HEADER.pack(MAGIC, header.version, header.fmt.code, header.fmt.width, header.fmt.height,
                         min(header.fps, 255), 0, header.images, header.duration_ms,
                         header.index_offset, header.index_count, len(name)) + name
     return data.ljust(HEADER_SIZE, b"\0")
@@ -89,12 +95,12 @@ def _parse_header(data: bytes) -> Header:
     (_, version, code, width, height, fps, _, images, duration_ms, index_offset, index_count,
      name_length) = _HEADER.unpack_from(data)
     if version not in VERSIONS:
-        raise VideoError(f".numv version {version} (attendues : 1 ou 2)")
+        raise VideoError(f".numv version {version} (attendues : 1 à 3)")
     fmt = FORMAT_BY_CODE.get(code)
     if fmt is None or (fmt.width, fmt.height) != (width, height):
         raise VideoError(f".numv : format inconnu ({code})")
     name = data[33:33 + name_length].decode("utf-8", errors="replace")
-    return Header(fmt, fps, images, duration_ms, index_offset, index_count, name)
+    return Header(fmt, fps, images, duration_ms, index_offset, index_count, name, version)
 
 
 def read_header(path: str) -> Header:
@@ -181,6 +187,76 @@ def prepare(source_path: str, out_path: str, fmt_name: str, fps: int = 15, name=
     return header
 
 
+class Writer:
+    """Écrit un .numv image par image, à partir d'enregistrements comme
+    ceux de convert.Converted : (instant ms, drapeaux, corps des tuiles,
+    palette ou None, écarts ou absent). Écrit dans FICHIER.part, renommé
+    par close() (un fichier interrompu ne se confond pas avec un bon)."""
+
+    def __init__(self, path: str, fmt, fps: int, name: str):
+        self.path, self.fmt, self.fps, self.name = path, fmt, fps, name
+        self.temporary = path + ".part"
+        self._file = open(self.temporary, "wb")
+        self._file.write(bytes(HEADER_SIZE))
+        self.index = []
+        self.images = 0
+        self.last_ms = 0
+        self.scores = False
+
+    def write(self, record) -> None:
+        time_ms, flags, bodies, palette = record[0], record[1] & KEY, record[2], record[3]
+        scores = record[4] if len(record) > 4 else None
+        if scores is not None and len(scores) != len(bodies):
+            scores = None
+        if flags & KEY:
+            self.index.append((time_ms, self.images, self._file.tell()))
+        if palette is not None:
+            flags |= HAS_PALETTE
+        if scores is not None:
+            flags |= HAS_SCORES
+            self.scores = True
+        f = self._file
+        f.write(_IMAGE.pack(time_ms, flags, len(bodies)))
+        if palette is not None:
+            f.write(pack_palette(palette))
+        for body in bodies:
+            f.write(len(body).to_bytes(2, "little"))
+            f.write(body)
+        if scores is not None:
+            f.write(bytes(scores))
+        self.images += 1
+        self.last_ms = time_ms
+
+    def close(self, duration_ms=None) -> Header:
+        """Index, en-tête, puis le fichier prend son nom définitif."""
+        f = self._file
+        if self.images == 0:
+            self.abort()
+            raise VideoError("aucune image dans la source")
+        index_offset = f.tell()
+        f.write(INDEX_MAGIC)
+        for entry in self.index:
+            f.write(_INDEX.pack(*entry))
+        if duration_ms is None:
+            duration_ms = self.last_ms + int(1000 / self.fps)
+        header = Header(self.fmt, self.fps, self.images, duration_ms, index_offset, len(self.index), self.name,
+                        VERSION_SCORES if self.scores else VERSION)
+        f.seek(0)
+        f.write(_pack_header(header))
+        f.close()
+        os.replace(self.temporary, self.path)
+        return header
+
+    def abort(self) -> None:
+        try:
+            self._file.close()
+        finally:
+            try:
+                os.unlink(self.temporary)
+            except OSError:
+                pass
+
+
 # --- Lecture ---
 
 class NumvTiles:
@@ -200,6 +276,7 @@ class NumvTiles:
             self._file.close()
             raise
         self.fmt = self.header.fmt
+        self.adaptive = self.header.version >= VERSION_SCORES    # écarts écrits : la qualité peut baisser
         self.name = self.header.name or display_name(path)
         self.duration = self.header.duration_ms / 1000
         self.frame_period = 1 / max(1, self.header.fps)
@@ -259,6 +336,8 @@ class NumvTiles:
         for _ in range(count):
             length = int.from_bytes(self._file.read(2), "little")
             tiles.append(self._file.read(length))
+        if flags & HAS_SCORES:
+            return time_ms, flags, tiles, colors, self._file.read(count)
         return time_ms, flags, tiles, colors
 
     def _apply(self, image):
