@@ -18,6 +18,17 @@ La calculatrice utilise le **bootloader d'Upsilon**, qui permet d'avoir deux sys
 
 Pour un examen, on démarre sur le **slot B** : c'est l'OS officiel, avec son mode examen d'origine. Notre code n'y touche pas.
 
+### Démarrer et dépanner : les gestes au reset
+Le bootloader est gardé tel quel (étude dans [docs/resets.md](docs/resets.md)). On tient une touche en appuyant sur le bouton reset au dos (trou, avec un trombone), puis on la relâche :
+
+| Geste | Résultat |
+|---|---|
+| **1** + reset | démarre **NUM** (slot A) |
+| **3** + reset, puis **EXE** | démarre **Epsilon** (slot B, examens) ; EXE valide l'avertissement du bootloader |
+| reset seul | menu du bootloader (1 = NUM, 3 = Epsilon, 4 = Installation, 5 = À propos) |
+| **4** + reset, puis **1** | mode flash des slots, pour installer NUM (voir §5) |
+| **6** + reset | **mode de secours** : écran noir, la calculatrice apparaît comme « STM32 BOOTLOADER » ; il est gravé dans le processeur et marche toujours, même si tout est effacé. On réinstalle ensuite avec la récupération de TI-Planet (webDFU) |
+
 ### Le module de communication (en cours)
 L'idée est de brancher sur le port USB de la calculatrice un petit module :
 
@@ -343,13 +354,13 @@ Le script (bibliothèque standard seulement, pas de PowerShell) télécharge le 
 Prérequis : le **bootloader Upsilon** est déjà installé sur la calculatrice.
 
 1. Compiler : `./scripts/build-device.sh` (ajouter `--push` pour l'envoyer aussi sur GitHub)
-2. Brancher la calculatrice en USB et la mettre en mode bootloader / mise à jour.
+2. Mettre la calculatrice en mode flash **par le bootloader** : tenir **4** + reset, puis **1** (« Flash Slots »), et la brancher en USB. **Jamais pendant qu'Epsilon (slot B) tourne** : le bootloader verrouille alors le slot A, et un site NumWorks ouvert pourrait remplacer le bootloader par l'installation officielle (NUM disparaîtrait, peut-être pour de bon).
 3. Ouvrir le **webDFU de TI-Planet** dans **Chrome ou Edge** (Safari ne gère pas WebUSB).
 4. Sélectionner `builds/device/slotA/epsilon.A.bin` et le flasher dans le **slot A** (le slot A fait 4 Mo ; l'OS en occupe environ 1,2 Mo).
 5. **Ne pas toucher au slot B** (Epsilon 26.4.1 officiel).
 6. Fermer les autres pages qui peuvent parler à la calculatrice (ex. my.numworks.com), sinon le flash échoue.
 
-Ne jamais débrancher la calculatrice pendant un flash.
+Ne jamais débrancher la calculatrice pendant un flash. Si la calculatrice ne démarre plus : **6** + reset (mode de secours), puis la récupération de TI-Planet.
 
 ---
 
@@ -428,6 +439,8 @@ Branche principale : `upsilon-dev`.
 | `git push` rejeté | `git pull` puis `git push` |
 | sous-modules vides après un clone | `git submodule update --init --recursive` |
 | le flash échoue | fermer my.numworks.com et les autres onglets WebUSB, utiliser Chrome/Edge |
+| le flash du slot A échoue alors qu'Epsilon tourne | normal : le slot A est verrouillé ; reset, puis **4** + reset et **1** |
+| écran noir, plus de menu au reset | **6** + reset (mode de secours) puis récupération TI-Planet ; voir [docs/resets.md](docs/resets.md) |
 | `builds/` vide après une compilation réussie | vérifier où le build a été généré : `ls -R output/release \| head -50` |
 
 ---

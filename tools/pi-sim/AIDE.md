@@ -457,9 +457,24 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 
 ## 5. Sécurité
 
-- **Flasher seulement le slot A**, à l'adresse 0x90000000, avec le fichier
-  `builds/device/slotA/epsilon.A.bin`, par le webDFU de TI-Planet dans
-  Chrome ou Edge.
+- **Gestes au reset** (tenir la touche, appuyer sur reset au dos, relâcher) :
+
+| Geste | Résultat |
+|---|---|
+| 1 + reset | NUM (slot A) |
+| 3 + reset, puis EXE | Epsilon (slot B, examens) |
+| reset seul | menu du bootloader |
+| 4 + reset, puis 1 | mode flash des slots |
+| 6 + reset | mode de secours (écran noir, « STM32 BOOTLOADER ») : marche toujours, même si tout est effacé ; réinstaller avec la récupération de TI-Planet |
+
+- **Flasher seulement le slot A**, depuis le bootloader : 4 + reset, puis 1,
+  brancher, puis le webDFU de TI-Planet dans Chrome ou Edge, à l'adresse
+  0x90000000, avec le fichier `builds/device/slotA/epsilon.A.bin`.
+- **Jamais de flash pendant qu'Epsilon (slot B) tourne** : le slot A est
+  alors verrouillé, et un site NumWorks (numworks.com, my.numworks.com)
+  ouvert avec la calculatrice branchée pourrait remplacer le bootloader
+  (NUM disparaîtrait, peut-être pour de bon). Ne jamais ouvrir ces sites
+  avec la calculatrice branchée.
 - **Ne jamais toucher au slot B** (0x90400000 : Epsilon officiel, pour les
   examens) ni au bootloader Upsilon. Ne jamais flasher un « binpack » :
   c'est l'image pour une calculatrice sans bootloader.
