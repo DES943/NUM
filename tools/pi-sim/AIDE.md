@@ -457,17 +457,21 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 
 ## 5. Sécurité
 
-- **Gestes au reset** (tenir la touche, appuyer sur reset au dos, relâcher) :
+- **Démarrer, flasher, secourir** (bootloader Upsilon 1.1.4, vérifié sur
+  la calculatrice) :
 
 | Geste | Résultat |
 |---|---|
-| 1 + reset | NUM (slot A) |
-| 3 + reset, puis EXE | Epsilon (slot B, examens) |
-| reset seul | menu du bootloader |
-| 4 + reset, puis 1 | mode flash des slots |
-| 6 + reset | mode de secours (écran noir, « STM32 BOOTLOADER ») : marche toujours, même si tout est effacé ; réinstaller avec la récupération de TI-Planet |
+| reset (bouton au dos) | menu du bootloader |
+| menu, puis 1 | NUM (slot A) |
+| menu, puis 3 | Epsilon (slot B, examens) |
+| menu, puis 4, puis 1 | mode flash des slots (Flash Slots) |
+| 6 tenu + reset | mode de secours (écran noir, « STM32 BOOTLOADER ») : marche même si les slots sont effacés ; réinstaller avec la récupération de TI-Planet |
 
-- **Flasher seulement le slot A**, depuis le bootloader : 4 + reset, puis 1,
+- Tenir 1, 3 ou 4 pendant le reset ne fait rien : passer par le menu.
+  **Jamais 4 puis 2** (Flash Bootloader) : le mode de secours dépend du
+  bootloader.
+- **Flasher seulement le slot A**, depuis le bootloader : reset, 4, 1,
   brancher, puis le webDFU de TI-Planet dans Chrome ou Edge, à l'adresse
   0x90000000, avec le fichier `builds/device/slotA/epsilon.A.bin`.
 - **Jamais de flash pendant qu'Epsilon (slot B) tourne** : le slot A est

@@ -1,212 +1,129 @@
-# Resets de la calculatrice — étude (P2)
+# Resets de la calculatrice
 
-Étude seule : rien n'a été flashé et le bootloader n'a pas été modifié.
-L'analyse porte sur le code du bootloader Upsilon présent dans ce dépôt
-(`bootloader/`, « Version 1.1.3 – RECOVER.26.4 »). Avant toute décision,
-vérifier sur la calculatrice que c'est bien cette version qui est installée :
-menu du bootloader, touche **5** (À propos).
+Décision (décembre 2026) : **on ne modifie pas le bootloader**. On choisit le
+slot par le menu du bootloader, on flashe le slot A par son menu
+Installation, et le secours est 6 + reset.
 
-## 1. Ce que l'on veut
+Bootloader installé sur la calculatrice : **Upsilon 1.1.4**
+(« Version 1.1.4 – RECOVER.26.4.1 », dépôt Upsilon officiel, branche
+`upsilon-dev`). Le dossier `bootloader/` de ce dépôt est encore en 1.1.3 :
+voir la section 5 pour les différences.
 
-| Geste | Voulu |
+## 1. Gestes vérifiés sur la calculatrice (bootloader 1.1.4)
+
+| Geste | Résultat |
 |---|---|
-| reset simple | Epsilon officiel (slot B) |
-| reset + 4 | menu du bootloader |
-| reset + 6 | comme aujourd'hui : mode de secours (DFU) |
+| reset seul | menu du bootloader |
+| menu → **1** | démarre **NUM** (slot A) |
+| menu → **3** | démarre **Epsilon 26.4.1** (slot B, examens) |
+| menu → **4**, puis **1** | Installation > « Flash Slots » : mode flash des slots, pour installer NUM dans le slot A |
+| **6** + reset | **mode de secours** : écran noir, la calculatrice apparaît en USB comme « STM32 BOOTLOADER » (`0483:df11`) |
+| 1 + reset, 3 + reset, 4 + reset | **rien de spécial** : le menu s'affiche normalement, même en tenant la touche pendant et après le reset |
 
-## 2. Ce qui se passe aujourd'hui
+Le menu d'accueil, d'après le code de 1.1.4 (titre « Select a slot ») :
 
-### Qui décide
-
-Trois étages, du plus bas au plus haut :
-
-1. **La ROM du STM32** (mémoire système, gravée en usine, non modifiable).
-   La touche 6 tenue au reset fait démarrer le processeur sur cette ROM
-   (c'est le matériel qui le décide, avant tout logiciel). La calculatrice
-   apparaît alors en USB comme `0483:df11` « STM32 BOOTLOADER », écran noir.
-   C'est le **mode de secours** : il ne dépend d'aucun contenu de la flash.
-2. **Le bootloader Upsilon**, dans la flash interne (secteurs 0 à 3).
-   Il décide de tout le reste.
-3. **Les OS** dans la flash externe : slot A (NUM), slot B (Epsilon 26.4.1),
-   slot Khi. Un OS ne s'exécute qu'après le bootloader : NUM ne peut donc
-   rien décider au reset.
-
-### Déroulé du bootloader (`bootloader/main.cpp`, `bootloader/boot.cpp`)
-
-1. Si un slot valide est en **mode examen**, il démarre directement (A, puis B,
-   puis Khi), sans menu.
-2. Après un plantage, écran de récupération des données.
-3. Sinon, le **menu d'accueil**, en boucle infinie (`Boot::boot()`).
-   **Il n'y a aucun démarrage automatique** : `Boot::mode()` est figé et
-   `setMode` ne fait rien.
-
-Le menu lit le clavier avec `Ion::Keyboard::scan()` sans attendre qu'une
-touche soit relâchée (`bootloader/interface/src/menu.cpp`). Une touche
-**tenue pendant le reset agit donc dès l'apparition du menu**.
-
-### Résultat par combinaison
-
-| Geste | Effet aujourd'hui |
+| Touche | Entrée |
 |---|---|
-| reset simple | menu du bootloader (1 = slot A, 2 = Khi, 3 = slot B, 4 = Installation, 5 = À propos) |
-| reset + 1 | démarre le slot A (NUM) directement |
-| reset + 2 | slot Khi (vide ici : rien ne se passe, le menu reste) |
-| reset + 3 | slot B : écran d'avertissement « This version of Epsilon can lock the calculator », puis **EXE** pour démarrer, **Retour** pour revenir au menu |
-| reset + 4 | menu **Installation** (1 = flasher les slots en DFU, 2 = flasher le bootloader) |
-| reset + 5 | À propos |
-| reset + 6 | ROM du STM32 (mode de secours, matériel) : rien ne s'affiche |
-| mode examen actif dans un slot | ce slot démarre sans menu, quelle que soit la touche |
+| 1 | Slot A (NUM, affiché « Upsilon ») |
+| 2 | Slot Khi (vide ici) |
+| 3 | Slot B (Epsilon) |
+| 4 | Installer Mode (1 = Flash Slots, 2 = Flash Bootloader) |
+| 5 | About (version du bootloader) |
+| Retour, Home | redessine le menu |
+| On/Off | veille |
 
-L'avertissement du slot B vient de `Boot::bootSlot` : il s'affiche pour tout
-Epsilon ≥ 26.4.1 (`bootloader/boot.cpp`). Notre slot B est exactement 26.4.1,
-donc on l'a à chaque fois.
+**Ne jamais choisir 4 → 2 (« Flash Bootloader »)** : voir la section 3.
 
-### Ce que fait le démarrage d'un slot (`Slot::boot`, `Boot::bootSelectedSlot`)
+Pourquoi 1, 3 et 4 tenus au reset ne font rien : le code du menu (identique
+en 1.1.3 et 1.1.4, `bootloader/interface/src/menu.cpp`) lit le clavier en
+boucle et devrait réagir à une touche tenue. Ce n'est pas le cas sur la
+calculatrice ; la cause n'est pas dans le code source du dépôt officiel
+(binaire publié différent, ou lecture du clavier perturbée au démarrage).
+Seul le comportement constaté compte : **le choix se fait dans le menu**.
 
-- Démarrer A verrouille le slot B en écriture ; démarrer B verrouille le
-  slot A (et Khi). Le verrou est posé dans le registre d'état de la flash
-  externe avec le bit SRP1 : il tient **jusqu'à la prochaine coupure ou au
-  prochain reset**, pas au-delà (`ExternalFlash::LockSlotA/B`).
-- La flash interne (le bootloader) est protégée en écriture (secteurs 0–3,
-  octets d'option) puis verrouillée pour la session.
-- Rien dans ce code n'écrit d'OTP ni ne change le niveau de protection RDP
-  (l'écriture de l'OTP « version de carte » n'existe que dans une build
-  d'usine, `IN_FACTORY`).
+## 2. Qui décide
 
-## 3. Faisable sans toucher au bootloader
+1. **Le bootloader Upsilon**, dans la flash interne (secteurs 0 à 3). Il
+   s'exécute à chaque reset et décide de tout, y compris de 6 + reset.
+2. **Les OS** dans la flash externe : slot A (NUM), slot B (Epsilon 26.4.1).
+   Ils démarrent après le bootloader : ni NUM ni Epsilon ne peuvent changer
+   ce qui se passe au reset.
 
-Le reset simple **ne peut pas** démarrer Epsilon : le bootloader affiche
-toujours son menu et attend une touche. Aucun réglage de NUM ni d'Epsilon
-ne peut le changer, puisqu'ils démarrent après.
+Déroulé de 1.1.4 (`bootloader/main.cpp`, `bootloader/boot/rt0.cpp`) :
 
-Ce qui est possible tout de suite, sans rien flasher :
+1. **6 tenu** au tout début → le bootloader note une demande en RAM et fait
+   un reset du cœur ; au redémarrage, `start()` voit la demande et saute
+   dans la **ROM du STM32** (mémoire système, gravée en usine). C'est le mode
+   de secours.
+2. Un slot en **mode examen** démarre directement, sans menu.
+3. Après un plantage, écran de récupération des données.
+4. Sinon, le **menu d'accueil**, sans fin. Il n'y a aucun démarrage
+   automatique.
 
-| Pour… | Faire |
-|---|---|
-| démarrer Epsilon (examen) | tenir **3** + reset, puis **EXE** sur l'avertissement |
-| démarrer NUM | tenir **1** + reset |
-| avoir le menu du bootloader | reset simple |
-| flasher les slots | tenir **4** + reset, puis **1** |
-| mode de secours | tenir **6** + reset (inchangé) |
+En démarrant un slot, le bootloader verrouille l'autre en écriture dans la
+flash externe (bit SRP1 : le verrou tient jusqu'au prochain reset), puis
+protège et verrouille la flash interne. Il n'écrit ni OTP ni protection RDP.
 
-Pistes écartées :
+## 3. Le mode de secours dépend du bootloader
 
-- **Profiter du démarrage automatique en mode examen** : il ne s'applique
-  qu'à un slot réellement en mode examen. Le détourner n'a pas de sens et
-  mélangerait NUM et les règles d'examen.
-- **Faire sauter NUM vers le slot B** : il faudrait d'abord choisir NUM dans
-  le menu, donc aucun gain ; et le slot B est verrouillé une fois A démarré.
+Correction de la première version de cette étude : 6 + reset n'est **pas**
+câblé dans la calculatrice. Il est géré par le bootloader 1.1.4 (le 1.1.3 du
+dépôt ne le gérait pas du tout). Conséquences :
 
-## 4. Si l'on veut vraiment « reset simple → Epsilon »
+- Tant que le bootloader est intact, 6 + reset marche toujours, même si les
+  deux slots sont effacés ou cassés : il agit avant tout OS.
+- Si le bootloader lui-même était abîmé (flash interrompu, mauvaise image),
+  il n'y aurait **plus de 6 + reset** : la seule issue serait d'ouvrir la
+  calculatrice (broche BOOT0 ou sonde SWD). C'est la vraie raison de ne
+  jamais flasher le bootloader : 4 → 2 est exclu.
 
-Il faut **modifier le bootloader**. Ce n'est pas fait ; voici ce que cela
-impliquerait.
+## 4. Flasher le slot A
 
-### Changement envisagé
+**Toujours depuis le bootloader** :
 
-Dans `Boot::boot()`, avant la boucle du menu :
+1. Reset, puis dans le menu **4** (Installer Mode), puis **1** (Flash Slots).
+2. Brancher le câble USB.
+3. webDFU de TI-Planet dans Chrome ou Edge : fichier
+   `builds/device/slotA/epsilon.A.bin`, adresse 0x90000000 (slot A).
+4. Ne pas débrancher pendant le flash. Ensuite : reset, menu, **1**.
 
-- lire le clavier une fois ;
-- **4** tenu → menu d'accueil (au lieu du menu Installation ; celui-ci reste
-  accessible par 4 depuis le menu) ;
-- aucune touche, et slot B valide → démarrer B (avec ou sans l'écran
-  d'avertissement : à décider) ;
-- **6** reste matériel, donc inchangé quoi qu'il arrive.
+**Jamais pendant qu'Epsilon (slot B) tourne** :
 
-C'est une dizaine de lignes, testables d'abord comme une fonction pure
-(touches lues + état des slots → action) dans un `QUIZ_CASE`. Le simulateur
-NUM ne fait pas tourner le bootloader : seul ce test pur est possible sans
-calculatrice.
+- le bootloader a verrouillé le slot A au démarrage de B : l'écriture échoue ;
+- un site NumWorks (numworks.com, my.numworks.com) ouvert avec la
+  calculatrice branchée sous Epsilon peut proposer une mise à jour
+  officielle, qui remplacerait le bootloader Upsilon : NUM disparaîtrait, et
+  les versions récentes d'Epsilon peuvent verrouiller la calculatrice contre
+  les systèmes non officiels, peut-être pour de bon. Ne jamais ouvrir ces
+  sites avec la calculatrice branchée.
 
-### Comment on l'installerait
+Un slot A raté n'est pas grave : le bootloader est intact, on recommence par
+le menu (4 → 1). Si le menu ne s'affiche plus : 6 + reset, puis la
+récupération de TI-Planet (webDFU).
 
-Menu du bootloader → **4** → **2** (« Flash Bootloader ») : le bootloader
-saute dans la ROM du STM32 (`Boot::jumpToInternalBootloader`), puis on écrit
-la flash interne depuis webDFU (TI-Planet, Chrome ou Edge).
+## 5. Différences entre 1.1.3 (ce dépôt) et 1.1.4 (Upsilon officiel)
 
-### Risques
+Seuls ces fichiers diffèrent dans `bootloader/` :
 
-| Incident | Conséquence | Récupérable ? |
+| Changement en 1.1.4 | Fichier | Effet |
 |---|---|---|
-| transfert coupé, mauvaise image, bootloader qui plante | écran noir au reset, plus de menu | **oui** : reset + 6 (ROM, matériel) puis réinstallation du bootloader Upsilon avec webDFU |
-| le nouveau bootloader démarre mal un slot | slot inutilisable | oui : même procédure, ou menu 4 → 1 si le menu marche encore |
-| protection RDP niveau 2 ou écriture d'OTP | RDP 2 coupe définitivement le démarrage sur la ROM, donc le mode de secours | **non** (sauf outillage SWD, et encore : RDP 2 bloque aussi le SWD) |
+| **6 + reset → ROM du STM32** | `main.cpp`, `boot/rt0.cpp`, `ion/src/device/n0110/drivers/reset.cpp` | le mode de secours passe par le bootloader (lecture du clavier au début, reset, saut vers la ROM) |
+| Epsilon 26.4.1 déclaré sûr | `boot.cpp` | l'avertissement « This version of Epsilon can lock the calculator » ne s'affiche plus qu'à partir de 26.4.2 : notre slot B démarre sans écran intermédiaire |
+| N'efface plus le bootloader intégré aux slots Epsilon 20+ | `slots/slot.cpp` | le démarrage de B n'écrit plus dans la flash externe |
+| Mémoire statique en ITCM au lieu de la SRAM | `trampoline.cpp` | plus de corruption de la SRAM en veille |
+| Attente du balayage écran avant le rétroéclairage | `main.cpp` | affichage plus propre au démarrage |
+| Version « 1.1.4 – RECOVER.26.4.1 » | `interface/static/messages.h` | — |
 
-La dernière ligne est le seul vrai risque de calculatrice irrécupérable. Le
-code de ce dépôt ne fait ni l'un ni l'autre ; une modification limitée au
-choix du slot n'y toucherait pas. Il faudrait le vérifier ligne par ligne
-avant tout flash (`grep -n "RDP\|OTP\|OPTCR"`).
+Les menus (textes, touches) sont identiques. On ne reprend pas ces
+changements dans le dépôt : on ne construit ni ne flashe de bootloader.
 
-Autres points :
+## 6. En résumé
 
-- Les slots (flash externe) ne sont pas touchés par un flash de la flash
-  interne ; NUM et Epsilon restent en place. Une **récupération complète**
-  par webDFU, elle, peut réécrire la flash externe : il faudrait alors
-  réinstaller NUM (fichier `builds/device/slotA/epsilon.A.bin`) et Epsilon.
-- On ne peut pas sauvegarder le bootloader actuel en le lisant par DFU (les
-  secteurs sont protégés). La « sauvegarde » est l'image publiée du
-  bootloader Upsilon, ou l'image construite depuis ce dépôt sans
-  modification : la garder à part **avant** d'essayer une version modifiée.
+- Démarrer : reset, puis **1** (NUM) ou **3** (Epsilon) dans le menu.
+- Flasher NUM : reset, **4**, **1**, puis webDFU, jamais sous Epsilon.
+- Secours : **6** + reset, puis récupération TI-Planet.
+- Jamais : 4 → 2 (Flash Bootloader), un site NumWorks calculatrice branchée,
+  un « binpack ».
 
-### Comment tester sans risque
-
-1. Vérifier d'abord que reset + 6 fonctionne : la calculatrice doit
-   apparaître comme « STM32 BOOTLOADER » dans webDFU (sans rien écrire),
-   puis reset pour revenir.
-2. Avoir sous la main le bootloader Upsilon d'origine et la procédure de
-   récupération de TI-Planet, testée « à blanc » (ouverture de la page,
-   détection de la calculatrice).
-3. Tester la logique en test unitaire, puis flasher le bootloader modifié,
-   puis essayer : reset, reset + 4, reset + 1, reset + 6.
-4. En cas de problème : reset + 6, réinstaller le bootloader d'origine.
-
-## 5. Flasher le slot A pendant qu'Epsilon (slot B) tourne
-
-**Non, pas en sécurité.**
-
-- Quand le bootloader démarre B, il verrouille le slot A dans la flash
-  externe jusqu'au prochain reset : une écriture dans A échoue.
-- Le mode DFU d'Epsilon 20+ est fait pour le site NumWorks. Si une page
-  NumWorks (numworks.com, my.numworks.com, mise à jour officielle) est
-  ouverte quand la calculatrice est branchée sous Epsilon, elle peut
-  proposer de la « mettre à jour » : elle réécrirait alors la flash avec
-  l'installation officielle, **bootloader compris**. Le bootloader Upsilon
-  et NUM disparaîtraient. C'est le risque que signale l'avertissement du
-  bootloader pour Epsilon ≥ 26.4.1 : les versions récentes peuvent
-  verrouiller la calculatrice contre les systèmes non officiels, et ce
-  verrouillage peut ne pas être réversible.
-
-Règles :
-
-- Ne **jamais** ouvrir un site NumWorks avec la calculatrice branchée.
-  Pour un examen, le slot B est déjà prêt : ne pas le mettre à jour.
-- Flasher le slot A uniquement depuis le **bootloader** : tenir 4 + reset,
-  puis 1 (« Flash Slots »), puis webDFU de TI-Planet ; ou, en P3, depuis
-  l'app Flash du Labo.
-
-## 6. Moyen de secours recommandé
-
-**Reset + 6**, la ROM du STM32 : elle est gravée, ne dépend ni du
-bootloader, ni de NUM, ni d'Epsilon, et fonctionne même avec une flash
-effacée. Avec la page de récupération de TI-Planet (webDFU, Chrome ou Edge),
-on réinstalle le bootloader Upsilon, puis les slots.
-
-Pour P3 (app Flash dans le Labo, branchement PC qui n'ouvre plus le DFU tout
-seul) : ce secours reste disponible puisqu'il est matériel ; et le menu du
-bootloader (4 → 1) reste un second chemin pour flasher le slot A sans NUM.
-
-## 7. Recommandation
-
-1. **Maintenant, sans risque** : ne rien flasher. Prendre l'habitude de
-   **3 + reset** (puis EXE) pour Epsilon, **1 + reset** pour NUM, **reset
-   simple** pour le menu. On obtient presque le comportement voulu ; seuls
-   changent « reset simple » (menu au lieu d'Epsilon) et « reset + 4 »
-   (menu Installation au lieu du menu d'accueil).
-2. **Si le reset simple vers Epsilon est indispensable** : modifier le
-   bootloader comme en section 4, après avoir vérifié que reset + 6 marche
-   et gardé le bootloader d'origine. Le risque est maîtrisé (récupérable par
-   reset + 6), à condition de ne toucher ni au RDP ni à l'OTP.
-3. Dans tous les cas : jamais de site NumWorks avec la calculatrice
-   branchée, et le slot A se flashe depuis le bootloader, pas depuis Epsilon.
-
-En attente de ton accord avant toute suite.
+Pour P3 (app Flash dans le Labo) : le menu Installation du bootloader et
+6 + reset restent deux chemins indépendants de NUM.

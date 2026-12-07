@@ -19,11 +19,11 @@ Statut : **à faire**, **en cours** ou **fait**.
   - L'entrée Flash est prête dans la table du menu mais pas affichée (P3).
 
 ### P2 — Resets
-- [x] **Étude des resets** (partie C) — fait : [docs/resets.md](docs/resets.md), sans rien flasher.
-  - Sans toucher au bootloader, le reset simple affiche toujours le menu. Le plus proche : 3 + reset (puis EXE) pour Epsilon, 1 + reset pour NUM.
-  - Reset + 6 est matériel (ROM du STM32) : c'est le moyen de secours recommandé.
-  - Ne pas flasher le slot A depuis Epsilon, ni ouvrir un site NumWorks avec la calculatrice branchée.
-- [x] **Décision** — fait : on garde les gestes actuels (1 + reset NUM, 3 + reset Epsilon, 6 + reset secours) et le bootloader n'est pas modifié. Gestes, flash du slot A par le bootloader (4 + reset, puis 1) et interdiction de flasher pendant qu'Epsilon tourne : dans le README (§1 et §5) et AIDE.md (5. Sécurité).
+- [x] **Étude des resets** (partie C) — fait : [docs/resets.md](docs/resets.md), sans rien flasher. Corrigée après test sur la calculatrice (bootloader 1.1.4) :
+  - 1, 3 ou 4 tenus pendant le reset ne font rien : on choisit le slot dans le menu (1 NUM, 3 Epsilon).
+  - 6 + reset (mode de secours) marche, mais il est géré par le bootloader 1.1.4, pas par le matériel : ne jamais flasher le bootloader (menu 4 → 2).
+  - Différences 1.1.3 (dépôt) / 1.1.4 (Upsilon officiel) : section 5 de `docs/resets.md`.
+- [x] **Décision** — fait : le bootloader n'est pas modifié. Choix du slot par le menu, flash du slot A par le menu Installation (4, puis 1), secours par 6 + reset, jamais de flash pendant qu'Epsilon tourne : dans le README (§1, §5, §8) et AIDE.md (5. Sécurité).
 
 ### P3 — App « Flash » dans Labo
 - [ ] **Flash** — à faire : afficher l'entrée Labo > Outils > Flash (déjà dans `k_menuItems`, `visible = false`), qui met la calculatrice en mode DFU à la demande. Brancher un PC n'ouvrira alors plus ce mode tout seul. Condition : garantir d'abord un moyen de secours indépendant de NUM (reset + 6 du bootloader).
