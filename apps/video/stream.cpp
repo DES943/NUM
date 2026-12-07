@@ -79,7 +79,43 @@ const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchS
   return size == expected ? scratch : nullptr;
 }
 
-static inline uint8_t clamp8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+/* ---------- Pixels -> couleurs (chemin chaud) ----------
+ *
+ * Une boucle par codage, sans test par pixel ; deux pixels écrits d'un
+ * coup quand l'image est agrandie ×2. Saturation à 5 ou 6 bits par
+ * l'instruction USAT avec décalage sur le processeur de la calculatrice
+ * (Cortex-M7) : clamp8(v) >> 3 == usat5(v >> 3) pour tout v, donc le résultat est le
+ * même, au bit près, que la conversion d'origine (test/stream.cpp la
+ * garde comme référence). Compilé en -O2 (Makefile). */
+
+/* min(max(v >> Shift, 0), 2^Bits - 1) : une instruction USAT avec
+ * décalage sur le Cortex-M7 */
+template <int Bits, int Shift>
+static inline uint32_t saturateShifted(int32_t v) {
+#if defined(__arm__) && defined(__ARM_FEATURE_SAT)
+  uint32_t r;
+  __asm__("usat %0, %1, %2, asr %3" : "=r"(r) : "I"(Bits), "r"(v), "I"(Shift));
+  return r;
+#else
+  constexpr int32_t top = (1 << Bits) - 1;
+  int32_t x = v >> Shift;
+  return x < 0 ? 0 : (x > top ? top : static_cast<uint32_t>(x));
+#endif
+}
+
+static inline uint16_t yuvPixel(int luma, int red, int green, int blue) {
+  return static_cast<uint16_t>(saturateShifted<5, 3>(luma + red) << 11
+                             | saturateShifted<6, 2>(luma - green) << 5
+                             | saturateShifted<5, 3>(luma + blue));
+}
+
+// Deux pixels (KDColor = uint16_t) écrits d'un coup, adresse quelconque
+static inline void put2(KDColor * out, uint16_t a, uint16_t b) {
+  uint32_t v = static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 16);
+  memcpy(out, &v, sizeof(v));
+}
+
+static_assert(sizeof(KDColor) == 2, "KDColor : un uint16_t RGB565");
 
 /* YUV 4:2:0 -> RGB565, JPEG pleine échelle (BT.601) en virgule fixe 16
  * bits : R = Y + 1,402 Cr, G = Y - 0,344 Cb - 0,714 Cr, B = Y + 1,772 Cb.
@@ -90,46 +126,161 @@ static void ExpandYuvRow(const Tile & tile, const uint8_t * pixels, int row, KDC
   const uint8_t * y = pixels + row * width;
   const uint8_t * cb = pixels + width * tile.height + (row / 2) * half;
   const uint8_t * cr = cb + half * (tile.height / 2);
+  if (tile.scale2) {
+    for (int i = 0; i < half; i++) {
+      int d = cb[i] - 128;
+      int e = cr[i] - 128;
+      int red = (91881 * e) >> 16;
+      int green = (22554 * d + 46802 * e) >> 16;
+      int blue = (116130 * d) >> 16;
+      uint16_t a = yuvPixel(y[0], red, green, blue);
+      uint16_t b = yuvPixel(y[1], red, green, blue);
+      put2(out, a, a);
+      put2(out + 2, b, b);
+      y += 2;
+      out += 4;
+    }
+  } else {
+    for (int i = 0; i < half; i++) {
+      int d = cb[i] - 128;
+      int e = cr[i] - 128;
+      int red = (91881 * e) >> 16;
+      int green = (22554 * d + 46802 * e) >> 16;
+      int blue = (116130 * d) >> 16;
+      put2(out, yuvPixel(y[0], red, green, blue), yuvPixel(y[1], red, green, blue));
+      y += 2;
+      out += 2;
+    }
+  }
+}
+
+/* Deux lignes de luminance (row pair, row + 1) qui partagent leur
+ * chrominance : les termes de couleur sont calculés une fois pour 4 pixels.
+ * Mêmes pixels que deux appels à ExpandYuvRow. */
+template <bool Scale2>
+static void ExpandYuvRowPairOf(const Tile & tile, const uint8_t * pixels, int row, KDColor * out0, KDColor * out1) {
+  int width = tile.width;
+  int half = width / 2;
+  const uint8_t * y0 = pixels + row * width;
+  const uint8_t * y1 = y0 + width;
+  const uint8_t * cb = pixels + width * tile.height + (row / 2) * half;
+  const uint8_t * cr = cb + half * (tile.height / 2);
   for (int i = 0; i < half; i++) {
     int d = cb[i] - 128;
     int e = cr[i] - 128;
     int red = (91881 * e) >> 16;
     int green = (22554 * d + 46802 * e) >> 16;
     int blue = (116130 * d) >> 16;
-    for (int k = 0; k < 2; k++) {
-      int luma = y[2 * i + k];
-      KDColor color = KDColor::RGB888(clamp8(luma + red), clamp8(luma - green), clamp8(luma + blue));
+    uint16_t a = yuvPixel(y0[2 * i], red, green, blue);
+    uint16_t b = yuvPixel(y0[2 * i + 1], red, green, blue);
+    uint16_t c = yuvPixel(y1[2 * i], red, green, blue);
+    uint16_t f = yuvPixel(y1[2 * i + 1], red, green, blue);
+    if (Scale2) {
+      put2(out0 + 4 * i, a, a);
+      put2(out0 + 4 * i + 2, b, b);
+      put2(out1 + 4 * i, c, c);
+      put2(out1 + 4 * i + 2, f, f);
+    } else {
+      put2(out0 + 2 * i, a, b);
+      put2(out1 + 2 * i, c, f);
+    }
+  }
+}
+
+static void ExpandYuvRowPair(const Tile & tile, const uint8_t * pixels, int row, KDColor * out0, KDColor * out1) {
+  if (tile.scale2) {
+    ExpandYuvRowPairOf<true>(tile, pixels, row, out0, out1);
+  } else {
+    ExpandYuvRowPairOf<false>(tile, pixels, row, out0, out1);
+  }
+}
+
+static void ExpandRgbRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out) {
+  int width = tile.width;
+  const uint8_t * src = pixels + 2 * row * width;
+  if (!tile.scale2) {
+    memcpy(out, src, 2 * width);        // déjà en RGB565 petit-boutiste
+    return;
+  }
+  for (int i = 0; i < width; i++) {
+    uint16_t c = get16(src + 2 * i);
+    put2(out + 2 * i, c, c);
+  }
+}
+
+static void ExpandIndexedRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out,
+                             const KDColor * palette) {
+  int width = tile.width;
+  const uint8_t * src = pixels + row * width;
+  if (palette == nullptr) {
+    for (int i = 0; i < width; i++) {
+      KDColor color = PaletteColor(src[i]);
+      out[tile.scale2 ? 2 * i : i] = color;
       if (tile.scale2) {
-        out[4 * i + 2 * k] = color;
-        out[4 * i + 2 * k + 1] = color;
-      } else {
-        out[2 * i + k] = color;
+        out[2 * i + 1] = color;
       }
+    }
+    return;
+  }
+  if (tile.scale2) {
+    for (int i = 0; i < width; i++) {
+      uint16_t c = palette[src[i]];
+      put2(out + 2 * i, c, c);
+    }
+  } else {
+    for (int i = 0; i < width; i++) {
+      out[i] = palette[src[i]];
     }
   }
 }
 
 void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out, const KDColor * palette) {
+  switch (tile.encoding) {
+    case Encoding::Yuv420:
+    case Encoding::Yuv420Lz4:
+      ExpandYuvRow(tile, pixels, row, out);
+      return;
+    case Encoding::Rgb565:
+    case Encoding::Rgb565Lz4:
+      ExpandRgbRow(tile, pixels, row, out);
+      return;
+    default:
+      ExpandIndexedRow(tile, pixels, row, out, palette);
+      return;
+  }
+}
+
+void ExpandRows(const Tile & tile, const uint8_t * pixels, int first, int count, KDColor * out,
+                const KDColor * palette) {
+  int outWidth = tile.scale2 ? 2 * tile.width : tile.width;
+  int r = first;
   if (tile.encoding == Encoding::Yuv420 || tile.encoding == Encoding::Yuv420Lz4) {
-    ExpandYuvRow(tile, pixels, row, out);
-    return;
-  }
-  int width = tile.width;
-  for (int i = 0; i < width; i++) {
-    KDColor color;
-    if (tile.encoding == Encoding::Rgb565 || tile.encoding == Encoding::Rgb565Lz4) {
-      color = KDColor::RGB16(get16(pixels + 2 * (row * width + i)));
-    } else {
-      uint8_t index = pixels[row * width + i];
-      color = palette != nullptr ? palette[index] : PaletteColor(index);
+    // Lignes paires et impaires deux par deux (même chrominance)
+    int lineStride = tile.scale2 ? 2 * outWidth : outWidth;
+    for (; r % 2 == 0 && r + 1 < first + count; r += 2) {
+      KDColor * out1 = out + lineStride;
+      ExpandYuvRowPair(tile, pixels, r, out, out1);
+      if (tile.scale2) {
+        memcpy(out + outWidth, out, outWidth * sizeof(KDColor));
+        memcpy(out1 + outWidth, out1, outWidth * sizeof(KDColor));
+      }
+      out += 2 * lineStride;
     }
+  }
+  for (; r < first + count; r++) {
+    ExpandRow(tile, pixels, r, out, palette);
     if (tile.scale2) {
-      out[2 * i] = color;
-      out[2 * i + 1] = color;
+      memcpy(out + outWidth, out, outWidth * sizeof(KDColor));
+      out += 2 * outWidth;
     } else {
-      out[i] = color;
+      out += outWidth;
     }
   }
+}
+
+bool DirectRgb565(const Tile & tile, const uint8_t * pixels) {
+  return !tile.scale2 && (tile.encoding == Encoding::Rgb565 || tile.encoding == Encoding::Rgb565Lz4)
+      && (reinterpret_cast<uintptr_t>(pixels) & 1) == 0;
 }
 
 KDColor PaletteColor(uint8_t index) {
@@ -337,6 +488,11 @@ void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t
   put32(out + 33, stats.skipped());
   put32(out + 37, stats.decodeMicrosPerImage());
   put32(out + 41, stats.drawMicrosPerImage());
+  put32(out + 45, UsbMicrosPerImage(usbBusyMs, stats.images()));
+}
+
+uint32_t UsbMicrosPerImage(uint32_t usbBusyMs, uint32_t images) {
+  return images == 0 ? 0 : static_cast<uint32_t>(usbBusyMs * 1000ULL / images);
 }
 
 /* ---------- Catalogue ---------- */

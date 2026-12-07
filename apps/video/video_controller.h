@@ -95,7 +95,7 @@ private:
   Ion::Keyboard::Key m_okKey;
   SeekBatch m_seekBatch;
   uint64_t m_spinnerAt;        // dernière image du cercle de chargement
-  uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée
+  alignas(4) uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée (alignée : RGB565 part tel quel)
 };
 
 }

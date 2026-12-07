@@ -47,6 +47,9 @@ constexpr size_t k_maxTilePayload = 500;
  * (960 octets dans les deux cas) ; 32 × 16 en YUV 4:2:0 : 768 octets */
 constexpr int k_maxTilePixels = 32 * 30;
 constexpr int k_maxTileBytes = 960;
+/* Pixels préparés pour un envoi à l'écran (pile de drawTile, 4 Ko) : une
+ * tuile agrandie de 32 × 15 (64 × 30 = 1 920 pixels) part en une fois */
+constexpr int k_bandPixels = 2048;
 constexpr int k_screenWidth = 320;
 constexpr int k_screenHeight = 240;
 
@@ -94,6 +97,16 @@ const uint8_t * TilePixels(const Tile & tile, uint8_t * scratch, size_t scratchS
 // palette : couleurs des index (nullptr : palette fixe, PaletteColor)
 void ExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out,
                const KDColor * palette = nullptr);
+
+/* Lignes first à first + count - 1 de la tuile, à la suite dans out, prêtes
+ * pour un seul envoi à l'écran : chaque ligne fait width (ou 2 × width)
+ * pixels, et apparaît deux fois si la tuile est agrandie ×2. */
+void ExpandRows(const Tile & tile, const uint8_t * pixels, int first, int count, KDColor * out,
+                const KDColor * palette = nullptr);
+
+/* Tuile RGB565 non agrandie dont les pixels (décompressés ou bruts) sont
+ * alignés : ils partent tels quels à l'écran, sans conversion. */
+bool DirectRgb565(const Tile & tile, const uint8_t * pixels);
 
 /* Palette fixe de 256 couleurs : cube 6 × 7 × 6 (rouge, vert, bleu ;
  * index = 42 r + 6 v + b), puis 4 gris. Fixe pour ne jamais dépendre d'un
@@ -220,10 +233,13 @@ enum class EndReason : uint8_t {
 };
 
 /* BILAN (calculatrice -> Pi), §8.6 : 33 octets, puis images sautées u32
- * @33, décodage µs/image u32 @37, écran µs/image u32 @41 */
-constexpr size_t k_summarySize = 45;
+ * @33, décodage µs/image u32 @37, écran µs/image u32 @41, USB µs/image
+ * u32 @45 (service de l'USB, interruption comprise, rapporté aux images) */
+constexpr size_t k_summarySize = 49;
 void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t height,
                    uint32_t usbBusyMs, EndReason reason, uint8_t * out);
+// Temps passé à servir l'USB par image reçue (µs)
+uint32_t UsbMicrosPerImage(uint32_t usbBusyMs, uint32_t images);
 
 /* ---------- Catalogue (§8.7) ---------- */
 

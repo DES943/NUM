@@ -38,7 +38,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **`install-pi.sh`** — fait, pas encore lancé sur un Pi : paquets apt, venv, module natif, règle udev, service `num-link`, démarrage rapide ; procédure et vérifications dans `docs/pi.md`.
 
 ### P5 — Décodage vidéo plus léger sur la calculatrice
-- [ ] **Décodage plus léger** — à faire : moins de CPU, moins de chaleur, plus d'images/s.
+- [x] **Décodage plus léger** — fait, à mesurer sur la calculatrice : une tuile = un envoi à l'écran (16 fois moins d'envois), RGB565 sans conversion, YUV par paires de lignes avec `usat`, `-O2` sur la conversion et LZ4 ; sortie identique au bit près. Instructions par boucle : YUV 58 → 34 pour 2 pixels, RGB565 ×2 16 → 5. Temps de la calculatrice par image (décodage + écran + USB) dans le Bilan et la colonne « calc. » des bancs. Pas fait : ITCM (script de liens dans `ion/src/device/bootloader/`). Détails : `docs/performances.md`.
 
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.

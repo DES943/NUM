@@ -427,6 +427,7 @@ puis le Bilan de la calculatrice (« calculatrice (raison) : … »).
 | pertes   | % de tuiles perdues                                                            |
 | décodage | ms par image sur la calculatrice : LZ4, conversion des couleurs                |
 | écran    | ms par image sur la calculatrice : lignes envoyées à l'écran                   |
+| calc.    | ms par image sur la calculatrice en tout : décodage + écran + USB              |
 | USB      | % du temps de la calculatrice passé à servir l'USB                             |
 | CPU Pi   | % d'un cœur pour pi-sim, en moyenne sur l'essai                                |
 | mém      | Mo du processus pi-sim au plus (« ? » : mesure impossible ici)                 |

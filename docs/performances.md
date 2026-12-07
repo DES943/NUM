@@ -153,3 +153,98 @@ processus de conversion. Le CPU du Pi reste alors à l'envoi USB.
 - Démarrage : `systemd-analyze`, et le temps jusqu'à ce que la liste
   apparaisse dans l'app Vidéo (objectif : moins de 10 s, voir
   [pi.md](pi.md)).
+
+## P5 — Décodage sur la calculatrice
+
+Objectifs : 320x240-16bits sous 8 ms par image, 320x240-yuv420 sous
+15 ms. Avant : 9 à 17 ms et 22 à 45 ms (colonne « décodage » des bancs,
+calculatrice réelle).
+
+### Ce qui a changé
+
+1. **Une tuile, un envoi à l'écran.** Avant, chaque ligne de tuile
+   partait seule. Chaque envoi ouvre une fenêtre à l'écran : 3 commandes et
+   10 paramètres sur le bus de l'écran, pour 32 à 64 pixels. Une tuile
+   part maintenant en une fois, par bandes de 2 048 pixels au plus.
+
+   | Format | Envois par image, avant | Envois par image, après |
+   |---|---|---|
+   | 320x240-16bits | 2 400 | 160 |
+   | 320x240-yuv420 | 2 400 | 150 |
+   | 160x120 (×2) | 1 200 à 2 400 | 40 |
+   | 320x240-palette | 2 400 | 80 |
+
+2. **RGB565 non agrandi : plus de conversion.** Le bloc LZ4 est
+   décompressé dans un tampon aligné, qui part tel quel à l'écran.
+3. **Conversion sans test par pixel.** Avant, chaque pixel testait le
+   codage et l'agrandissement, puis lisait octet par octet. Maintenant il
+   y a une boucle par codage, et les pixels sont écrits deux par deux
+   (32 bits) quand l'image est agrandie.
+4. **YUV.** Deux lignes partagent leur chrominance, calculée une fois pour
+   4 pixels. La saturation se fait en une instruction `usat` avec
+   décalage (`usat r, #5, r, asr #3`), au lieu de borner à 0–255 puis
+   décaler.
+5. **`-O2`** pour la conversion (`apps/video/stream.cpp`) et pour LZ4
+   (`ion/src/external/lz4/lz4.c`) ; le reste reste en `-Os`. Le code passe
+   de 2,9 à 4,2 Ko.
+
+La sortie est identique au bit près à l'ancienne conversion. Le quiz
+`video_fast_expand_matches_reference` garde l'ancien code comme référence
+et compare : tous les codages, ×1 et ×2, avec et sans palette, bandes
+commençant sur une ligne impaire, et en YUV toutes les luminances face aux
+chrominances extrêmes.
+
+### Mesures sans calculatrice
+
+**Instructions des boucles internes**, compilées pour le Cortex-M7
+(`arm-none-eabi-g++ -mcpu=cortex-m7`, avant `-Os`, après `-O2`) :
+
+| Boucle | Avant | Après |
+|---|---|---|
+| YUV, pour 2 pixels | 58 | 34 |
+| RGB565 agrandi, par pixel | 16 | 5 |
+| Palette agrandie, par pixel | 16 | 6 |
+| RGB565 non agrandi | 16 par pixel | aucune (envoyé tel quel) |
+
+**Conversion d'une image entière sur le Mac** (sans LZ4 ni écran), en µs.
+Indicatif : le Mac n'a ni le même processeur ni le même bus que la
+calculatrice.
+
+| Format | Avant | Après | Gain |
+|---|---|---|---|
+| 320x240-16bits | 68,7 | 0,3 | (plus de conversion) |
+| 160x120-16bits | 16,8 | 3,9 | ×4,3 |
+| 320x240-yuv420 | 125,1 | 28,1 | ×4,4 |
+| 160x120-yuv420 | 29,8 | 17,4 | ×1,7 |
+| 320x240-palette | 61,8 | 16,3 | ×3,8 |
+| 160x120-palette | 14,9 | 6,1 | ×2,5 |
+
+### Pas fait
+
+- **ITCM et DTCM.** Placer la boucle chaude en ITCM demande de modifier
+  le script de liens du slot et `rt0` (`ion/src/device/bootloader/`). Ce
+  n'est pas fait, puisque rien ne doit changer dans un dossier
+  `bootloader/`. Les caches d'instructions et de données sont déjà
+  actifs, et les boucles (quelques centaines d'octets) y tiennent ; les
+  tampons sont dans la pile et l'app, en SRAM avec cache.
+- **LZ4 écrit directement à l'écran.** Impossible tel quel : LZ4 relit ce
+  qu'il vient d'écrire (références arrière), et l'écran ne se relit pas
+  vite. C'est le cas RGB565 qui s'en approche : décompression dans un
+  tampon de 960 octets, puis un seul envoi.
+- **DMA vers l'écran** : désactivé d'origine (`USE_DMA_FOR_PUSH_PIXELS 0`
+  dans le pilote) ; pas touché.
+
+### Nouveau dans le Bilan et les bancs
+
+Le BILAN fait 49 octets. Il ajoute le temps de service de l'USB par image
+(@45, en µs, interruption comprise). Le Bilan de la calculatrice affiche
+« Par image : N ms » (décodage + écran + USB), puis le détail. Les bancs
+de pi-sim ont une colonne « calc. », avec la même somme.
+
+### À mesurer sur la calculatrice
+
+`pisim library --bench --bench-formats all` (ou `stream --bench`) avant
+et après, avec la même vidéo et la même liaison. Colonnes « décodage »,
+« écran » et « calc. » : objectifs 320x240-16bits < 8 ms, 320x240-yuv420
+< 15 ms. Vérifier aussi qu'il n'y a pas de scintillement, que l'USB tient
+le débit (colonne Ko/s) et que le badge « 2x » reste propre.

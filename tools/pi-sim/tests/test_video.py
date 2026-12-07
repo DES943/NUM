@@ -145,6 +145,21 @@ def test_summary_parsing():
     assert s["reason"] == "app quittée"
     assert parse_summary(bytes(data[:32]))["reason"] is None     # ancienne calculatrice
     assert parse_summary(bytes(10)) is None
+    assert s["calc_ms"] is None and s["usb_ms"] is None
+    # 45 octets : décodage et écran ; 49 : plus l'USB par image
+    data += (3).to_bytes(4, "little") + (4200).to_bytes(4, "little") + (2800).to_bytes(4, "little")
+    s = parse_summary(bytes(data))
+    assert s["skipped"] == 3 and s["decode_ms"] == 4.2 and s["usb_ms"] is None
+    assert abs(s["calc_ms"] - 7.0) < 1e-9
+    data += (1500).to_bytes(4, "little")
+    s = parse_summary(bytes(data))
+    assert s["usb_ms"] == 1.5 and abs(s["calc_ms"] - 8.5) < 1e-9
+    lines = []
+    video.print_result({"images": 1, "tiles": 1, "seconds": 1.0, "fps": 1.0, "kbps": 1.0, "summary": s},
+                       lines.append)
+    assert any("8.5 ms de calculatrice" in line and "USB 1.5 ms" in line for line in lines)
+    video.print_bench_table([{"summary": s, "format": s["format"], "source": "film"}], None, lines.append)
+    assert any(line.startswith("film") and " 8.5" in line for line in lines)
 
 
 def test_position_message():

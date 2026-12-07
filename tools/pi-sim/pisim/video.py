@@ -1328,7 +1328,8 @@ def position_message(position_s: float, duration_s, paused: bool, skipped: int =
 
 
 def parse_summary(data: bytes):
-    """BILAN de la calculatrice (33 octets ; 32 avant la raison) -> dict, ou None."""
+    """BILAN de la calculatrice -> dict, ou None. 49 octets ; 45 sans le
+    temps USB par image, 33 sans les temps, 32 avant la raison."""
     if len(data) < 32 or data[0] != SUMMARY:
         return None
     u32 = lambda o: int.from_bytes(data[o:o + 4], "little")
@@ -1342,7 +1343,13 @@ def parse_summary(data: bytes):
         "skipped": u32(33) if len(data) >= 45 else None,
         "decode_ms": u32(37) / 1000 if len(data) >= 45 else None,
         "draw_ms": u32(41) / 1000 if len(data) >= 45 else None,
+        "usb_ms": u32(45) / 1000 if len(data) >= 49 else None,
     }
+    # Temps de la calculatrice par image : décodage + écran (+ USB)
+    if result["decode_ms"] is not None:
+        result["calc_ms"] = result["decode_ms"] + result["draw_ms"] + (result["usb_ms"] or 0.0)
+    else:
+        result["calc_ms"] = None
     seconds = max(duration / 1000, 1e-6)
     result["fps"] = result["images"] / seconds
     result["kbps"] = result["bytes"] / 1024 / seconds
@@ -1797,8 +1804,9 @@ def print_result(result: dict, log) -> None:
     log(f"               tuiles perdues {s['lost']} sur {s['tiles'] + s['lost']} ({s['lost_percent']:.1f} %), "
         f"format {s['format']} ({s['width']} x {s['height']}), service USB {s['usb_percent']:.0f} % du temps")
     if s.get("decode_ms") is not None:
-        log(f"               par image : décodage {s['decode_ms']:.1f} ms, écran {s['draw_ms']:.1f} ms ; "
-            f"images sautées {s['skipped']}")
+        usb = f", USB {s['usb_ms']:.1f} ms" if s.get("usb_ms") is not None else ""
+        log(f"               par image : {s['calc_ms']:.1f} ms de calculatrice (décodage {s['decode_ms']:.1f} ms, "
+            f"écran {s['draw_ms']:.1f} ms{usb}) ; images sautées {s['skipped']}")
 
 
 def wait_connected(link, session, log, timeout=30.0) -> bool:
@@ -1844,13 +1852,14 @@ def run_stream(link, session, log, fmt_name, delta=False, fps=30, duration=None,
 def print_bench_table(rows, link, log) -> None:
     """Tableau des bancs (stream --bench, library --bench), chiffres de la
     calculatrice ; « sautées » : images de la source pas envoyées (temps
-    réel), « décodage » et « écran » : ms par image reçue."""
+    réel), « décodage », « écran » et « calc. » (décodage + écran + USB) :
+    ms par image reçue."""
     log("")
     describe = getattr(link, "describe", None)
     if describe is not None:
         log(f"liaison : USB par {describe()}")
     log(f"{'source':<22}{'format':<17}{'images/s':>9}{'min':>6}{'Ko/s':>8}{'sautées':>9}{'pertes':>8}"
-        f"{'décodage':>10}{'écran':>7}{'USB':>5}{'CPU Pi':>8}{'mém':>6}{'conv':>6}")
+        f"{'décodage':>10}{'écran':>7}{'calc.':>7}{'USB':>5}{'CPU Pi':>8}{'mém':>6}{'conv':>6}")
 
     def load(r):
         u = r.get("usage") or {}
@@ -1862,15 +1871,16 @@ def print_bench_table(rows, link, log) -> None:
         source = (r.get("source") or "mire")[:21]
         if s is None:
             log(f"{source:<22}{r['format']:<17}{r['fps']:>9.1f}{'—':>6}{r['kbps']:>8.1f}"
-                f"{r.get('skipped') or 0:>9}{'—':>8}{'—':>10}{'—':>7}{'—':>5}{load(r)}   (pi-sim, pas de bilan)")
+                f"{r.get('skipped') or 0:>9}{'—':>8}{'—':>10}{'—':>7}{'—':>7}{'—':>5}{load(r)}   (pi-sim, pas de bilan)")
             continue
         skipped = s["skipped"] if s.get("skipped") is not None else (r.get("skipped") or 0)
         decode = f"{s['decode_ms']:.1f}" if s.get("decode_ms") is not None else "—"
         draw = f"{s['draw_ms']:.1f}" if s.get("draw_ms") is not None else "—"
+        calc = f"{s['calc_ms']:.1f}" if s.get("calc_ms") is not None else "—"
         log(f"{source:<22}{s['format']:<17}{s['fps']:>9.1f}{s['min_fps']:>6.1f}{s['kbps']:>8.1f}{skipped:>9}"
-            f"{s['lost_percent']:>7.1f}%{decode:>10}{draw:>7}{s['usb_percent']:>4.0f}%{load(r)}")
-    log("CPU Pi : % d'un cœur pour pi-sim (moyenne de l'essai) ; mém : Mo du processus au plus ; "
-        "conv : décodage + conversion, ms par image")
+            f"{s['lost_percent']:>7.1f}%{decode:>10}{draw:>7}{calc:>7}{s['usb_percent']:>4.0f}%{load(r)}")
+    log("calc. : ms de la calculatrice par image (décodage + écran + USB) ; CPU Pi : % d'un cœur pour "
+        "pi-sim (moyenne de l'essai) ; mém : Mo du processus au plus ; conv : décodage + conversion, ms par image")
 
 
 def check_file(path: str, fmt_name=None, log=print, dither=DEFAULT_DITHER) -> int:

@@ -806,60 +806,88 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
 }
 
 void VideoController::drawTile(const Tile & tile) {
-  /* Chronométré : décodage (LZ4, couleurs) d'un côté, envoi des lignes à
-   * l'écran de l'autre (bilan : coût de chaque format par image) */
-  uint32_t decodeCycles = 0;
-  uint32_t drawCycles = 0;
+  /* Chronométré : décodage (LZ4, couleurs) d'un côté, envoi à l'écran de
+   * l'autre (bilan : coût de chaque format par image).
+   * Une tuile part à l'écran en une fois (par bandes de k_bandPixels) :
+   * chaque envoi coûte une fenêtre (3 commandes à l'écran), une par ligne
+   * coûtait plus que les pixels eux-mêmes. RGB565 non agrandi : les pixels
+   * décompressés partent tels quels, sans passer par une conversion. */
   uint32_t mark = Ion::Timing::cycleCount();
   const uint8_t * pixels = TilePixels(tile, m_scratch, sizeof(m_scratch));
   if (pixels == nullptr) {
     return;                    // bloc LZ4 abîmé : l'ancienne tuile reste
   }
+  if ((tile.encoding == Encoding::Rgb565) && (reinterpret_cast<uintptr_t>(pixels) & 1) != 0) {
+    memcpy(m_scratch, pixels, tile.dataLength);   // brut à une adresse impaire : réaligné
+    pixels = m_scratch;
+  }
   int scale = tile.scale2 ? 2 : 1;
   KDCoordinate x = tile.x * scale;
   KDCoordinate width = tile.width * scale;
+  KDCoordinate top = tile.y * scale;
   KDCoordinate bottom = m_view.videoBottom();
+  int outRows = tile.height * scale;
+  if (top + outRows > bottom) {
+    outRows = bottom - top;    // sous le bandeau
+  }
+  if (outRows <= 0) {
+    return;
+  }
+  int sourceRows = (outRows + scale - 1) / scale;
   KDRect hole = m_view.videoHole();          // badge « 2x » : les tuiles passent autour
-  // Agrandi ×2 : la ligne et sa copie partent en un seul envoi à l'écran
-  KDColor rows[2 * k_screenWidth];
-  for (int r = 0; r < tile.height; r++) {
-    KDCoordinate y = (tile.y + r) * scale;
-    if (y >= bottom) {
-      break;                   // sous le bandeau
-    }
-    ExpandRow(tile, pixels, r, rows, m_palette.colors());
-    int count = (y + scale <= bottom) ? scale : bottom - y;
-    if (count == 2) {
-      memcpy(rows + width, rows, width * sizeof(KDColor));
-    }
+  bool inHole = !hole.isEmpty() && top < hole.y() + hole.height() && top + outRows > hole.y()
+             && x < hole.x() + hole.width() && x + width > hole.x();
+  uint32_t decodeCycles = 0;
+  uint32_t drawCycles = 0;
+  if (!inHole && DirectRgb565(tile, pixels)) {
     uint32_t decoded = Ion::Timing::cycleCount();
-    decodeCycles += decoded - mark;
-    if (!hole.isEmpty() && y < hole.y() + hole.height() && y + count > hole.y()
-        && x < hole.x() + hole.width() && x + width > hole.x()) {
-      // À gauche et à droite du badge, ligne par ligne
-      KDCoordinate leftEnd = hole.x() > x ? hole.x() : x;
-      KDCoordinate rightStart = hole.x() + hole.width() < x + width ? hole.x() + hole.width() : x + width;
-      for (int k = 0; k < count; k++) {
-        KDCoordinate line = y + k;
-        bool inHole = line >= hole.y() && line < hole.y() + hole.height();
-        if (!inHole) {
-          Ion::Display::pushRect(KDRect(x, line, width, 1), rows + k * width);
-          continue;
-        }
-        if (leftEnd > x) {
-          Ion::Display::pushRect(KDRect(x, line, leftEnd - x, 1), rows + k * width);
-        }
-        if (rightStart < x + width) {
-          Ion::Display::pushRect(KDRect(rightStart, line, x + width - rightStart, 1), rows + k * width + (rightStart - x));
+    decodeCycles = decoded - mark;
+    Ion::Display::pushRect(KDRect(x, top, width, outRows), reinterpret_cast<const KDColor *>(pixels));
+    drawCycles = Ion::Timing::cycleCount() - decoded;
+  } else {
+    alignas(4) KDColor band[k_bandPixels];
+    // Lignes de la source par bande (agrandi : chacune donne deux lignes)
+    int perBand = inHole ? 1 : k_bandPixels / (width * scale);
+    if (perBand > 1) {
+      perBand &= ~1;           // YUV : les lignes vont deux par deux (même chrominance)
+    } else {
+      perBand = 1;
+    }
+    for (int r = 0; r < sourceRows; r += perBand) {
+      int count = sourceRows - r < perBand ? sourceRows - r : perBand;
+      ExpandRows(tile, pixels, r, count, band, m_palette.colors());
+      KDCoordinate y = top + r * scale;
+      int lines = count * scale;
+      if (y + lines > top + outRows) {
+        lines = top + outRows - y;
+      }
+      uint32_t decoded = Ion::Timing::cycleCount();
+      decodeCycles += decoded - mark;
+      if (!inHole) {
+        Ion::Display::pushRect(KDRect(x, y, width, lines), band);
+      } else {
+        // À gauche et à droite du badge, ligne par ligne
+        KDCoordinate leftEnd = hole.x() > x ? hole.x() : x;
+        KDCoordinate rightStart = hole.x() + hole.width() < x + width ? hole.x() + hole.width() : x + width;
+        for (int k = 0; k < lines; k++) {
+          KDCoordinate line = y + k;
+          const KDColor * row = band + k * width;
+          if (line < hole.y() || line >= hole.y() + hole.height()) {
+            Ion::Display::pushRect(KDRect(x, line, width, 1), row);
+            continue;
+          }
+          if (leftEnd > x) {
+            Ion::Display::pushRect(KDRect(x, line, leftEnd - x, 1), row);
+          }
+          if (rightStart < x + width) {
+            Ion::Display::pushRect(KDRect(rightStart, line, x + width - rightStart, 1), row + (rightStart - x));
+          }
         }
       }
-    } else {
-      Ion::Display::pushRect(KDRect(x, y, width, count), rows);
+      mark = Ion::Timing::cycleCount();
+      drawCycles += mark - decoded;
     }
-    mark = Ion::Timing::cycleCount();
-    drawCycles += mark - decoded;
   }
-  decodeCycles += Ion::Timing::cycleCount() - mark;
   m_decodeCycles += decodeCycles;
   m_drawCycles += drawCycles;
 }

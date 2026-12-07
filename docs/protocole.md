@@ -983,6 +983,16 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   le nombre de requêtes USB, et un ÉCRIRE porte déjà 2048 octets) ; une
   trame perdue ou écrasée effacerait 4 fois plus d'image, et les tampons
   de trame des deux côtés devraient grossir d'autant.
+- **Dessin sur la calculatrice** (`VideoController::drawTile`) : une
+  tuile part à l'écran en un seul envoi (une fenêtre, puis les pixels),
+  par bandes de 2 048 pixels au plus, et non plus ligne par ligne ; chaque
+  fenêtre coûte trois commandes à l'écran. Une tuile RGB565 non agrandie,
+  décompressée dans un tampon aligné, part telle quelle, sans conversion.
+  Les autres sont converties sans test par pixel, deux pixels à la fois ;
+  en YUV, deux lignes partagent leur chrominance et la saturation est une
+  instruction `usat` avec décalage. Résultat identique au bit près (test
+  `video_fast_expand_matches_reference`). Autour du badge « 2x », le
+  dessin repasse ligne par ligne.
 - **Palette** (codages 1 et 2) : celle du dernier message PALETTE du flux ;
   sans PALETTE (le DÉBUT la remet), 256 couleurs fixes : index
   `42·r + 6·v + b` (r 0–5, v 0–6, b 0–5) pour un cube de 6 × 7 × 6
@@ -1072,7 +1082,7 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 | `0x10` DÉBUT | Pi → calculatrice | format u8, largeur u16, hauteur u16, agrandissement u8, drapeaux u8 (bit 0 delta, bit 1 boucle), images/s max u8, longueur du nom u8, nom (UTF-8 NFKD, ≤ 32 octets) |
 | `0x12` PALETTE | Pi → calculatrice | premier index u8, nombre n u8, puis n couleurs RGB565 u16 (premier + n ≤ 256 ; 100 couleurs au plus par message, donc 3 messages pour 256) ; s'applique aux tuiles qui suivent |
 | `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms), images sautées u32 (facultatif, @13) |
-| `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) ; depuis la partie 3, 45 octets : images sautées u32 @33 (selon le Pi), décodage u32 @37 et écran u32 @41 (µs par image reçue). `pi-sim` lit aussi l'ancien BILAN de 33 octets |
+| `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) ; depuis la partie 3, 45 octets : images sautées u32 @33 (selon le Pi), décodage u32 @37 et écran u32 @41 (µs par image reçue) ; 49 octets : service USB u32 @45 (µs par image reçue, interruption comprise ; décodage + écran + USB = temps de la calculatrice par image, affiché dans le Bilan et la colonne « calc. » des bancs). `pi-sim` lit aussi les BILAN de 33 et 45 octets |
 | `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) ; avec haut u16 et bas u16 (lignes de l'écran, bas exclu), seulement les tuiles de cette bande (barre de lecture cachée) ; un Pi d'avant renvoie tout l'écran |
 
 - `pi-sim` attend l'accusé de réception du DÉBUT avant la première tuile.

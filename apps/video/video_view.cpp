@@ -878,8 +878,13 @@ static void summaryText(const Status * status, SummaryText * out) {
   p[1].add("USB ").number(usb).add(" % du temps");
   // Coût par image reçue (μs -> dixièmes de ms)
   p = paragraph(k_text);
-  p[0].add("Par image : décodage ").tenths((s->decodeMicrosPerImage() + 50) / 100).add(" ms");
-  p[1].add("écran ").tenths((s->drawMicrosPerImage() + 50) / 100).add(" ms");
+  // Temps de la calculatrice par image : décodage + écran + USB (total)
+  uint32_t usbMicros = UsbMicrosPerImage(status->usbBusyMs, s->images());
+  uint32_t cpuMicros = s->decodeMicrosPerImage() + s->drawMicrosPerImage() + usbMicros;
+  p[0].add("Par image : ").tenths((cpuMicros + 50) / 100).add(" ms");
+  p[1].add("décodage ").tenths((s->decodeMicrosPerImage() + 50) / 100).add(", écran ")
+      .tenths((s->drawMicrosPerImage() + 50) / 100);
+  p[2].add("USB ").tenths((usbMicros + 50) / 100);
   if (status->hasUsage) {
     uint32_t cpu10 = status->usageCount == 0 ? 0 : status->cpuSum10 / status->usageCount;
     p = paragraph(k_text);

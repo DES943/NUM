@@ -162,7 +162,8 @@ QUIZ_CASE(video_summary_and_start) {
   quiz_assert(out[23] == 2 && out[24] == 160 && out[26] == 120);
   quiz_assert(out[28] == 0xBC && out[29] == 0x02);        // 700 ms
   quiz_assert(out[32] == 1);                              // arrêtée (STOP)
-  quiz_assert(k_summarySize == 45 && out[33] == 0 && out[37] == 0 && out[41] == 0);
+  quiz_assert(k_summarySize == 49 && out[33] == 0 && out[37] == 0 && out[41] == 0);
+  quiz_assert(out[45] == 0x30 && out[46] == 0x57 && out[47] == 0x05);   // 700 ms / 2 images = 350 000 µs
   // Images sautées (le plus grand total annoncé), temps de calcul par image
   stats.setSkipped(7);
   stats.setSkipped(3);
@@ -171,6 +172,7 @@ QUIZ_CASE(video_summary_and_start) {
   quiz_assert(stats.skipped() == 7 && out[33] == 7);
   quiz_assert(out[37] == 0xDC && out[38] == 0x05);        // 1500 µs par image (2 images)
   quiz_assert(out[41] == 0xC4 && out[42] == 0x09);        // 2500 µs
+  quiz_assert(out[45] == 0 && UsbMicrosPerImage(3, 2) == 1500 && UsbMicrosPerImage(5, 0) == 0);
   quiz_assert(strcmp(FormatName(5), "320x240-yuv420") == 0 && strcmp(FormatName(4), "160x120-yuv420") == 0);
   // DÉBUT
   uint8_t start[] = {k_start, 2, 160, 0, 120, 0, 2, 3, 30, 4, 'm', 'i', 'r', 'e'};
@@ -366,4 +368,139 @@ QUIZ_CASE(video_preparation_and_usage) {
   quiz_assert(ParseUsage(usage, sizeof(usage), &u));
   quiz_assert(u.cpu10 == 350 && u.memoryMb == 85 && u.cacheMb == 120 && u.convert10 == 123 && u.buffer10 == 30);
   quiz_assert(!ParseUsage(usage, 10, &u));
+}
+
+/* Conversion d'origine (avant l'accélération), gardée comme référence :
+ * la nouvelle doit donner les mêmes pixels, au bit près. */
+static uint8_t refClamp8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+static void referenceExpandRow(const Tile & tile, const uint8_t * pixels, int row, KDColor * out,
+                               const KDColor * palette) {
+  int width = tile.width;
+  if (tile.encoding == Encoding::Yuv420 || tile.encoding == Encoding::Yuv420Lz4) {
+    int half = width / 2;
+    const uint8_t * y = pixels + row * width;
+    const uint8_t * cb = pixels + width * tile.height + (row / 2) * half;
+    const uint8_t * cr = cb + half * (tile.height / 2);
+    for (int i = 0; i < half; i++) {
+      int d = cb[i] - 128;
+      int e = cr[i] - 128;
+      int red = (91881 * e) >> 16;
+      int green = (22554 * d + 46802 * e) >> 16;
+      int blue = (116130 * d) >> 16;
+      for (int k = 0; k < 2; k++) {
+        int luma = y[2 * i + k];
+        KDColor color = KDColor::RGB888(refClamp8(luma + red), refClamp8(luma - green), refClamp8(luma + blue));
+        if (tile.scale2) {
+          out[4 * i + 2 * k] = color;
+          out[4 * i + 2 * k + 1] = color;
+        } else {
+          out[2 * i + k] = color;
+        }
+      }
+    }
+    return;
+  }
+  for (int i = 0; i < width; i++) {
+    KDColor color;
+    if (tile.encoding == Encoding::Rgb565 || tile.encoding == Encoding::Rgb565Lz4) {
+      int at = 2 * (row * width + i);
+      color = KDColor::RGB16(static_cast<uint16_t>(pixels[at] | (pixels[at + 1] << 8)));
+    } else {
+      uint8_t index = pixels[row * width + i];
+      color = palette != nullptr ? palette[index] : PaletteColor(index);
+    }
+    if (tile.scale2) {
+      out[2 * i] = color;
+      out[2 * i + 1] = color;
+    } else {
+      out[i] = color;
+    }
+  }
+}
+
+static uint32_t sRandom = 12345;
+static uint8_t randomByte() {
+  sRandom = sRandom * 1103515245 + 12345;
+  return static_cast<uint8_t>(sRandom >> 16);
+}
+
+QUIZ_CASE(video_fast_expand_matches_reference) {
+  static constexpr Encoding k_encodings[] = {Encoding::Rgb565, Encoding::Indexed, Encoding::Yuv420};
+  static constexpr int k_sizes[][2] = {{32, 15}, {16, 15}, {32, 16}, {16, 16}, {32, 30}, {2, 2}};
+  Palette palette;
+  uint8_t colors[3 + 2 * 100] = {k_palette, 0, 100};
+  for (int i = 0; i < 200; i++) { colors[3 + i] = randomByte(); }
+  quiz_assert(palette.apply(colors, sizeof(colors)));
+  alignas(4) uint8_t pixels[k_maxTileBytes];
+  KDColor expected[2 * k_screenWidth];
+  KDColor got[2 * k_screenWidth + 1];
+  alignas(4) KDColor band[k_bandPixels];
+  for (Encoding encoding : k_encodings) {
+    for (const int * size : k_sizes) {
+      int w = size[0], h = size[1];
+      size_t bytes = TileBytes(encoding, w, h);
+      if (bytes == 0 || bytes > sizeof(pixels)) {
+        continue;
+      }
+      for (int round = 0; round < 6; round++) {
+        for (size_t i = 0; i < bytes; i++) {
+          // Extrêmes souvent (saturation), sinon au hasard
+          uint8_t v = randomByte();
+          pixels[i] = (round % 3 == 0) ? ((v & 1) ? 255 : 0) : v;
+        }
+        for (int scale2 = 0; scale2 < 2; scale2++) {
+          for (int withPalette = 0; withPalette < 2; withPalette++) {
+            const KDColor * colorsOf = withPalette ? palette.colors() : nullptr;
+            Tile tile = {0, 0, 0, 0, static_cast<uint8_t>(w), static_cast<uint8_t>(h), encoding, scale2 == 1,
+                         false, pixels, bytes};
+            int outWidth = scale2 ? 2 * w : w;
+            for (int r = 0; r < h; r++) {
+              referenceExpandRow(tile, pixels, r, expected, colorsOf);
+              // Sortie à une adresse impaire de mot (écriture de deux pixels d'un coup)
+              ExpandRow(tile, pixels, r, got + 1, colorsOf);
+              quiz_assert(memcmp(expected, got + 1, outWidth * sizeof(KDColor)) == 0);
+            }
+            // Par bandes : chaque ligne (deux fois si agrandie), à la suite
+            int perBand = k_bandPixels / (outWidth * (scale2 ? 2 : 1));
+            int count = h < perBand ? h : perBand;
+            ExpandRows(tile, pixels, 0, count, band, colorsOf);
+            for (int r = 0; r < count; r++) {
+              referenceExpandRow(tile, pixels, r, expected, colorsOf);
+              for (int k = 0; k < (scale2 ? 2 : 1); k++) {
+                const KDColor * line = band + (r * (scale2 ? 2 : 1) + k) * outWidth;
+                quiz_assert(memcmp(expected, line, outWidth * sizeof(KDColor)) == 0);
+              }
+            }
+            // Bande qui commence sur une ligne impaire (YUV : ligne seule, puis par deux)
+            if (h >= 4) {
+              ExpandRows(tile, pixels, 1, 3, band, colorsOf);
+              for (int r = 1; r < 4; r++) {
+                referenceExpandRow(tile, pixels, r, expected, colorsOf);
+                const KDColor * line = band + (r - 1) * (scale2 ? 2 : 1) * outWidth;
+                quiz_assert(memcmp(expected, line, outWidth * sizeof(KDColor)) == 0);
+              }
+            }
+            quiz_assert(DirectRgb565(tile, pixels) == (encoding == Encoding::Rgb565 && !scale2));
+          }
+        }
+      }
+    }
+  }
+  // YUV : toutes les luminances face à des chrominances extrêmes et moyennes
+  static constexpr uint8_t k_chroma[] = {0, 1, 64, 127, 128, 129, 200, 254, 255};
+  uint8_t yuv[2 * 2 + 2];
+  Tile tile = {0, 0, 0, 0, 2, 2, Encoding::Yuv420, false, false, yuv, sizeof(yuv)};
+  for (uint8_t cb : k_chroma) {
+    for (uint8_t cr : k_chroma) {
+      for (int luma = 0; luma < 256; luma += 1) {
+        yuv[0] = yuv[1] = yuv[2] = yuv[3] = static_cast<uint8_t>(luma);
+        yuv[4] = cb;
+        yuv[5] = cr;
+        referenceExpandRow(tile, yuv, 0, expected, nullptr);
+        ExpandRow(tile, yuv, 0, got);
+        quiz_assert(expected[0] == got[0] && expected[1] == got[1]);
+      }
+    }
+  }
 }

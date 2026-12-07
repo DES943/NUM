@@ -40,6 +40,8 @@ ion_src += $(addprefix ion/src/shared/, \
 )
 
 ion_src += ion/src/external/lz4/lz4.c
+# Décompression LZ4 (app Vidéo : chaque tuile) : -O2 au lieu de -Os
+$(call object_for,ion/src/external/lz4/lz4.c): SFLAGS += -O2
 
 tests_src += $(addprefix ion/test/,\
   crc32.cpp\
