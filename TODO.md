@@ -19,7 +19,11 @@ Statut : **à faire**, **en cours** ou **fait**.
   - L'entrée Flash est prête dans la table du menu mais pas affichée (P3).
 
 ### P2 — Resets
-- [ ] **Étude des resets** (partie C) — à faire : reset simple → Epsilon (slot B) ; reset + 4 → menu du bootloader ; reset + 6 → mode de secours. Résultat dans `docs/resets.md`, sans rien flasher.
+- [x] **Étude des resets** (partie C) — fait : [docs/resets.md](docs/resets.md), sans rien flasher.
+  - Sans toucher au bootloader, le reset simple affiche toujours le menu. Le plus proche : 3 + reset (puis EXE) pour Epsilon, 1 + reset pour NUM.
+  - Reset + 6 est matériel (ROM du STM32) : c'est le moyen de secours recommandé.
+  - Ne pas flasher le slot A depuis Epsilon, ni ouvrir un site NumWorks avec la calculatrice branchée.
+- [ ] **Bootloader modifié** (reset simple → Epsilon, reset + 4 → menu) — en attente d'accord, voir la section 4 de `docs/resets.md`.
 
 ### P3 — App « Flash » dans Labo
 - [ ] **Flash** — à faire : afficher l'entrée Labo > Outils > Flash (déjà dans `k_menuItems`, `visible = false`), qui met la calculatrice en mode DFU à la demande. Brancher un PC n'ouvrira alors plus ce mode tout seul. Condition : garantir d'abord un moyen de secours indépendant de NUM (reset + 6 du bootloader).
