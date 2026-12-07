@@ -228,7 +228,7 @@ la demande, en mémoire seulement. Dossiers par défaut : samples et videos
 
 - `--cache-mo N` : mémoire des vidéos converties (défaut : 200 Mo, ou le
   quart de la mémoire disponible si c'est moins).
-- `--workers N` : processus de conversion (défaut : cœurs − 1, 4 au plus ;
+- `--workers N` : processus de conversion (défaut : cœurs − 1, 3 au plus ;
   0 = un seul fil).
 - `--limiter-cpu N` : conversion N fois plus lente, pour voir ce que ferait
   un Pi Zero 2 W (6 à 10 ; défaut 1 = pas de limite).
@@ -363,7 +363,7 @@ et combien d'images/s cette machine convertit. Pas de calculatrice.
   160x120-16bits, 320x240-16bits, 320x240-yuv420, 160x120-palette).
 - `--fps N` : images/s visées (15).
 - `--seconds N` : durée convertie par mesure (10).
-- `--workers N` : processus de conversion (cœurs − 1, 4 au plus).
+- `--workers N` : processus de conversion (cœurs − 1, 3 au plus).
 - `--natif auto|oui|non`, `--profil pc|pi` : comme pour library.
 
 À la fin, un tableau compare les moteurs de tuiles Python, numpy et natif

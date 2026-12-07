@@ -302,3 +302,48 @@ def test_workers_ignore_ctrl_c_and_close_stops_them():
     cache.close()
     assert not any(p.is_alive() for p in processes)
     assert time.monotonic() - began < 2.0
+
+
+def test_chained_conversions_keep_memory_bounded(tmp_path):
+    """Plusieurs vidéos et formats à la suite (comme un banc) : aucun
+    décodeur ne reste ouvert dans le processus principal, et un second
+    tour ne fait pas monter sa mémoire (avant : ~90 Mo de plus par vidéo
+    1080p, le décodeur de l'analyse restait ouvert toute la conversion)."""
+    import gc
+    from pisim import meter
+    paths = [make_video(str(tmp_path / f"v{i}.mp4"), seconds=3, gop=20 + 25 * i, size=(640, 360))
+             for i in range(3)]
+    cache = convert.Cache(64, workers=0, log=lambda _: None)
+
+    def one_round():
+        for path in paths:
+            for name in ("320x240-16bits", "160x120-palette", "320x240-yuv420"):
+                entry, _ = cache.open(path, name, 15, True, "bayer")
+                wait(entry, lambda: entry.complete)
+                assert entry.error is None and entry.images > 0
+
+    def open_containers():
+        # Sans gc.collect() : un décodeur gardé par un cycle compterait
+        import av
+        return [o for o in gc.get_objects() if isinstance(o, av.container.InputContainer)]
+    try:
+        one_round()
+        first = meter.process_memory()
+        assert not open_containers()
+        one_round()
+        second = meter.process_memory()
+        assert not open_containers()
+    finally:
+        cache.close()
+    if first and second:
+        assert second - first < 40 * meter.MB
+
+
+def test_source_closes_its_decoder(clip):
+    from pisim.video import FileSource
+    from pisim.video import FORMATS
+    source = FileSource(clip, FORMATS["160x120-16bits"], log=lambda _: None, threads=1)
+    assert source.frame_at(0.0) is not None
+    source.close()
+    assert source._frames is None
+    source.close()                      # deux fois : rien

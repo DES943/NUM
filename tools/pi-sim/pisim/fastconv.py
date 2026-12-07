@@ -46,8 +46,9 @@ _OUT_FORMATS = {"16bits": ("rgb565le", (2,)), "yuv420": ("yuv420p", (1, 1, 1)), 
 
 def default_workers() -> int:
     """Processus de conversion : un cœur reste au fil USB (Pi Zero 2 W :
-    3 sur 4), 4 au plus."""
-    return max(1, min(4, (os.cpu_count() or 1) - 1))
+    3 sur 4), 3 au plus (chacun garde 60 à 110 Mo : mémoire bornée sous
+    600 Mo ; 3 suffisent largement, 100 i/s et plus sur un PC)."""
+    return max(1, min(3, (os.cpu_count() or 1) - 1))
 
 
 # Lissage d'une source tramée (GIF « bayer » ou Floyd-Steinberg) : la trame
@@ -466,7 +467,7 @@ def read_spool(path):
 # Un processus de conversion est remplacé après ce nombre de morceaux :
 # borne la mémoire que l'allocateur garde (fragmentation), pour ~0,5 s de
 # démarrage (Pi : 1 à 2 s) toutes les ~30 s de vidéo
-WORKER_TASKS = 16
+WORKER_TASKS = 8
 WORKER_TASKS_LEAN = 4                   # profil pi
 
 
@@ -487,6 +488,25 @@ def ping() -> int:
     from . import video  # noqa: F401
     import av  # noqa: F401
     return os.getpid()
+
+
+# Profil pi : au-delà de 1280x720 décodé par logiciel, un décodeur garde
+# ~60 Mo d'images : un seul morceau à la fois (moins de 150 Mo en tout)
+HEAVY_SOURCE_PIXELS = 1280 * 720
+
+
+def heavy_source(path) -> bool:
+    """Source plus grande que 720p sans décodeur matériel (sans rien
+    décoder ici : le processus principal du profil pi ne décode pas)."""
+    try:
+        av, container, stream = _open(path, 0)
+    except Exception:
+        return False
+    try:
+        width, height = stream.codec_context.width, stream.codec_context.height
+        return width * height > HEAVY_SOURCE_PIXELS and hardware_codec(av, stream) is None
+    finally:
+        container.close()
 
 
 def source_size(path):
@@ -562,11 +582,9 @@ def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int
         # Recadrage décidé comme pendant la lecture
         entry = convert.Converted(("profil", name), path, fmt, fps)
         probe = convert.Converter(entry, None, 0.0, 1.0, lambda _: None)
-        source = probe._source(native)
-        probe._decide_crop(source, 0.0)
-        sample = source.frame_at(0.0)
+        probe._decide_crop(convert.analyse_source(path, name))
         crop_native = entry.crop
-        crop_source = scale_crop(crop_native, sample.size, source_size(path)) if sample is not None else None
+        crop_source = entry.crop_source
         crops[name] = crop_source
         old, old_images = profile_old(path, fmt, fps, seconds, crop_native, native)
         began = time.perf_counter()

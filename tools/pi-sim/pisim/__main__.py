@@ -480,7 +480,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="mémoire des vidéos converties, en Mo (par défaut 200, ou le quart de la "
                             "mémoire disponible si c'est moins)")
     books.add_argument("--workers", type=int, default=None, metavar="N",
-                       help="processus de conversion des vidéos (par défaut : cœurs - 1, 4 au plus ; "
+                       help="processus de conversion des vidéos (par défaut : cœurs - 1, 3 au plus ; "
                             "0 : un seul fil)")
     books.add_argument("--lisser", choices=("auto", "oui", "non"), default="auto",
                        help="flou léger avant conversion, pour les sources tramées (GIF bayer) que ni LZ4 "
@@ -499,7 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
     profiling.add_argument("--fps", type=int, default=15, help="images par seconde visées (15)")
     profiling.add_argument("--seconds", type=float, default=10.0, help="durée convertie par mesure (10)")
     profiling.add_argument("--workers", type=int, default=None, metavar="N",
-                           help="processus de conversion (par défaut : cœurs - 1, 4 au plus)")
+                           help="processus de conversion (par défaut : cœurs - 1, 3 au plus)")
     preparing = sub.add_parser("prepare", parents=[dither_options, tile_options, engine_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
     preparing.add_argument("file", metavar="VIDÉO")
     preparing.add_argument("-o", "--output", metavar="FICHIER.numv",
@@ -518,7 +518,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "matériel, conversion de chaque format, mémoire, USB)")
     checking.add_argument("--seconds", type=float, default=10.0, help="durée de la vidéo de test (10)")
     checking.add_argument("--workers", type=int, default=None, metavar="N",
-                          help="processus de conversion (par défaut : cœurs - 1, 4 au plus)")
+                          help="processus de conversion (par défaut : cœurs - 1, 3 au plus)")
     checking.add_argument("--rapide", action="store_true", help="sans la mesure de conversion")
     checking.add_argument("--video", metavar="FICHIER",
                           help="mesurer la conversion sur cette vidéo au lieu d'une vidéo de test générée")

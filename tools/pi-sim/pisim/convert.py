@@ -227,6 +227,47 @@ def _smooth_filter():
     return ImageFilter.GaussianBlur(0.8)
 
 
+def analyse_source(path, fmt_name, start=0.0, stop=None, log=None):
+    """Bandes noires et trame d'une source : 8 images des 2 premières
+    secondes (à partir de start), regardées en niveaux de gris, rien de gros
+    gardé ; un seul fil de décodage. Renvoie {crop, crop_source, dithered,
+    duration}, ou None si stop() l'a interrompue. Tourne dans le fil de
+    conversion ou (profil pi) dans un processus de conversion."""
+    fmt = FORMATS[fmt_name]
+    source = FileSource(path, fmt, log or (lambda _: None), converter=NativeConverter(fmt),
+                        ffmpeg_size=(2 * fmt.width, 2 * fmt.height), threads=1)
+    samples = []
+    try:
+        duration = source.duration
+        if start > 0:
+            source.seek(start)
+        step = CROP_SAMPLE_SECONDS / 8
+        for k in range(8):
+            if stop is not None and stop():
+                return None
+            image = source.frame_at(start + k * step)
+            if image is None:
+                break
+            if not samples or image is not samples[-1][0]:
+                samples.append((image, image.convert("L")))
+    finally:
+        source.close()                  # le décodeur ne reste pas ouvert pendant la conversion
+    crop = crop_box([gray for _, gray in samples])
+    dithered = False
+    if samples:
+        scores = sorted(dither_score(gray) for _, gray in samples)
+        dithered = scores[len(scores) // 2] >= DITHER_RATIO
+    crop_source = None
+    if crop is not None and samples:
+        try:
+            crop_source = fastconv.scale_crop(crop, samples[0][0].size, fastconv.source_size(path))
+        except Exception:               # pas PyAV : recadrage par Pillow seulement
+            crop_source = None
+    del samples
+    meter.release_memory()
+    return {"crop": crop, "crop_source": crop_source, "dithered": dithered, "duration": duration}
+
+
 class Converter(threading.Thread):
     """Le fil qui remplit un Converted, à partir de start_s."""
 
@@ -302,54 +343,53 @@ class Converter(threading.Thread):
             with entry.lock:
                 entry.lock.wait(0.1)
 
-    def _source(self, native):
+    def _source(self, native, threads=0):
         fmt = self.entry.fmt
         return FileSource(self.entry.path, fmt, self.log, converter=native,
-                          ffmpeg_size=(2 * fmt.width, 2 * fmt.height))
+                          ffmpeg_size=(2 * fmt.width, 2 * fmt.height), threads=threads)
 
-    def _decide_crop(self, source, start):
-        """Bandes noires : quelques images des 2 premières secondes,
-        regardées en niveaux de gris (rien de gros n'est gardé)."""
-        samples = []
-        step = CROP_SAMPLE_SECONDS / 8
-        for k in range(8):
-            if self.stop_event.is_set():
-                return
-            image = source.frame_at(start + k * step)
-            if image is None:
-                break
-            if not samples or image is not samples[-1][0]:
-                samples.append((image, image.convert("L")))
-        self.entry.crop = crop_box([gray for _, gray in samples])
-        if samples:
-            scores = sorted(dither_score(gray) for _, gray in samples)
-            self.entry.dithered = scores[len(scores) // 2] >= DITHER_RATIO
+    def _decide_crop(self, analysis):
+        """Applique analyse_source() : bandes noires, trame, lissage."""
+        entry = self.entry
+        if analysis is None:            # arrêtée pendant l'analyse
+            return
+        if analysis["duration"] and not entry.duration:
+            entry.duration = analysis["duration"]
+        entry.crop = analysis["crop"]
+        entry.crop_source = analysis["crop_source"]
+        entry.dithered = analysis["dithered"]
         smooth = self.options["smooth"]
-        self.entry.smooth = smooth == "oui" or (smooth == "auto" and self.entry.dithered)
-        if self.entry.crop is not None and samples:
-            try:
-                self.entry.crop_source = fastconv.scale_crop(self.entry.crop, samples[0][0].size,
-                                                             fastconv.source_size(self.entry.path))
-            except Exception:           # pas PyAV : recadrage par Pillow seulement
-                self.entry.crop_source = None
-        self.entry.crop_decided = True
-        if self.entry.crop:
-            self.log(f"{self.entry.name} : bandes noires retirées, image gardée {self.entry.crop}")
-        if self.entry.smooth:
-            self.log(f"{self.entry.name} : " + ("source tramée, " if self.entry.dithered else "")
+        entry.smooth = smooth == "oui" or (smooth == "auto" and entry.dithered)
+        entry.crop_decided = True
+        if entry.crop:
+            self.log(f"{entry.name} : bandes noires retirées, image gardée {entry.crop}")
+        if entry.smooth:
+            self.log(f"{entry.name} : " + ("source tramée, " if entry.dithered else "")
                      + "lissée avant conversion")
 
     def _convert(self):
         entry = self.entry
         if not entry.crop_decided:
             # Bandes noires et trame, avant de choisir le chemin (une source
-            # tramée lissée passe par les filtres ffmpeg, GIF compris)
-            source = self._source(NativeConverter(entry.fmt))
-            if source.duration and not entry.duration:
-                entry.duration = source.duration
-            if self.start_s > 0:
-                source.seek(self.start_s)
-            self._decide_crop(source, self.start_s)
+            # tramée lissée passe par les filtres ffmpeg, GIF compris). Profil
+            # pi : dans un processus de conversion (le processus principal ne
+            # décode rien : sa mémoire reste celle du cache)
+            executor = self.cache.executor() if self.cache is not None and self.cache.lean else None
+            if executor is not None:
+                future = executor.submit(analyse_source, entry.path, entry.fmt.name, self.start_s)
+                while True:
+                    try:
+                        analysis = future.result(timeout=0.1)
+                        break
+                    except FutureTimeout:
+                        if self.stop_event.is_set():
+                            return
+            else:
+                analysis = analyse_source(entry.path, entry.fmt.name, self.start_s, self.stop_event.is_set,
+                                          self.log)
+            self._decide_crop(analysis)
+            if not entry.crop_decided:
+                return
         if fastconv.usable(entry.path, entry.smooth):
             try:
                 self._convert_chunks()
@@ -371,6 +411,8 @@ class Converter(threading.Thread):
         workers = self.cache.workers if executor is not None else 0
         if self.max_inflight is not None:
             workers = min(workers, self.max_inflight)
+        if workers > 1 and self.cache.lean and fastconv.heavy_source(entry.path):
+            workers = 1                 # profil pi : un seul gros décodeur à la fois
         entry.workers = workers
         number = int(round(start * fps))
         with entry.lock:
@@ -492,9 +534,14 @@ class Converter(threading.Thread):
             entry.converted_ms = int(entry.duration * 1000)
 
     def _convert_frames(self):
+        source = self._source(NativeConverter(self.entry.fmt))
+        try:
+            self._convert_source(source)
+        finally:
+            source.close()
+
+    def _convert_source(self, source):
         entry, fmt, fps = self.entry, self.entry.fmt, self.entry.fps
-        native = NativeConverter(fmt)
-        source = self._source(native)
         if source.duration and not entry.duration:
             entry.duration = source.duration
         start = self.start_s

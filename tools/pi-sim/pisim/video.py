@@ -1041,11 +1041,14 @@ class FileSource:
     octets)."""
 
     def __init__(self, path: str, fmt: Format, log=print, dither=DEFAULT_DITHER, adaptive=True, raw=False,
-                 converter=None, ffmpeg_size=None):
+                 converter=None, ffmpeg_size=None, threads=0):
         """converter : autre conversion des images (convert.NativeConverter :
         image Pillow à peine réduite, pour recadrer ensuite) ; ffmpeg_size :
-        taille des images que ffmpeg produit (par défaut celle du format)."""
+        taille des images que ffmpeg produit (par défaut celle du format) ;
+        threads : fils de décodage PyAV (0 : autant que de cœurs ; chacun
+        garde ses images, ~8 Mo par fil en 1080p)."""
         self.fmt = fmt
+        self._threads = threads
         self.name = display_name(path)[:32]
         if converter is not None:
             self._converter = converter
@@ -1066,9 +1069,20 @@ class FileSource:
                 pass
         self._open(0.0)
 
+    def close(self):
+        """Ferme le décodeur tout de suite. Le générateur et la source se
+        tiennent l'un l'autre (cycle) : sans cela le conteneur PyAV, ses
+        fils de décodage et leurs images (~90 Mo pour une source 1080p)
+        restaient jusqu'au passage du ramasse-miettes."""
+        frames, self._frames = self._frames, None
+        self._current = self._next = self._converted = None
+        if frames is not None:
+            frames.close()
+
     def _open(self, start: float):
         path = self._path
         lower = path.lower()
+        self.close()
         self._start = start
         if os.path.isdir(path):
             self.decoder = "Pillow (dossier)"
@@ -1147,6 +1161,8 @@ class FileSource:
                 with d.av.open(path) as container:
                     stream = container.streams.video[0]
                     stream.thread_type = "AUTO"
+                    if self._threads:
+                        stream.codec_context.thread_count = self._threads
                     if container.duration:
                         self.duration = container.duration / 1_000_000
                     if start > 0:

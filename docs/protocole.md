@@ -1306,7 +1306,7 @@ fil USB :
   restent en Python la découpe en tuiles et la comparaison delta (LZ4 en
   C).
 - **Plusieurs processus** (`--workers N`, par défaut le nombre de cœurs
-  moins un, 4 au plus : 3 sur un Pi Zero 2 W ; `0` : un seul fil) : la
+  moins un, 3 au plus : 3 sur un Pi Zero 2 W ; `0` : un seul fil) : la
   vidéo est coupée en morceaux qui commencent sur une image clé de la
   source (première image clé à 2 s au moins de la précédente, trouvée par
   un seek sans décoder ; sinon chaque processus décoderait aussi tout ce

@@ -376,3 +376,57 @@ processus, en parallèle.
 l'enregistrement d'écran en 320x240, ≥ 16 i/s sur les GIF en palette, et
 aucun écran de préparation quand la conversion va plus vite que la
 lecture.
+
+## Mémoire bornée (point 2)
+
+### Constaté sous Windows
+
+La mémoire de pi-sim montait de 207 à 1 201 Mo au fil d'un
+`library --bench` (puis redescendait à 280), et restait à 586–727 Mo en
+simple lecture.
+
+### Cause principale : le décodeur de l'analyse restait ouvert
+
+Avant de convertir, pi-sim regarde 8 images (bandes noires, trame). Le
+générateur de `FileSource` et la source se tiennent l'un l'autre (cycle) :
+le conteneur PyAV restait ouvert pendant toute la conversion, jusqu'au
+passage du ramasse-miettes, avec un fil de décodage par cœur et leurs
+images. Cela fait ~90 Mo de plus par vidéo et par format pour une source
+1080p.
+
+### Corrections
+
+- `FileSource.close()` ferme le décodeur ; l'analyse (`analyse_source`)
+  le ferme dès ses 8 images lues, avec un seul fil de décodage.
+- Profil pi : l'analyse tourne dans un processus de conversion. Le
+  processus principal ne décode plus rien (35 à 60 Mo).
+- 3 processus de conversion au plus par défaut (4 avant), recyclés tous
+  les 8 morceaux (16 avant). 3 suffisent largement : plus de 100 i/s
+  converties sur un PC.
+- Profil pi, source plus grande que 720p décodée par logiciel : un seul
+  morceau à la fois (un décodeur 1080p garde ~60 Mo d'images).
+
+### Mesures sur Mac (moteur numpy, 3 vidéos × 6 formats à la suite)
+
+Conversion enchaînée comme un banc (6 s de lecture simulée par essai) :
+enregistrement d'écran 1080p, film 720p, GIF. Mémoire du processus
+principal + processus de conversion (macOS : empreinte physique).
+
+| | Avant | Après |
+|---|---|---|
+| Par défaut, pic | 1 108 Mo | 532 Mo |
+| Par défaut, processus principal à la fin | 672 Mo | 223 à 267 Mo |
+| `--profil pi`, pic, sources jusqu'à 720p | — | 131 à 150 Mo |
+| `--profil pi`, pic, source 1080p (logiciel) | 318 Mo | 172 à 176 Mo |
+| `--profil pi`, processus principal | 135 à 170 Mo | 35 à 62 Mo |
+
+Avec une source 1080p en profil pi, les deux processus de conversion
+gardent ~60 Mo chacun une fois au repos : c'est la mémoire que
+l'allocateur de macOS ne rend pas. Sur le Pi, `malloc_trim` rend
+davantage, et le H.264 y est décodé par le matériel : à mesurer.
+
+Test : `tests/test_fastconv.py::test_chained_conversions_keep_memory_bounded`.
+Il enchaîne 3 vidéos et 3 formats, deux fois. Aucun conteneur PyAV ne doit
+rester ouvert, et le second tour ne doit pas monter de plus de 40 Mo
+(l'ancien code échoue).
+

@@ -42,7 +42,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 
 ### P9 — Retours de tests de 688549e57
 - [x] **Images sautées sans raison** (1) — fait : coût moyen sur la dernière seconde, écart qui redescend d'un coup, morceaux coupés à 4 s entre images clés espacées, précalcul limité à un processus ; temps par étape dans les bancs. À mesurer sur la calculatrice : ≥ 28 i/s sur l'enregistrement d'écran en 320x240, ≥ 16 i/s sur les GIF en palette.
-- [ ] **Mémoire bornée sous Windows** (2) — à faire : pas de pic > 600 Mo par défaut, < 150 Mo avec `--profil pi`.
+- [x] **Mémoire bornée** (2) — fait : le décodeur de l'analyse (bandes noires) restait ouvert toute la conversion (~90 Mo par vidéo 1080p). Pic d'un banc enchaîné sur Mac : 1 108 → 532 Mo par défaut ; profil pi 131–150 Mo jusqu'à 720p, 176 Mo en 1080p logiciel. À mesurer sous Windows et sur le Pi.
 - [ ] **YUV 320x240 sur la calculatrice** (3) — à faire : décodage < 15 ms (mesuré 17,4 à 26,5).
 - [ ] **Format maître** (4) — à faire : 320x240 RGB565 LZ4 décodé une fois, tous les formats en dérivent.
 - [ ] **Précalcul par formats** (5) — à faire : `--precalc-format`, `--precalc-maitre`, `--precalc-all`, état dans la liste, `pisim precalc --nettoyer`.
