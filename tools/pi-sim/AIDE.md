@@ -214,8 +214,8 @@ Un cercle tourne au milieu de l'écran tant que pi-sim prépare la vidéo ou
 que la première image n'est pas arrivée.
 
 Dans les listes et les réglages (Vidéo, et partout ailleurs), une flèche
-tenue se répète comme plusieurs appuis : après 0,2 s, puis 20 fois par
-seconde.
+tenue se répète comme plusieurs appuis : après 0,2 s, puis 8 fois par
+seconde dans les apps du Labo (20 fois dans les autres).
 
 
 ### Bibliothèque
@@ -236,7 +236,16 @@ la demande, en mémoire seulement. Dossiers par défaut : samples et videos
   (GIF bayer) (auto : si la trame est détectée).
 - `--tolerance N` : une tuile presque identique à ce que montre la
   calculatrice n'est pas renvoyée (3 ; 0 = au moindre changement).
-- `--lz4 hc|rapide` : compression des tuiles (hc).
+- `--lz4 hc|rapide` : compression des tuiles (hc, niveau 9).
+- `--natif auto|oui|non` : module natif des tuiles (C), compilé tout seul
+  au premier usage sur Mac et Linux (Pi) s'il y a un compilateur, gardé
+  dans `pisim/native/build` ; sinon numpy s'il est installé, sinon Python
+  (Windows, clé portable). Même résultat, octet pour octet. auto par
+  défaut ; oui : erreur s'il ne compile pas ; non : jamais.
+- `--profil pi` : réglages du Pi Zero 2 W : cache 64 Mo, 2 processus de
+  conversion (3 en tout), recyclés tous les 4 morceaux, premier morceau
+  aussi hors du processus principal (moins de 150 Mo en tout), décodeur
+  vidéo matériel s'il existe. `--profil pc` par défaut.
 - `--bench` : essaie chaque vidéo (et sa version YUV si elle est en 16
   bits) pendant `--bench-seconds 10`, puis un tableau ;
   `--bench-formats all` ou une liste séparée par des virgules.
@@ -248,6 +257,7 @@ pisim library D:\Films
 pisim library --cache-mo 100 --limiter-cpu 8
 pisim library --bench --bench-formats all
 pisim library --workers 0
+pisim library --profil pi --natif oui
 ```
 
 
@@ -319,10 +329,17 @@ et combien d'images/s cette machine convertit. Pas de calculatrice.
 - `--fps N` : images/s visées (15).
 - `--seconds N` : durée convertie par mesure (10).
 - `--workers N` : processus de conversion (cœurs − 1, 4 au plus).
+- `--natif auto|oui|non`, `--profil pc|pi` : comme pour library.
+
+À la fin, un tableau compare les moteurs de tuiles Python, numpy et natif
+(ms de CPU par image : tuiles + LZ4 / conversion complète) et vérifie que
+leur sortie est identique. numpy est facultatif (`py -m pip install
+--user numpy`).
 
 ```
 pisim profile videos\film.mp4
 pisim profile videos\film.mp4 --formats all --fps 20
+pisim profile videos\film.mp4 --natif non
 ```
 
 

@@ -164,7 +164,7 @@ def available_memory():
 @_guarded("de la mémoire de pi-sim")
 def process_memory():
     """Mémoire utilisée par ce processus (octets) : ensemble de travail sous
-    Windows, VmRSS sous Linux, pic (ru_maxrss) sous macOS."""
+    Windows, VmRSS sous Linux, empreinte physique sous macOS."""
     try:
         if sys.platform == "win32":
             return _windows_working_set(_win32().kernel32.GetCurrentProcess())
@@ -175,14 +175,36 @@ def process_memory():
                         return int(line.split()[1]) * 1024
             return None
         if sys.platform == "darwin":
-            resident = _mach_resident_size()
-            if resident:
-                return resident
+            used = _mac_footprint(os.getpid()) or _mach_resident_size()
+            if used:
+                return used
         import resource
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         return peak if sys.platform == "darwin" else peak * 1024
     except (OSError, ValueError, AttributeError, ImportError):
         return None
+
+
+def _mac_footprint(pid):
+    """macOS : empreinte physique d'un processus (ri_phys_footprint, ce que
+    montre le Moniteur d'activité). La mémoire résidente compte aussi les
+    pages libérées que le système reprendra (souvent des centaines de Mo de
+    trop après une conversion)."""
+    import ctypes
+    import ctypes.util
+
+    class RusageInfoV2(ctypes.Structure):
+        _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in (
+            "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
+            "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime",
+            "child_user_time", "child_system_time", "child_pkg_idle_wkups", "child_interrupt_wkups",
+            "child_pageins", "child_elapsed_abstime", "diskio_bytesread", "diskio_byteswritten")]
+    libproc = ctypes.CDLL(ctypes.util.find_library("proc"))
+    info = RusageInfoV2()
+    RUSAGE_INFO_V2 = 2
+    if libproc.proc_pid_rusage(pid, RUSAGE_INFO_V2, ctypes.byref(info)) != 0:
+        return None
+    return info.phys_footprint or None
 
 
 def _mach_resident_size():
@@ -269,7 +291,8 @@ def child_usage(pid):
                 return None
             if _TIMEBASE is None:
                 _TIMEBASE = _mach_timebase()
-            return (info.total_user + info.total_system) * _TIMEBASE / 1e9, info.resident_size
+            return ((info.total_user + info.total_system) * _TIMEBASE / 1e9,
+                    _mac_footprint(pid) or info.resident_size)
     except (OSError, ValueError, AttributeError, IndexError):
         return None
     return None
@@ -347,6 +370,43 @@ class ProcessMeter:
     def describe(self) -> str:
         memory = f", mémoire {show_mb(self.memory_max / MB if self.memory_max else None)} au plus"
         return f"CPU {self.cpu_mean:.0f} % en moyenne (max {self.cpu_max:.0f} %){memory}"
+
+
+_release = None
+
+
+def release_memory() -> None:
+    """Rend au système la mémoire libérée que l'allocateur C garde (images
+    décodées, morceaux convertis : des Mo par morceau, jamais rendus sans
+    cela) : malloc_trim (Linux, glibc ; le Pi), pression mémoire (macOS),
+    _heapmin (Windows). Sans effet si l'appel n'existe pas."""
+    global _release
+    if _release is None:
+        _release = False
+        try:
+            import ctypes
+            if sys.platform.startswith("linux"):
+                libc = ctypes.CDLL(None)
+                trim = libc.malloc_trim
+                trim.argtypes, trim.restype = [ctypes.c_size_t], ctypes.c_int
+                _release = lambda: trim(0)
+            elif sys.platform == "darwin":
+                libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+                relief = libc.malloc_zone_pressure_relief
+                relief.argtypes, relief.restype = [ctypes.c_void_p, ctypes.c_size_t], ctypes.c_size_t
+                _release = lambda: relief(None, 0)
+            elif os.name == "nt":
+                crt = ctypes.CDLL("ucrtbase")
+                heapmin = crt._heapmin
+                heapmin.restype = ctypes.c_int
+                _release = heapmin
+        except (OSError, AttributeError):
+            _release = False
+    if _release:
+        try:
+            _release()
+        except Exception:
+            pass
 
 
 def default_cache_mb(limit_mb: int = 200) -> int:

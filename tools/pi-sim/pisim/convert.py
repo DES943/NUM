@@ -27,6 +27,7 @@ calculatrice, pendant la lecture.
 
 import math
 import os
+import sys
 import threading
 import time
 from collections import OrderedDict, deque
@@ -378,8 +379,8 @@ class Converter(threading.Thread):
             n1 = fastconv.first_frame_at(key, fps) if key is not None else last_n
             return max(n1, n0 + 1)
 
-        def job(n0, n1, threads):
-            return {"path": entry.path, "format": entry.fmt.name, "fps": fps, "delta": entry.delta,
+        def job(n0, n1, threads, spool=False):
+            return {"spool": self.cache.spool_path() if spool and self.cache is not None else None,"path": entry.path, "format": entry.fmt.name, "fps": fps, "delta": entry.delta,
                     "dither": entry.dither, "crop": entry.crop_source, "n0": n0, "n1": n1,
                     "threads": threads, "limit_cpu": self.limit_cpu, "smooth": entry.smooth,
                     "tolerance": self.options["tolerance"], "hc": self.options["hc"]}
@@ -401,7 +402,7 @@ class Converter(threading.Thread):
             # Les processus commencent les morceaux suivants pendant que ce fil fait le premier
             while executor is not None and number < last_n and len(inflight) < workers:
                 n1 = plan(number)
-                inflight.append((executor.submit(fastconv.convert_chunk, job(number, n1, 1)), n1))
+                inflight.append((executor.submit(fastconv.convert_chunk, job(number, n1, 1, spool=True)), n1))
                 number = n1
             emitted = [0]
 
@@ -409,12 +410,21 @@ class Converter(threading.Thread):
                 entry.add(record, bool(record[1] & 1))
                 emitted[0] += 1
                 self._wait_room()
-            result = fastconv.convert_chunk(job(*first, 0 if executor is None else 2), emit=emit,
-                                            stop=self.stop_event.is_set)
-            result["images"] = emitted[0]
-            entry.advance(int(first[1] * 1000 / fps))
-            account(result)
-            ended = result["ended"]
+            if executor is not None and self.cache.lean:
+                # Profil pi : le premier morceau aussi dans un processus de
+                # conversion (le processus principal ne garde ni décodeur ni
+                # tampons : sa mémoire reste celle du cache)
+                inflight.appendleft((executor.submit(fastconv.convert_chunk, job(*first, 1, spool=True)),
+                                     first[1]))
+                ended = False
+            else:
+                result = fastconv.convert_chunk(job(*first, 0 if executor is None else 2), emit=emit,
+                                                stop=self.stop_event.is_set)
+                result["images"] = emitted[0]
+                entry.advance(int(first[1] * 1000 / fps))
+                account(result)
+                ended = result["ended"]
+                meter.release_memory()
             while not self.stop_event.is_set() and not ended:
                 if executor is None:
                     if number >= last_n:
@@ -436,8 +446,15 @@ class Converter(threading.Thread):
                         except FutureTimeout:
                             if self.stop_event.is_set():
                                 return
-                    for record in result["records"]:
+                    records = fastconv.read_spool(result["spool"]) if result.get("spool") else result["records"]
+                    result["images"] = len(records)
+                    for record in records:
                         entry.add(record, bool(record[1] & 1))
+                        self._wait_room()       # vidéo plus grosse que le cache : on glisse
+                        if self.stop_event.is_set():
+                            return
+                    del records
+                    meter.release_memory()
                     # Le suivant part dès qu'une place se libère ; pendant la
                     # lecture, avec assez d'avance, un seul à la fois
                     while number < last_n and not self.stop_event.is_set():
@@ -448,7 +465,7 @@ class Converter(threading.Thread):
                         self._wait_room()
                         self._wait_lead(int(number * 1000 / fps))
                         n_next = plan(number)
-                        inflight.append((executor.submit(fastconv.convert_chunk, job(number, n_next, 1)), n_next))
+                        inflight.append((executor.submit(fastconv.convert_chunk, job(number, n_next, 1, spool=True)), n_next))
                         number = n_next
                 entry.advance(int(n1 * 1000 / fps))
                 account(result)
@@ -456,7 +473,8 @@ class Converter(threading.Thread):
         finally:
             probe.close()
             for future, _ in inflight:
-                future.cancel()
+                if not future.cancel():
+                    future.add_done_callback(_drop_spool)
         if self.stop_event.is_set():
             return
         if entry.duration and entry.converted_ms > entry.duration * 1000:
@@ -534,6 +552,19 @@ class Converter(threading.Thread):
         entry.convert_ms = per_image if entry.images <= 1 else 0.9 * entry.convert_ms + 0.1 * per_image
 
 
+def _drop_spool(future):
+    """Morceau abandonné (arrêt, saut) : son fichier d'images est effacé."""
+    try:
+        result = future.result()
+    except BaseException:
+        return
+    if result.get("spool"):
+        try:
+            os.unlink(result["spool"])
+        except OSError:
+            pass
+
+
 class Cache:
     """Vidéos converties, en mémoire, de la plus ancienne à la plus récente
     (lecture = la plus récente). Une seule conversion à la fois."""
@@ -553,6 +584,10 @@ class Cache:
         if unknown:
             raise TypeError(f"réglages inconnus : {sorted(unknown)}")
         self.options = dict(DEFAULT_OPTIONS, **options)
+        self._spool_dir = None
+        self._spool_count = 0
+        # Profil pi (PISIM_PROFIL=pi) : mémoire au plus juste (voir _convert_chunks)
+        self.lean = os.environ.get("PISIM_PROFIL") == "pi"
 
     def executor(self):
         """Les processus de conversion, démarrés à la première vidéo (ou par
@@ -563,9 +598,12 @@ class Cache:
             try:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
+                options = {}
+                if sys.version_info >= (3, 11):
+                    options["max_tasks_per_child"] = fastconv.WORKER_TASKS_LEAN if self.lean else fastconv.WORKER_TASKS
                 self._executor = ProcessPoolExecutor(max_workers=self.workers,
                                                      mp_context=multiprocessing.get_context("spawn"),
-                                                     initializer=fastconv.worker_init)
+                                                     initializer=fastconv.worker_init, **options)
             except (OSError, ImportError, ValueError) as error:
                 self.log(f"processus de conversion impossibles ({error}) : un seul fil")
                 self.workers = 0
@@ -709,9 +747,23 @@ class Cache:
         return f"cache : {count} vidéo{'s' if count > 1 else ''}, {self.bytes / meter.MB:.1f} Mo " \
                f"sur {self.limit_mb} Mo"
 
+    def spool_path(self) -> str:
+        """Fichier temporaire pour les images d'un morceau converti par un
+        processus (dossier du cache, effacé par close)."""
+        import tempfile
+        with self.lock:
+            if self._spool_dir is None:
+                self._spool_dir = tempfile.mkdtemp(prefix="pisim-")
+            self._spool_count += 1
+            return os.path.join(self._spool_dir, f"morceau-{self._spool_count}.bin")
+
     def close(self):
         self._stop_converter()
         self._shutdown()
+        if self._spool_dir is not None:
+            import shutil
+            shutil.rmtree(self._spool_dir, ignore_errors=True)
+            self._spool_dir = None
 
 
 class MemoryTiles(NumvTiles):

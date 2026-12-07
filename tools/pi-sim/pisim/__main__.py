@@ -378,7 +378,14 @@ def build_parser() -> argparse.ArgumentParser:
                  "par défaut), ep0 ou bulk (USB, transport forcé), tcp (simulateur)")
     usb = sub.add_parser("usb", parents=[common], help="avec la vraie calculatrice, en USB")
     usb.add_argument("--link", choices=["usb", "ep0", "bulk"], default="usb", help=LINK_HELP)
-    measure = sub.add_parser("bench", help="mesurer latence et débit de la liaison")
+    engine_options = argparse.ArgumentParser(add_help=False)
+    engine_options.add_argument("--natif", choices=("auto", "oui", "non"), default=None,
+                                help="module natif des tuiles (C, compilé au premier usage) : auto (s'il "
+                                     "compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non")
+    engine_options.add_argument("--profil", choices=("pc", "pi"), default="pc",
+                                help="pi : réglages du Pi Zero 2 W (cache 64 Mo, 2 processus de conversion, "
+                                     "décodeur matériel si présent) ; pc : par défaut")
+    measure = sub.add_parser("bench", parents=[engine_options], help="mesurer latence et débit de la liaison")
     measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp"], default="usb", help=LINK_HELP)
     measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
     measure.add_argument("--duration", type=float, default=10.0,
@@ -441,7 +448,8 @@ def build_parser() -> argparse.ArgumentParser:
     tile_options.add_argument("--lz4", choices=("hc", "rapide"), default="hc",
                               help="compression des tuiles : hc (LZ4 HC, plus lent ici, blocs plus petits, "
                                    "même vitesse sur la calculatrice ; par défaut) ou rapide")
-    books = sub.add_parser("library", parents=[link_options, video_options, dither_options, tile_options],
+    books = sub.add_parser("library", parents=[link_options, video_options, dither_options, tile_options,
+                                               engine_options],
                            help="bibliothèque de vidéos pour l'app Vidéo")
     books.add_argument("folders", nargs="*", metavar="DOSSIER",
                        help="dossiers servis (par défaut : tools/pi-sim/samples et tools/pi-sim/videos)")
@@ -462,7 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "ni le delta ne compriment : auto (si la trame est détectée, par défaut), oui, non")
     books.add_argument("--limiter-cpu", type=float, default=1.0, metavar="N",
                        help="conversion N fois plus lente, pour simuler un Pi Zero 2 W sur un PC (6 à 10)")
-    profiling = sub.add_parser("profile", help="où part le temps de conversion d'une vidéo, avant/après, "
+    profiling = sub.add_parser("profile", parents=[engine_options], help="où part le temps de conversion d'une vidéo, avant/après, "
                                                "et ce qui est jouable ici")
     profiling.add_argument("file", metavar="VIDÉO")
     profiling.add_argument("--formats", default="160x120-16bits,320x240-16bits,320x240-yuv420,160x120-palette",
@@ -471,7 +479,7 @@ def build_parser() -> argparse.ArgumentParser:
     profiling.add_argument("--seconds", type=float, default=10.0, help="durée convertie par mesure (10)")
     profiling.add_argument("--workers", type=int, default=None, metavar="N",
                            help="processus de conversion (par défaut : cœurs - 1, 4 au plus)")
-    preparing = sub.add_parser("prepare", parents=[dither_options, tile_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
+    preparing = sub.add_parser("prepare", parents=[dither_options, tile_options, engine_options], help="convertir une vidéo en .numv (tuiles prêtes, sans décodeur)")
     preparing.add_argument("file", metavar="VIDÉO")
     preparing.add_argument("-o", "--output", metavar="FICHIER.numv",
                            help="fichier produit (par défaut : VIDÉO avec l'extension .numv)")
@@ -479,7 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
                            help="format (par défaut : celui écrit dans le nom, sinon 160x120-palette)")
     preparing.add_argument("--fps", type=int, default=15, help="images par seconde (15)")
     preparing.add_argument("--name", help="nom montré dans la liste (par défaut : celui du fichier)")
-    streaming = sub.add_parser("stream", parents=[link_options, video_options],
+    streaming = sub.add_parser("stream", parents=[link_options, video_options, engine_options],
                                help="mire animée générée (app Vidéo)")
     streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     streaming.add_argument("--bench", action="store_true", help="chaque format pendant 10 s, puis un tableau")
@@ -497,7 +505,37 @@ def main(argv=None) -> int:
         return 130
 
 
+def _apply_engine(args) -> None:
+    """--natif et --profil : avant toute conversion (les processus de
+    conversion héritent de PISIM_NATIF)."""
+    from . import native
+    if getattr(args, "profil", "pc") == "pi":
+        apply_pi_profile(args)
+    if getattr(args, "natif", None):
+        try:
+            native.set_preference(args.natif)
+        except native.NativeUnavailable as e:
+            raise SystemExit(f"--natif oui : module natif indisponible ({e})")
+    if hasattr(args, "natif"):
+        _log(native.describe())
+
+
+def apply_pi_profile(args) -> None:
+    """--profil pi : mémoire bornée (< 150 Mo en tout) et 3 processus au
+    plus sur le Pi Zero 2 W (512 Mo, 4 cœurs A53)."""
+    os.environ["PISIM_PROFIL"] = "pi"
+    if getattr(args, "cache_mo", None) is None and hasattr(args, "cache_mo"):
+        args.cache_mo = PI_CACHE_MB
+    if getattr(args, "workers", None) is None and hasattr(args, "workers"):
+        args.workers = PI_WORKERS
+
+
+PI_CACHE_MB = 64
+PI_WORKERS = 2                          # + le processus principal : 3 processus
+
+
 def _dispatch(args) -> int:
+    _apply_engine(args)
     if args.command == "library":
         return run_library(args)
     if args.command == "profile":

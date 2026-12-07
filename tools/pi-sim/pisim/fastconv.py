@@ -229,6 +229,17 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
     image dès qu'elle est prête, stop() l'interrompt)."""
     fmt = FORMATS[job["format"]]
     fps, n0, n1 = job["fps"], job["n0"], job["n1"]
+    spool = None
+    if emit is None and job.get("spool"):
+        # Processus de conversion : chaque image part dans un fichier dès
+        # qu'elle est prête, au lieu d'un gros résultat sérialisé d'un bloc
+        # (pickle d'un morceau de 10 à 30 Mo : l'allocateur gardait ces
+        # tampons, +10 Mo par morceau et par processus)
+        import pickle
+        spool = open(job["spool"], "wb")
+
+        def emit(record):
+            pickle.dump(record, spool, protocol=pickle.HIGHEST_PROTOCOL)
     times = dict.fromkeys(STAGES, 0.0)
     av, container, stream = _open(job["path"], job.get("threads", 1))
     records = []
@@ -238,7 +249,7 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
             container.seek(int(n0 / fps * 1_000_000))    # image clé qui précède
         graph = build_graph(av, stream, fmt, job["crop"], job.get("smooth", False))
         tiler = Tiler(fmt, delta=job["delta"], refresh=False, tolerance=job.get("tolerance", 0.0),
-                      measure=True, hc=job.get("hc", False))
+                      measure=True, hc=job.get("hc", False), engine=job.get("engine"))
         if tiler._lz4 is not None:
             tiler._lz4 = _TimedLz4(tiler._lz4, times)
         converter = PilConverter(fmt, job["dither"]) if _kind(fmt) == "palette" else None
@@ -292,10 +303,41 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
                 time.sleep((time.perf_counter() - began) * (limit_cpu - 1.0))
     finally:
         container.close()
+        if spool is not None:
+            spool.close()
+            from . import meter
+            meter.release_memory()          # processus de conversion : rien ne reste d'un morceau à l'autre
     # Fin : le décodeur n'a plus rien (les instants suivants montreraient la même image)
     ended = selector is not None and (selector.ended or selector.pending is None)
-    return {"records": records, "ended": ended, "n1": n1, "times": times,
+    return {"records": records, "ended": ended, "n1": n1, "times": times, "spool": job.get("spool") if spool else None,
             "decoded": selector.decoded if selector else 0, "pid": os.getpid()}
+
+
+def read_spool(path):
+    """Images écrites par un processus de conversion (puis le fichier est
+    effacé)."""
+    import pickle
+    records = []
+    try:
+        with open(path, "rb") as f:
+            while True:
+                try:
+                    records.append(pickle.load(f))
+                except EOFError:
+                    break
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    return records
+
+
+# Un processus de conversion est remplacé après ce nombre de morceaux :
+# borne la mémoire que l'allocateur garde (fragmentation), pour ~0,5 s de
+# démarrage (Pi : 1 à 2 s) toutes les ~30 s de vidéo
+WORKER_TASKS = 16
+WORKER_TASKS_LEAN = 4                   # profil pi
 
 
 def worker_init():
@@ -383,6 +425,7 @@ def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int
     log(f"{os.path.basename(path)} : {seconds:g} s à {fps} images/s ; {os.cpu_count()} cœurs, "
         f"{workers} processus de conversion")
     rows = []
+    crops = {}
     for name in formats:
         fmt = FORMATS[name]
         native = convert.NativeConverter(fmt)
@@ -394,6 +437,7 @@ def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int
         sample = source.frame_at(0.0)
         crop_native = entry.crop
         crop_source = scale_crop(crop_native, sample.size, source_size(path)) if sample is not None else None
+        crops[name] = crop_source
         old, old_images = profile_old(path, fmt, fps, seconds, crop_native, native)
         began = time.perf_counter()
         result = convert_chunk({"path": path, "format": name, "fps": fps, "delta": True, "dither": "bayer",
@@ -440,6 +484,49 @@ def profile(path, formats, fps=15, seconds=10.0, workers=None, log=print) -> int
     log("avant/après : ms par image sur un cœur (décodage compris : chaque image montrée coûte aussi les "
         "images de la source qu'elle saute) ; i/s : images converties par seconde, sur un cœur puis avec "
         "tous les processus (démarrage compris) ; il faut dépasser « besoin » pour lire sans préparation")
+    compare_engines(path, formats, fps, seconds, log, crops)
     memory = meter.process_memory()
     log(f"mémoire de pi-sim : {meter.show_mb(memory / meter.MB if memory else None)}")
     return 0
+
+
+def compare_engines(path, formats, fps, seconds, log=print, crops=None) -> list:
+    """Tableau Python / numpy / natif : même conversion (un cœur, filtres
+    ffmpeg), seul le moteur de tuiles change ; la sortie est vérifiée
+    identique. Rend les lignes (format, {moteur: (ms tuiles, ms total)})."""
+    from . import native
+    engines = ["python"]
+    if native.numpy_engine() is not None:
+        engines.append("numpy")
+    try:
+        native.native()
+        engines.append("natif")
+    except native.NativeUnavailable as e:
+        log(f"natif indisponible : {e}")
+    rows = []
+    for name in formats:
+        results, outputs = {}, {}
+        for engine in engines:
+            job = {"path": path, "format": name, "fps": fps, "delta": True, "dither": "bayer",
+                   "crop": (crops or {}).get(name), "n0": 0, "n1": int(seconds * fps), "threads": 1,
+                   "tolerance": 3.0, "hc": True, "engine": engine}
+            cpu = time.process_time()
+            result = convert_chunk(job)
+            cpu = time.process_time() - cpu
+            images = max(1, len(result["records"]))
+            t = result["times"]
+            results[engine] = ((t["tuiles"] + t["lz4"]) * 1000 / images, cpu * 1000 / images)
+            outputs[engine] = [(r[0], r[1], r[2], r[4]) for r in result["records"]]
+        same = all(outputs[e] == outputs["python"] for e in engines)
+        rows.append((name, results, same))
+    log("")
+    log("moteur de tuiles : ms de CPU par image sur un cœur (tuiles + LZ4 / conversion complète, décodage compris)")
+    log(f"{'format':<17}" + "".join(f"{e:>16}" for e in engines) + f"{'gain':>8}  sortie")
+    for name, results, same in rows:
+        cells = "".join(f"{results[e][0]:>7.2f} /{results[e][1]:>6.2f}" for e in engines)
+        best = engines[-1]
+        gain_tiles = results["python"][0] / max(results[best][0], 1e-6)
+        gain_total = results["python"][1] / max(results[best][1], 1e-6)
+        log(f"{name:<17}{cells}{gain_tiles:>5.1f}×/{gain_total:.1f}×  {'identique' if same else 'DIFFÉRENTE'}")
+    log(f"gain : {engines[-1]} face à python (tuiles / total) ; {native.describe()}")
+    return rows

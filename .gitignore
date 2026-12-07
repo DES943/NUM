@@ -41,3 +41,6 @@ tools/pi-sim/samples/.DS_Store
 
 # pi-sim portable (tools/pi-sim/build_portable.py)
 /dist/
+
+# Module natif de pi-sim compilé au premier usage (pisim/native)
+tools/pi-sim/pisim/native/build/

@@ -29,9 +29,11 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Flash** — fait : Labo > Outils > Flash ouvre le mode mise à jour (DFU, écran « MODE MISE À JOUR » : slot A, 0x90000000, webDFU, Retour, secours 6 + reset). Sans câble, le Labo attend le branchement. Brancher un PC ou le Pi n'ouvre plus ce mode : la calculatrice charge et continue. `NUM_USB_AUTO_DFU=1` rend l'ancien comportement. Inaccessible en mode examen (Labo caché, `enterFlashMode` refuse).
 
 ### P4 — pi-sim plus efficace
-- [ ] **Conversion ×2 à ×3 plus efficace** — à faire.
-- [ ] **Mémoire bornée pour le Pi** — à faire : moins de 150 Mo avec `--profil pi`.
+- [x] **Module natif des tuiles** — fait : `pisim/native` (C, compilé au premier usage, repli numpy puis Python, sortie identique), `--natif`, tableau Python / numpy / natif dans `profile`. Tuiles + LZ4 ×2,2 à ×2,4 ; conversion complète ×1,2 à ×1,7 sur Mac (le décodage et la palette Pillow ne changent pas). Mesures : `docs/performances.md`.
+- [x] **Mémoire bornée** — fait : la hausse d'un essai à l'autre venait des gros résultats sérialisés des processus de conversion ; images écrites au fil de l'eau, processus recyclés, mémoire rendue au système. `--profil pi` : 107 à 147 Mo sur Mac (pic 174) ; à mesurer sur le Pi.
+- [ ] **Décodage H.264 matériel sur le Pi** — à faire.
 - [ ] **Adaptation plus fine de la cadence** — à faire : le film 320x240 tombe au plancher de 7,5 images/s alors qu'environ 11 sont possibles.
+- [ ] **`--precalc`**, **`pisim selftest`**, **`install-pi.sh`** — à faire.
 
 ### P5 — Décodage vidéo plus léger sur la calculatrice
 - [ ] **Décodage plus léger** — à faire : moins de CPU, moins de chaleur, plus d'images/s.

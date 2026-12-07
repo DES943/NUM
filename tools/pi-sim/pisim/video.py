@@ -175,7 +175,9 @@ def _lz4():
         return None
 
 
-LZ4_HC_LEVEL = 12                       # LZ4 HC au plus fort : même décompression, blocs plus petits
+# LZ4 HC niveau 9 : même décompression ; 12 ne gagne que 0,5 % d'octets
+# pour deux fois plus de CPU (film 320x240 : 18,6 contre 18,5 Ko par image)
+LZ4_HC_LEVEL = 9
 
 
 class Tiler:
@@ -190,7 +192,8 @@ class Tiler:
     la liaison ne suit pas. hc : LZ4 HC (plus lent ici, même vitesse sur la
     calculatrice)."""
 
-    def __init__(self, fmt: Format, delta=False, refresh=True, tolerance=0.0, measure=False, hc=False):
+    def __init__(self, fmt: Format, delta=False, refresh=True, tolerance=0.0, measure=False, hc=False,
+                 engine=None):
         self.fmt = fmt
         self.delta = delta
         self.refresh = refresh          # renouvellement tournant (--delta en direct)
@@ -204,13 +207,34 @@ class Tiler:
         self._refresh = 0
         self._keyframe = True
         self._lz4 = _lz4() if fmt.lz4 else None
-        self._reference = None          # image Pillow : ce que montre la calculatrice
+        self._reference = None          # image Pillow (ou octets, moteur natif/numpy) : ce que montre la calculatrice
         self._palette_rgb = (None, None)
+        self._palette_raw = (None, None)
+        self._positions = [(x, y) for y in range(0, fmt.height, fmt.tile[1])
+                           for x in range(0, fmt.width, fmt.tile[0])]
+        self._sent_frame = None         # natif : copie de ce qui a été envoyé, tuile par tuile
+        self._known = None              # natif : 1 par tuile déjà envoyée
+        # Moteur (pisim.native) : None = Pillow, comme avant ; même sortie
+        from . import native
+        self._engine = native.engine(engine)
+        tw, th = fmt.tile
+        self._block = (max(1, tw // 4), th // next((d for d in (3, 4, 5, 2) if th % d == 0), 1))
+        if self._engine is not None and (fmt.width % self._block[0] or fmt.height % self._block[1]):
+            self._engine = None         # blocs qui ne pavent pas l'image : Pillow
+        self._kind = 2 if fmt.yuv else (0 if fmt.bpp == 2 else 1)
+        self._bands = 1 if fmt.yuv else 3
+        self._native_lz4 = self._engine is not None and self._engine.lz4_ok
+
+    @property
+    def engine_name(self) -> str:
+        return "python" if self._engine is None else self._engine.name
 
     def request_keyframe(self) -> None:
         self._keyframe = True
 
     def _compress(self, raw):
+        if self._native_lz4:
+            return self._engine.compress(raw, LZ4_HC_LEVEL if self.hc else 0)
         if self.hc:
             return self._lz4.compress(raw, store_size=False, mode="high_compression", compression=LZ4_HC_LEVEL)
         return self._lz4.compress(raw, store_size=False)
@@ -261,7 +285,29 @@ class Tiler:
                 scores.append(best)
         return scores, columns
 
+    def _palette_bytes(self, frame) -> bytes:
+        """Palette RGB888 (768 octets) des images en couleurs indexées."""
+        colors = getattr(frame, "palette", None) or fixed_palette565()
+        if self._palette_raw[0] is not colors:
+            table = b"".join(bytes(rgb_from_565(c)) for c in colors)
+            self._palette_raw = (colors, table + bytes(768 - len(table)) if len(table) < 768 else table[:768])
+        return self._palette_raw[1]
+
+    def _measure_fast(self, frame):
+        """(image à comparer, écarts par tuile ou None) avec le moteur."""
+        fmt = self.fmt
+        palette = self._palette_bytes(frame) if self._kind == 1 else None
+        if self._reference is None:
+            return self._engine.picture(frame, self._kind, fmt.width, fmt.height, palette), None
+        picture, sums = self._engine.scores(frame, self._kind, fmt.width, fmt.height, fmt.tile, self._block,
+                                            palette, self._reference)
+        if self._bands == 1:
+            return picture, sums
+        return picture, [s / self._bands for s in sums]
+
     def _raw(self, frame, x, y, w, h) -> bytes:
+        if self._engine is not None and self._engine.name == "natif":
+            return self._engine.raw(frame, self._kind, self.fmt.bpp, self.fmt.width, self.fmt.height, x, y, w, h)
         if self.fmt.yuv:
             width, height = self.fmt.width, self.fmt.height
             half = width // 2
@@ -310,8 +356,69 @@ class Tiler:
         return (self._encode(x, y, w, half, raw[:w * half])
                 + self._encode(x, y + half, w, h - half, raw[w * half:]))
 
+    def _tiles_native(self, frame):
+        """Comme tiles(), avec le module natif : détection des tuiles
+        changées, écarts, extraction et mises à jour en trois appels par
+        image (même sortie, tests/test_native.py)."""
+        fmt, eng = self.fmt, self._engine
+        tw, th = fmt.tile
+        positions = self._positions
+        count = len(positions)
+        refresh_count = max(1, count // REFRESH_SHARE)
+        picture = grid = None
+        if self.measure:
+            picture, grid = self._measure_fast(frame)
+        if self._sent_frame is None or len(self._sent_frame) != len(frame):
+            self._sent_frame = bytearray(len(frame))
+            self._known = bytearray(count)
+        flags = eng.changed(frame, self._sent_frame, self._known, self._kind, fmt.bpp, fmt.width, fmt.height,
+                            fmt.tile)
+        everything = not self.delta or self._keyframe
+        tolerance = self.tolerance
+        chosen, scores = [], []
+        for index in range(count):
+            changed = flags[index]
+            score = 255 if grid is None else grid[index]
+            if changed and grid is not None and score <= tolerance:
+                changed = False
+            rolling = self.refresh and (index - self._refresh) % count < refresh_count
+            if everything or changed or rolling:
+                chosen.append(index)
+                scores.append(score)
+        reference = self._reference if picture is not None else None
+        if not chosen:                  # rien n'a changé : une tuile quand même
+            chosen, scores = [0], [0]
+        raws = eng.commit(frame, self._sent_frame, self._known, picture if reference is not None else None,
+                          reference, self._bands, self._kind, fmt.bpp, fmt.width, fmt.height, fmt.tile, chosen)
+        if picture is not None and self._reference is None:
+            self._reference = picture
+        self._refresh = (self._refresh + refresh_count) % count
+        self._keyframe = False
+        self._frame = frame
+        encoded = []
+        self.scores = []
+        for index, raw, score in zip(chosen, raws, scores):
+            x, y = positions[index]
+            w, h = min(tw, fmt.width - x), min(th, fmt.height - y)
+            pieces = self._encode(x, y, w, h, raw)
+            encoded.extend(pieces)
+            self.scores.extend([min(255, int(math.ceil(score)))] * len(pieces))
+        return self._payloads(encoded)
+
+    def _payloads(self, encoded):
+        payloads = []
+        for i, (x, y, w, h, coding, data) in enumerate(encoded):
+            if i == len(encoded) - 1:
+                coding |= LAST_OF_IMAGE
+            payloads.append(tile_payload(self.image, self.serial, x, y, w, h, coding, data))
+            self.serial = (self.serial + 1) & 0xFFFF
+        self.image = (self.image + 1) & 0xFFFF
+        return payloads
+
     def tiles(self, frame: bytes):
         """Charges utiles des tuiles d'une image (la dernière marquée)."""
+        if self._engine is not None and self._engine.name == "natif":
+            return self._tiles_native(frame)
         tw, th = self.fmt.tile
         self._frame = frame
         chosen = []
@@ -319,10 +426,15 @@ class Tiler:
                      for x in range(0, self.fmt.width, tw)]
         refresh_count = max(1, len(positions) // REFRESH_SHARE)
         picture = grid = None
+        fast = self._engine is not None
+        columns = -(-self.fmt.width // tw)
         if self.measure:
-            picture = self._picture(frame)
-            if self._reference is not None:
-                grid, columns = self._differences(picture)
+            if fast:
+                picture, grid = self._measure_fast(frame)
+            else:
+                picture = self._picture(frame)
+                if self._reference is not None:
+                    grid, columns = self._differences(picture)
         for index, (x, y) in enumerate(positions):
             w, h = min(tw, self.fmt.width - x), min(th, self.fmt.height - y)
             raw = self._raw(frame, x, y, w, h)
@@ -333,11 +445,14 @@ class Tiler:
             # Renouvellement tournant : répare peu à peu une tuile perdue
             rolling = self.refresh and (index - self._refresh) % len(positions) < refresh_count
             if not self.delta or self._keyframe or changed or rolling:
-                chosen.append((x, y, w, h, raw, score))
                 self._sent[(x, y)] = raw
+                chosen.append((x, y, w, h, raw, score))
                 if picture is not None and self._reference is not None:
-                    box = (x, y, x + w, y + h)
-                    self._reference.paste(picture.crop(box), box)
+                    if fast:
+                        self._engine.copy_box(picture, self._reference, self.fmt.width, self._bands, x, y, w, h)
+                    else:
+                        box = (x, y, x + w, y + h)
+                        self._reference.paste(picture.crop(box), box)
         if picture is not None and self._reference is None:
             self._reference = picture
         self._refresh = (self._refresh + refresh_count) % len(positions)
@@ -349,21 +464,17 @@ class Tiler:
             chosen.append((x, y, w, h, raw, 0))
             self._sent[(x, y)] = raw
             if picture is not None and self._reference is not picture:
-                self._reference.paste(picture.crop((x, y, x + w, y + h)), (x, y))
+                if fast:
+                    self._engine.copy_box(picture, self._reference, self.fmt.width, self._bands, x, y, w, h)
+                else:
+                    self._reference.paste(picture.crop((x, y, x + w, y + h)), (x, y))
         encoded = []
         self.scores = []
         for x, y, w, h, raw, score in chosen:
             pieces = self._encode(x, y, w, h, raw)
             encoded.extend(pieces)
             self.scores.extend([min(255, int(math.ceil(score)))] * len(pieces))
-        payloads = []
-        for i, (x, y, w, h, coding, data) in enumerate(encoded):
-            if i == len(encoded) - 1:
-                coding |= LAST_OF_IMAGE
-            payloads.append(tile_payload(self.image, self.serial, x, y, w, h, coding, data))
-            self.serial = (self.serial + 1) & 0xFFFF
-        self.image = (self.image + 1) & 0xFFFF
-        return payloads
+        return self._payloads(encoded)
 
 
 # --- Sources d'images ---
