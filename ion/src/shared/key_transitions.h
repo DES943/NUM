@@ -19,7 +19,7 @@ namespace Events {
  * ne pouvait plus quitter Discussion. */
 class KeyTransitions {
 public:
-  KeyTransitions() : m_seenUp(0) {}
+  constexpr KeyTransitions() : m_seenUp(0) {}
   // Nouvel état du clavier ; renvoie les touches passées de relevée à enfoncée
   uint64_t observe(uint64_t state) {
     m_seenUp |= ~state;
@@ -42,7 +42,9 @@ class KeyRepeat {
 public:
   static constexpr uint64_t k_delayBeforeRepeat = 200;
   static constexpr uint64_t k_delayBetweenRepeat = 50;
-  KeyRepeat() : m_last(0), m_repeating(false) {}
+  /* constexpr : sKeyRepeat est un objet global, et le démarrage d'un slot
+   * (rt0.cpp) appelle abort() s'il y a le moindre constructeur statique */
+  constexpr KeyRepeat() : m_last(0), m_repeating(false) {}
   // Une nouvelle touche vient d'être rapportée
   void keyReported(uint64_t now) {
     m_last = now;

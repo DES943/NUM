@@ -70,6 +70,8 @@ Apps register through their own `Makefile`: `apps += Ns::App`, `app_headers`, `a
 
 There is **no dynamic allocation on device**. Large buffers live inside app objects or snapshots.
 
+There are **no static C++ constructors on device**: the slot's `start()` (`ion/src/device/bootloader/boot/rt0.cpp`) calls `abort()` if `.init_array` is not empty, so the calculator goes straight back to the bootloader. The simulator does not catch this. A global object needs a `constexpr` constructor, or must be a function-local static. `scripts/build-device.sh` refuses such an image.
+
 ### In-place editing and the Grapheur app (`apps/graph/`)
 
 - Expressions are edited **in place**, as in Epsilon, not in a box at the bottom. `InputViewController::edit(..., inPlaceFrame, background)` shows the modal `ExpressionField` exactly over that rectangle (`ExpressionField::setInPlaceStyle`). `ExpressionModelListController::inPlaceEditionFrame()` gives the selected cell; Solver and Graph override it to line the field up with the text.

@@ -29,6 +29,20 @@ if [ ! -f "$BIN" ]; then
   exit 1
 fi
 
+# Le démarrage d'un slot (ion/src/device/bootloader/boot/rt0.cpp) appelle
+# abort() s'il existe un constructeur statique C++ : la calculatrice revient
+# aussitôt au bootloader. Le simulateur ne le voit pas, on vérifie ici.
+ELF="${BIN%.bin}.elf"
+START=$(arm-none-eabi-nm "$ELF" | awk '$3=="_init_array_start"{print $1}')
+END=$(arm-none-eabi-nm "$ELF" | awk '$3=="_init_array_end"{print $1}')
+if [ -z "$START" ] || [ "$START" != "$END" ]; then
+  echo "ERREUR : $ELF a des constructeurs statiques (_init_array $START..$END)," >&2
+  echo "le slot A reviendrait au bootloader au démarrage. Coupables :" >&2
+  arm-none-eabi-nm -C "$ELF" | grep "_GLOBAL__sub_I" >&2 || true
+  echo "Rendre leur constructeur constexpr (ou en faire un static local)." >&2
+  exit 1
+fi
+
 echo "==> Copie dans $DEST"
 rm -rf "$DEST" && mkdir -p "$DEST"
 cp "$BIN" "$DEST/"
