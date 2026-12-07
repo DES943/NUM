@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import time
 import unicodedata
+from collections import deque
 
 from .meter import show_mb
 
@@ -68,7 +69,10 @@ USAGE_PERIOD = 0.5              # s entre deux CONSO
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
 MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
 STRIDE_STEP = 0.125             # paliers de l'écart entre deux images envoyées (en images de la source)
-STRIDE_DOWN_PERIOD = 0.5        # s entre deux remontées d'un palier
+STRIDE_DOWN_PERIOD = 0.5        # s au moins entre deux baisses de l'écart
+COST_WINDOW = 1.0               # s : le coût d'une image est la moyenne de la dernière seconde
+# (une image clé ou un à-coup du système ne fait pas monter l'écart à lui seul)
+STRIDE_DOWN_MARGIN = 1.15       # l'écart baisse quand le coût moyen laisse 15 % de marge
 # Adaptation au débit : d'abord moins d'images par seconde, par paliers fins
 # (une sur 1,125, 1,25… : l'écart suit le coût mesuré d'une image), jusqu'à
 # ADAPT_MIN_FPS ; ensuite la qualité baisse : les
@@ -85,6 +89,41 @@ def stride_for(ratio: float, margin: float = 1.05) -> float:
     5 % de marge, entre 1 et MAX_STRIDE."""
     steps = math.ceil(ratio * margin / STRIDE_STEP - 1e-9)
     return min(float(MAX_STRIDE), max(1.0, steps * STRIDE_STEP))
+
+
+def new_stages() -> dict:
+    """Temps passé par étape de l'envoi, en secondes cumulées : source
+    (tuiles de l'image : lecture du cache, du .numv ou conversion en
+    direct), palette, link (attente de place dans la file de la liaison),
+    send (envoi des tuiles, palette et attente comprises), pump (service
+    de la liaison), idle (attente de l'instant de l'image suivante) ; late :
+    retard cumulé au moment d'envoyer ; resets : reprises après trop de
+    retard (images sautées d'un coup, hors écart régulier)."""
+    return {"images": 0, "source": 0.0, "palette": 0.0, "link": 0.0, "send": 0.0, "pump": 0.0,
+            "idle": 0.0, "late": 0.0, "late_max": 0.0, "resets": 0}
+
+
+def stage_report(stages) -> dict:
+    """Les étapes en ms par image envoyée (late_max en ms, resets en nombre)."""
+    count = max(1, stages["images"])
+    report = {key: stages[key] * 1000 / count for key in ("source", "palette", "link", "send", "pump", "idle", "late")}
+    report["late_max"] = stages["late_max"] * 1000
+    report["resets"] = stages["resets"]
+    report["images"] = stages["images"]
+    return report
+
+
+def stage_text(report) -> str:
+    """« source 0.4 ms, envoi 1.2 (liaison 0.0, palette 0.0), service 0.3,
+    libre 31.0 ; retard 2.1 ms (max 40), 0 reprise » : où passe le temps
+    de pi-sim, par image envoyée."""
+    if not report or not report.get("images"):
+        return ""
+    resets = report["resets"]
+    return (f"source {report['source']:.1f} ms, envoi {report['send']:.1f} (liaison {report['link']:.1f}, "
+            f"palette {report['palette']:.1f}), service {report['pump']:.1f}, libre {report['idle']:.1f} ; "
+            f"retard {report['late']:.1f} ms (max {report['late_max']:.0f}), "
+            f"{resets} reprise{'s' if resets > 1 else ''}")
 
 
 def stride_text(stride) -> str:
@@ -1387,6 +1426,7 @@ class Streamer:
         self._usage_sums = [0.0, 0.0, 0]    # conversion ms, avance s, échantillons
         self._ahead_min = None
         self._source_ms = None          # payloads_at d'une source convertie en direct (ms, moyenne)
+        self.stages = new_stages()      # temps par étape (s, cumulés), voir stage_report()
 
     def pump(self):
         self.link.poll()
@@ -1464,15 +1504,23 @@ class Streamer:
         return True
 
     def send_payloads(self, payloads) -> bool:
+        stages = self.stages
         colors = getattr(self.source, "palette", None)
         if colors is not self._calc_palette and colors != self._calc_palette:
-            if not self.send_palette(colors):
+            began = time.perf_counter()
+            ok = self.send_palette(colors)
+            stages["palette"] += time.perf_counter() - began
+            if not ok:
                 return False
         for payload in payloads:
-            while self.link.queued_frames >= UPLOAD_QUEUE:
-                self.pump()
-                if not self.session.connected or self.stopped:
-                    return False
+            if self.link.queued_frames >= UPLOAD_QUEUE:
+                # La liaison ne suit pas : on attend qu'un lot parte
+                began = time.perf_counter()
+                while self.link.queued_frames >= UPLOAD_QUEUE:
+                    self.pump()
+                    if not self.session.connected or self.stopped:
+                        return False
+                stages["link"] += time.perf_counter() - began
             if not self.session.send_fast(PORT_VIDEO, payload):
                 return False
             self.tiles += 1
@@ -1540,16 +1588,18 @@ class Streamer:
         source : FrameTiles, numv.NumvTiles, ou une mire/FileSource (enveloppée)."""
         if not hasattr(source, "payloads_at"):
             source = FrameTiles(source, self.fmt, self.delta)
+        clock = time.perf_counter         # Windows (Python < 3.13) : monotonic avance par 15,6 ms
         self.source = source
         self.summary = None
+        self.stages = stages = new_stages()
         self._calc_palette = None
         if not self._send_normal(start_message(self.fmt, name, self.delta, loop, self.fps)):
             raise VideoError("DÉBUT non confirmé par la calculatrice")
         # Les tuiles attendent la confirmation du DÉBUT, qui remet à zéro les
         # comptes de la calculatrice
-        end = time.monotonic() + 3.0
+        end = clock() + 3.0
         while self.session.normal.pending and self.session.connected:
-            if time.monotonic() > end:
+            if clock() > end:
                 raise VideoError("DÉBUT non confirmé par la calculatrice")
             self.pump()
             time.sleep(0.001)
@@ -1561,7 +1611,7 @@ class Streamer:
         self.meter = ProcessMeter(children=cache.worker_pids if cache is not None else None)
         self._usage_sums, self._ahead_min, self._source_ms, self.usage = [0.0, 0.0, 0], None, None, None
         live = isinstance(source, FrameTiles) and not isinstance(source.source, TestPattern)
-        start = time.monotonic()
+        start = clock()
         last_usage = start
         media_base, media_start = 0.0, start          # temps de la vidéo = base + (maintenant - départ)
         paused_at = None
@@ -1588,7 +1638,7 @@ class Streamer:
         quality_changed = start
         if adaptive:
             source.min_change = 0
-        cost = None                     # durée moyenne de préparation + envoi d'une image (s)
+        costs = deque()                 # (instant, durée de préparation + envoi) des images de la dernière seconde
         target = None                   # instant (vidéo) de la prochaine image
 
         self.speed = 1.0
@@ -1600,7 +1650,7 @@ class Streamer:
             return media_base + (now - media_start) * speed
         try:
             while self.session.connected and not self.stopped:
-                now = time.monotonic()
+                now = clock()
                 if duration is not None and now - start >= duration:
                     break
                 # Commandes de la calculatrice
@@ -1658,37 +1708,54 @@ class Streamer:
                 if paused_at is not None or media_now < target:
                     self.pump()
                     time.sleep(0.001 if paused_at is None else 0.005)
+                    if paused_at is None:
+                        stages["idle"] += clock() - now
                     continue
-                if not regular or media_now - target > self.stride * base:
+                late = media_now - target
+                if not regular or late > self.stride * base:
+                    if regular and self.images:
+                        stages["resets"] += 1   # trop de retard : des images sautées d'un coup
                     target = media_now   # mire, ou trop de retard (reprise, disque lent) : on repart d'ici
+                    late = 0.0
+                stages["late"] += late
+                stages["late_max"] = max(stages["late_max"], late)
                 if prepares and source.error is None and (
                         not source.ready(target) or (self.images == 0 and source.ahead(target) < PREPARE_BUFFER)):
                     media_base, preparing = target, True
                     prepare_began, last_prepare = now, 0.0
                     self.preparations += 1
                     continue
-                began = time.monotonic()
+                began = clock()
                 payloads = source.payloads_at(target)
+                stages["source"] += clock() - began
                 if live and payloads:
                     # Conversion en direct : décodage + conversion + tuiles
-                    ms = (time.monotonic() - began) * 1000
+                    ms = (clock() - began) * 1000
                     self._source_ms = ms if self._source_ms is None else 0.9 * self._source_ms + 0.1 * ms
                 if payloads is None:
                     if not loop:
                         break
                     source.restart()
-                    media_base, media_start = 0.0, time.monotonic()
+                    media_base, media_start = 0.0, clock()
                     target = None
                     continue
                 if not payloads:
                     target += base       # même image qu'avant (vidéo plus lente que --fps)
                     self.pump()
                     continue
+                sending = clock()
                 if not self.send_payloads(payloads):
                     break
+                pumped = clock()
+                stages["send"] += pumped - sending
                 self.pump()
-                spent = time.monotonic() - began
-                cost = spent if cost is None else 0.8 * cost + 0.2 * spent
+                spent = clock() - began
+                stages["pump"] += clock() - pumped
+                stages["images"] += 1
+                costs.append((now, spent))
+                while len(costs) > 4 and now - costs[0][0] > COST_WINDOW:
+                    costs.popleft()
+                cost = sum(c for _, c in costs) / len(costs)
                 if regular:
                     # En 2x, une image de la source ne dure que base / speed
                     need = stride_for(cost * speed / base)
@@ -1711,10 +1778,13 @@ class Streamer:
                         source.min_change = QUALITY_STEPS[self.quality]
                         quality_changed = now
                     elif (self.quality == 0 and self.stride > 1.0
-                          and cost * speed < (self.stride - STRIDE_STEP) * base * 0.9
                           and now - stride_changed >= STRIDE_DOWN_PERIOD):
-                        self.stride = max(1.0, self.stride - STRIDE_STEP)
-                        stride_changed = now
+                        # De la marge : l'écart redescend d'un coup à ce que
+                        # permet le coût moyen (pas palier par palier)
+                        lower = stride_for(cost * speed / base, margin=STRIDE_DOWN_MARGIN)
+                        if lower < self.stride:
+                            self.stride = lower
+                            stride_changed = now
                 target += self.stride * base
                 if report and now - last_report >= 1.0:
                     span = now - last_report
@@ -1736,7 +1806,7 @@ class Streamer:
                     last_report, images_at_report, bytes_at_report = now, self.images, self.bytes
         except KeyboardInterrupt:
             interrupted = True
-        sent_seconds = time.monotonic() - start
+        sent_seconds = clock() - start
         if report:
             print()
         try:
@@ -1745,8 +1815,8 @@ class Streamer:
                 self._wait_summary(1.0)
             elif self.session.connected:
                 # Ce qui attend encore part, puis la FIN et le BILAN en retour
-                end = time.monotonic() + 2.0
-                while self.link.queued_frames and time.monotonic() < end:
+                end = clock() + 2.0
+                while self.link.queued_frames and clock() < end:
                     self.pump()
                 if self.summary is None and self._send_normal(
                         end_message(self.images, self.tiles, int(sent_seconds * 1000), self._skipped(source))):
@@ -1766,7 +1836,7 @@ class Streamer:
             "palettes": self.palettes, "skipped": self._skipped(source), "stride": self.stride,
             "quality_max": getattr(self, "quality_max", 0), "held": getattr(source, "held", 0),
             "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
-            "usage": self.usage_summary(),
+            "usage": self.usage_summary(), "stages": stage_report(stages),
         }
         self.source = None
         return result
@@ -1794,6 +1864,9 @@ def print_result(result: dict, log) -> None:
         if result.get("preparations"):
             parts.append(f"préparation {result['prepare_seconds']:.1f} s ({result['preparations']} fois)")
         log("         charge : " + ", ".join(parts))
+    stages = stage_text(result.get("stages"))
+    if stages:
+        log(f"         par image envoyée : {stages} ; écart final {stride_text(result.get('stride', 1))}")
     s = result["summary"]
     if s is None:
         log("calculatrice : pas de bilan reçu (liaison fermée ?)")
@@ -1881,6 +1954,23 @@ def print_bench_table(rows, link, log) -> None:
             f"{s['lost_percent']:>7.1f}%{decode:>10}{draw:>7}{calc:>7}{s['usb_percent']:>4.0f}%{load(r)}")
     log("calc. : ms de la calculatrice par image (décodage + écran + USB) ; CPU Pi : % d'un cœur pour "
         "pi-sim (moyenne de l'essai) ; mém : Mo du processus au plus ; conv : décodage + conversion, ms par image")
+    if any(r.get("stages") for r in rows):
+        # Où passe le temps de pi-sim (images sautées : écart régulier ou reprises après un retard)
+        log("")
+        log(f"{'pi-sim, ms par image':<39}{'source':>8}{'envoi':>7}{'liaison':>9}{'palette':>9}{'service':>9}"
+            f"{'libre':>7}{'retard':>8}{'max':>6}{'reprises':>10}{'écart':>7}{'prép.':>7}")
+        for r in rows:
+            st = r.get("stages")
+            if not st or not st.get("images"):
+                continue
+            label = f"{(r.get('source') or 'mire')[:21]:<22}{r['format']:<17}"
+            log(f"{label}{st['source']:>8.1f}{st['send']:>7.1f}{st['link']:>9.1f}{st['palette']:>9.1f}"
+                f"{st['pump']:>9.1f}{st['idle']:>7.1f}{st['late']:>8.1f}{st['late_max']:>6.0f}{st['resets']:>10}"
+                f"{stride_text(r.get('stride', 1)):>7}{r.get('prepare_seconds', 0.0):>6.1f}s")
+        log("source : tuiles de l'image (cache, .numv ou conversion en direct) ; envoi : file de la liaison "
+            "(liaison : attente de place, palette : PALETTE et son accusé) ; libre : attente de l'image suivante ; "
+            "reprises : images sautées d'un coup après un retard ; écart : une image envoyée sur « écart » ; "
+            "prép. : écran de préparation")
 
 
 def check_file(path: str, fmt_name=None, log=print, dither=DEFAULT_DITHER) -> int:

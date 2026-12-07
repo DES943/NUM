@@ -377,6 +377,69 @@ def test_realtime_regular_skipping():
     assert result["stride"] == streamer.stride
 
 
+class SpikySource:
+    """Source à 30 images/s : une image sur 30 coûte 150 ms (image clé qui
+    remplit la liaison USB), les autres 3 ms. pi-sim ne doit pas se mettre
+    à sauter des images régulièrement pour autant."""
+    frame_period = 1 / 30
+    duration = 10.0
+    palette = None
+
+    def __init__(self):
+        self.count = 0
+        self.skipped = 0
+        self.fmt = FORMATS["160x120-palette"]
+        self.tiler = video.Tiler(self.fmt)
+
+    def payloads_at(self, t):
+        self.count += 1
+        time.sleep(0.15 if self.count % 30 == 1 else 0.003)
+        return self.tiler.tiles(bytes(self.fmt.frame_size))
+
+    def request_keyframe(self):
+        pass
+
+
+def test_spikes_do_not_raise_stride():
+    wire = Wire()
+    source = SpikySource()
+    streamer = video.Streamer(wire, wire.pi, lambda _: None, source.fmt, fps=30)
+    result = streamer.run(source, "à-coups", duration=3.0, report=False)
+    # Coût moyen ~8 ms pour 33 : l'écart reste à 1 ; seules les images
+    # tombées pendant les à-coups sont sautées (reprises)
+    assert streamer.stride == 1.0
+    assert result["images"] >= 55          # sur 90 (machine chargée : quelques reprises de plus)
+    stages = result["stages"]
+    assert stages["images"] == result["images"]
+    assert stages["resets"] >= 2
+    assert stages["source"] > 3 and stages["idle"] > 10
+    assert "reprise" in video.stage_text(stages)
+
+
+def test_stride_recovers_quickly():
+    """Après un passage lent (1 s à 60 ms par image), l'écart redescend
+    à 1 en moins d'une seconde, pas palier par palier."""
+    wire = Wire()
+
+    class Slow(SpikySource):
+        def payloads_at(self, t):
+            self.count += 1
+            time.sleep(0.06 if t < 1.0 else 0.003)
+            return self.tiler.tiles(bytes(self.fmt.frame_size))
+    source = Slow()
+    streamer = video.Streamer(wire, wire.pi, lambda _: None, source.fmt, fps=30)
+    strides = []
+    original = source.payloads_at
+
+    def watch(t):
+        strides.append((t, streamer.stride))
+        return original(t)
+    source.payloads_at = watch
+    streamer.run(source, "lent puis rapide", duration=3.5, report=False)
+    assert max(s for _, s in strides) >= 1.75
+    assert all(s == 1.0 for t, s in strides if t > 2.8)
+
+
 def test_stride_steps():
     assert video.stride_for(0.5) == 1.0
     assert video.stride_for(1.0) == 1.125            # 5 % de marge

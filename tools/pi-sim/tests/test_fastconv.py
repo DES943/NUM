@@ -119,6 +119,42 @@ def test_chunks_join_like_one_run(clip):
     assert len(seen) == 10 and result["records"] == []
 
 
+def test_chunk_cut_between_sparse_keyframes(tmp_path):
+    """Une seule image clé (enregistrement d'écran) : morceaux de 4 s quand
+    même, chacun commence par une image clé du .numv, mêmes instants et
+    même image qu'en une fois."""
+    path = make_video(str(tmp_path / "ecran.mp4"), seconds=10, gop=1000)
+    probe = fastconv.KeyframeProbe(path)
+    try:
+        assert probe.next_after(fastconv.CHUNK_SECONDS) is None
+        n1, gop = fastconv.plan_chunk(0, 15, 150, 0.0, probe.next_after)
+        assert n1 == 60 and gop == 0.0
+        assert fastconv.plan_chunk(60, 15, 150, 0.0, probe.next_after) == (120, 0.0)
+        assert fastconv.plan_chunk(120, 15, 150, 0.0, probe.next_after) == (150, 0.0)
+        # Trop à décoder pour rien depuis l'image clé : on ne coupe plus
+        assert fastconv.plan_chunk(330, 1, 1000, 0.0, lambda t: None) == (1000, 0.0)
+    finally:
+        probe.close()
+    # Images clés proches : comme avant (première image clé à 2 s au moins)
+    assert fastconv.plan_chunk(0, 15, 150, 0.0, lambda t: 2.0) == (30, 2.0)
+    job = {"path": path, "format": "160x120-16bits", "fps": 15, "delta": True, "dither": "bayer",
+           "crop": None, "threads": 1}
+    whole = fastconv.convert_chunk(dict(job, n0=0, n1=150))
+    cut = fastconv.convert_chunk(dict(job, n0=60, n1=120))
+    assert [r[0] for r in cut["records"]] == [r[0] for r in whole["records"][60:120]]
+    assert cut["records"][0][1] & 1
+    # Même image : les tuiles de l'image clé du morceau coupé = l'écran
+    # entier à cet instant, reconstitué depuis le début
+    screen = {}
+    for record in whole["records"][:61]:
+        if record[1] & 1:
+            screen.clear()
+        for body in record[2]:
+            screen[(body[0] | body[1] << 8, body[2] | body[3] << 8)] = body
+    keyframe = {(b[0] | b[1] << 8, b[2] | b[3] << 8): b for b in cut["records"][0][2]}
+    assert keyframe == screen
+
+
 @pytest.mark.parametrize("name", ["160x120-16bits", "320x240-yuv420", "160x120-palette"])
 def test_hardware_path_same_output(clip, monkeypatch, name):
     """Chemin du décodeur matériel (CodecContext à part, graphe construit à

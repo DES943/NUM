@@ -170,7 +170,8 @@ class Precalc:
         entry = _DiskConverted(("précalcul", path), item.path, fmt, settings.fps, settings.delta,
                                settings.dither_name, writer, self._gate, self._stop)
         entry.duration = item.duration
-        converter = convert.Converter(entry, self.cache, 0.0, self.cache.limit_cpu, self.log)
+        converter = convert.Converter(entry, self.cache, 0.0, self.cache.limit_cpu, self.log,
+                                      max_inflight=1, inline_first=False)
         self._converter = converter
         try:
             converter.run()                 # ici, pas un fil de plus

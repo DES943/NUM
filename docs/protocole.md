@@ -1045,15 +1045,16 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
   par `--fps` (30 par défaut), images identiques sautées.
 - **Temps réel** (vraies vidéos : `video`, `library`) : l'horloge de la
   vidéo avance avec le temps réel, jamais plus lentement. `pi-sim` mesure
-  ce que coûte l'envoi d'une image (moyenne glissante : conversion, puis
-  attente de place dans la liaison) ; si c'est plus que la durée d'une
+  ce que coûte l'envoi d'une image (moyenne de la dernière seconde :
+  conversion, puis attente de place dans la liaison ; une image clé ou une
+  PALETTE seule ne compte donc que pour 1/30) ; si c'est plus que la durée d'une
   image de la source, il n'en envoie qu'**une sur n**, à intervalles
   réguliers, au lieu de prendre au hasard celle qui se trouve prête. n va
   de 1 à 10 par paliers de 1/8 (1,125, 1,25, 1,5…) : le coût mesuré + 5 %,
   arrondi au palier supérieur ; une sur 1,5 envoie 2 images sur 3, à
   l'image de la source la plus proche de chaque instant visé. n redescend
-  d'un palier au plus toutes les 0,5 s quand la liaison suit de nouveau
-  (marge de 10 %). Avant, n était entier : un film à 15 i/s dont 11
+  au plus toutes les 0,5 s, directement à ce que permet le coût mesuré
+  (marge de 15 %), quand la liaison suit de nouveau. Avant, n était entier : un film à 15 i/s dont 11
   passaient tombait à une sur 2 (7,5 i/s) ; il est maintenant à une sur
   1,5 (10 i/s). La cadence de la
   source est la plus courte durée d'image vue (GIF à 60/70 ms), `--fps`

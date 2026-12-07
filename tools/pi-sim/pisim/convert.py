@@ -230,9 +230,14 @@ def _smooth_filter():
 class Converter(threading.Thread):
     """Le fil qui remplit un Converted, à partir de start_s."""
 
-    def __init__(self, entry: Converted, cache=None, start_s=0.0, limit_cpu=1.0, log=print):
+    def __init__(self, entry: Converted, cache=None, start_s=0.0, limit_cpu=1.0, log=print,
+                 max_inflight=None, inline_first=True):
         super().__init__(daemon=True, name=f"conversion {entry.name}")
         self.entry, self.cache = entry, cache
+        # Précalcul : un morceau à la fois (les autres processus restent à
+        # la lecture) et jamais dans ce processus (pas de concurrence avec
+        # l'envoi pour le verrou de Python)
+        self.max_inflight, self.inline_first = max_inflight, inline_first
         self.start_s, self.limit_cpu, self.log = start_s, max(1.0, limit_cpu), log
         self.stop_event = threading.Event()
         self._last_key_ms = None
@@ -364,6 +369,8 @@ class Converter(threading.Thread):
         start = self.start_s
         executor = self.cache.executor() if self.cache is not None else None
         workers = self.cache.workers if executor is not None else 0
+        if self.max_inflight is not None:
+            workers = min(workers, self.max_inflight)
         entry.workers = workers
         number = int(round(start * fps))
         with entry.lock:
@@ -372,12 +379,14 @@ class Converter(threading.Thread):
         probe = fastconv.KeyframeProbe(entry.path)
         began = time.perf_counter()
 
+        gop = [start]                   # début (s) du groupe d'images du prochain morceau
+
         def plan(n0):
             """Fin du morceau qui commence à n0 : la première image clé à
-            2 s au moins (toute la fin s'il n'y en a plus)."""
-            key = probe.next_after(n0 / fps + fastconv.CHUNK_SECONDS)
-            n1 = fastconv.first_frame_at(key, fps) if key is not None else last_n
-            return max(n1, n0 + 1)
+            2 s au moins, ou 4 s plus loin si les images clés sont trop
+            espacées (fastconv.plan_chunk)."""
+            n1, gop[0] = fastconv.plan_chunk(n0, fps, last_n, gop[0], probe.next_after)
+            return n1
 
         def job(n0, n1, threads, spool=False):
             return {"spool": self.cache.spool_path() if spool and self.cache is not None else None,"path": entry.path, "format": entry.fmt.name, "fps": fps, "delta": entry.delta,
@@ -399,8 +408,10 @@ class Converter(threading.Thread):
             n1 = plan(number)
             first = (number, n1)
             number = n1
+            # Profil pi, précalcul : le premier morceau aussi dans un processus
+            inline = not (executor is not None and (self.cache.lean or not self.inline_first))
             # Les processus commencent les morceaux suivants pendant que ce fil fait le premier
-            while executor is not None and number < last_n and len(inflight) < workers:
+            while executor is not None and number < last_n and len(inflight) < workers - (0 if inline else 1):
                 n1 = plan(number)
                 inflight.append((executor.submit(fastconv.convert_chunk, job(number, n1, 1, spool=True)), n1))
                 number = n1
@@ -410,7 +421,7 @@ class Converter(threading.Thread):
                 entry.add(record, bool(record[1] & 1))
                 emitted[0] += 1
                 self._wait_room()
-            if executor is not None and self.cache.lean:
+            if not inline:
                 # Profil pi : le premier morceau aussi dans un processus de
                 # conversion (le processus principal ne garde ni décodeur ni
                 # tampons : sa mémoire reste celle du cache)

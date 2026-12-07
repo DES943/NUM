@@ -31,6 +31,13 @@ from .video import (FORMATS, LAST_OF_IMAGE, IMAGE_EXTENSIONS, PilConverter, Tile
                     decoders)
 
 CHUNK_SECONDS = 2.0
+# Images clés espacées (enregistrement d'écran : parfois une seule) : un
+# morceau est coupé à MAX_CHUNK_SECONDS même entre deux images clés, tant
+# que le processus n'a pas plus de MAX_GOP_DECODE_SECONDS à décoder pour
+# rien depuis l'image clé qui précède (sinon tout partait en un morceau,
+# converti par un seul cœur, et la lecture attendait)
+MAX_CHUNK_SECONDS = 4.0
+MAX_GOP_DECODE_SECONDS = 20.0
 STAGES = ("décodage", "filtre", "palette", "tuiles", "lz4")
 OLD_STAGES = ("décodage", "vers RGB", "recadrage", "échelle", "couleurs", "tuiles", "lz4")
 
@@ -318,6 +325,20 @@ class KeyframeProbe:
 
     def close(self):
         self.container.close()
+
+
+def plan_chunk(n0, fps, last_n, gop_start, next_key):
+    """(n1, début du groupe d'images de n1) du morceau qui commence à n0 :
+    jusqu'à la première image clé à CHUNK_SECONDS au moins (next_key(t),
+    None après la dernière), coupé à MAX_CHUNK_SECONDS si elle est plus
+    loin et que le décodage depuis gop_start (s) reste raisonnable."""
+    key = next_key(n0 / fps + CHUNK_SECONDS)
+    n_key = first_frame_at(key, fps) if key is not None else last_n
+    n_key = max(n_key, n0 + 1)
+    cut = n0 + max(1, int(round(MAX_CHUNK_SECONDS * fps)))
+    if n_key > cut and cut < last_n and n0 / fps - gop_start <= MAX_GOP_DECODE_SECONDS:
+        return cut, gop_start
+    return n_key, (key if key is not None else gop_start)
 
 
 def first_frame_at(time_s, fps) -> int:

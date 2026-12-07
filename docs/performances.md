@@ -95,7 +95,9 @@ Avant, l'écart entre deux images envoyées était entier (une sur 1, 2,
 3…). Un film à 15 i/s dont la liaison ne passait que 11 tombait donc à une
 sur 2, soit 7,5 i/s, le plancher. Maintenant l'écart va par paliers de
 1/8 : le coût mesuré d'une image, plus 5 %, arrondi au palier supérieur.
-Il ne redescend que d'un palier toutes les 0,5 s, avec 10 % de marge.
+Il redescend au plus toutes les 0,5 s, directement à ce que permet le coût
+mesuré, avec 15 % de marge (voir « Images sautées sans raison » plus bas :
+la première version ne redescendait que d'un palier à la fois).
 
 | Liaison (i/s possibles sur 15) | Avant : écart, i/s envoyées | Après : écart, i/s envoyées |
 |---|---|---|
@@ -241,10 +243,136 @@ Le BILAN fait 49 octets. Il ajoute le temps de service de l'USB par image
 « Par image : N ms » (décodage + écran + USB), puis le détail. Les bancs
 de pi-sim ont une colonne « calc. », avec la même somme.
 
-### À mesurer sur la calculatrice
+### Mesuré sur la calculatrice (Windows, bulk, version 688549e57)
+
+`library --bench`, même liaison, avant (b8b3fa53b) et après :
+
+| Vidéo, format | Avant | Après |
+|---|---|---|
+| film 160x120-16bits | 16,1 i/s | 28,6 i/s |
+| film 160x120-yuv420 | — | 29,7 i/s |
+| film 320x240-16bits | 7,2 i/s | 8,0 i/s |
+| film 320x240-16bits, décodage calculatrice | 9,3 ms | 3,0 ms (calc. total 11,9 ms) |
+| 320x240-yuv420, décodage calculatrice | — | 17,4 à 26,5 ms |
+
+L'objectif 320x240-16bits < 8 ms de décodage est atteint. Le YUV
+320x240 dépasse encore les 15 ms visés (suite au point 3, plus bas).
+
+Le reste a été validé sur la calculatrice : Flash dans le Labo (webDFU
+voit la calculatrice), plus de DFU au branchement, flèches à 125 ms,
+badge « 2x », ←/→, Bilan, pas de clignotement. `selftest` sous Windows :
+moteur numpy, décodage logiciel, 212 i/s en 160x120-16bits, 136 en
+320x240-16bits, 146 en 320x240-yuv420, 210 en 160x120-palette (4
+processus), pi-sim 97 Mo au repos. `--precalc` : 4 vidéos préparées,
+toujours prêtes après un redémarrage de pi-sim.
+
+### Ancienne consigne de mesure
 
 `pisim library --bench --bench-formats all` (ou `stream --bench`) avant
 et après, avec la même vidéo et la même liaison. Colonnes « décodage »,
 « écran » et « calc. » : objectifs 320x240-16bits < 8 ms, 320x240-yuv420
 < 15 ms. Vérifier aussi qu'il n'y a pas de scintillement, que l'USB tient
 le débit (colonne Ko/s) et que le badge « 2x » reste propre.
+
+## Images sautées sans raison (pi-sim, version 688549e57)
+
+### Constaté sur la calculatrice
+
+Ni la liaison ni la calculatrice n'étaient saturées (18 à 39 Ko/s,
+moins de 3 ms par image côté calculatrice), et la conversion allait bien
+assez vite (`selftest`), mais pi-sim sautait des images :
+
+| Cas | Avant (b8b3fa53b) | 688549e57 |
+|---|---|---|
+| enregistrement d'écran, 320x240-16bits | 28,9 i/s | 10,8 i/s, 191 sautées, conv 16,4 ms (avant 11,3) |
+| enregistrement d'écran, 320x240-palette | — | 10,8 i/s |
+| enregistrement d'écran, 160x120-palette | 29,6 i/s | 24,0 i/s |
+| GIF test, 160x120-palette | 16,6 i/s | 9,2 i/s |
+| GIF test, 320x240-palette | 15,9 i/s | 7,9 i/s |
+| lecture 320x240-16bits avec `--precalc` | — | 5,1 à 10,7 i/s, 2 à 4 écrans « Préparation », CPU jusqu'à 585 % |
+
+### Causes
+
+- **L'écart réagissait à un seul pic.** Le coût d'une image était une
+  moyenne glissante très nerveuse (20 % de la dernière image). Un seul
+  envoi lent, comme une image clé qui remplit la liaison USB, une PALETTE
+  et son accusé de réception, ou un à-coup du système, la faisait
+  dépasser la durée d'une image. L'écart montait aussitôt (dès 95 % de la
+  durée d'une image, contre 110 % avant les paliers de 1/8). Ensuite, il
+  ne redescendait que d'un palier toutes les 0,5 s : il fallait 8 s pour
+  revenir de 3 à 1, presque tout un banc de 10 s. En TCP (simulateur), ces
+  envois ne coûtent presque rien, d'où rien de visible sur Mac. Le GIF
+  boucle toutes les 2,7 s avec une PALETTE : l'écart n'avait jamais le
+  temps de redescendre.
+- **Un seul morceau pour toute la vidéo.** La conversion est découpée en
+  morceaux d'une image clé de la source à une autre (2 s au moins). Un
+  enregistrement d'écran n'a parfois qu'une image clé : le premier
+  morceau était alors tout le fichier, converti par le processus
+  principal (en concurrence avec l'envoi pour le verrou de Python) ; les
+  processus de conversion restaient sans travail. Avec des images clés
+  toutes les 10 à 30 s, la lecture rattrapait la fin d'un morceau avant le
+  suivant : écran « Préparation ».
+- **Le précalcul occupait tous les processus.** Mis en pause pendant une
+  lecture, il gardait ses morceaux en cours (un par processus, parfois
+  tout un fichier) : les morceaux de la lecture attendaient derrière.
+
+### Corrections
+
+- Le coût d'une image est la **moyenne de la dernière seconde** : une
+  image clé ou une PALETTE se dilue sur 30 images. L'écart redescend au
+  plus toutes les 0,5 s, **directement** à ce que permet ce coût, avec
+  15 % de marge. Horloge `perf_counter` (sous Windows, `monotonic` avance
+  par pas de 15,6 ms avant Python 3.13).
+- Morceaux coupés à **4 s** entre deux images clés trop espacées
+  (`fastconv.plan_chunk`) : le processus décode depuis l'image clé
+  précédente sans convertir ce qui précède son morceau, jusqu'à 20 s de
+  décodage en trop par groupe d'images (au-delà, il prend tout jusqu'à
+  l'image clé suivante). Même image au même instant (test).
+- **Précalcul** : un seul morceau à la fois, toujours dans un processus de
+  conversion ; les autres processus restent à la lecture.
+
+### Temps par étape, côté pi-sim
+
+`library --bench` et `stream --bench` ajoutent un second tableau, en ms
+par image envoyée, et la fin d'une lecture affiche la même ligne
+(« par image envoyée ») :
+
+| Colonne | Ce qui est mesuré |
+|---|---|
+| source | tuiles de l'image : cache, `.numv`, ou conversion en direct |
+| envoi | mise en file des tuiles, attente comprise |
+| liaison | dont attente de place dans la file de la liaison (USB plein) |
+| palette | dont PALETTE et son accusé de réception |
+| service | service de la liaison après l'image |
+| libre | attente de l'instant de l'image suivante (de la marge) |
+| retard, max | retard moyen et maximal au moment d'envoyer |
+| reprises | images sautées d'un coup après un retard (hors écart régulier) |
+| écart | une image envoyée sur « écart », à la fin |
+| prép. | temps passé sur l'écran « Préparation » |
+
+Les images sautées s'expliquent ainsi : écart > 1 avec « libre » proche
+de 0 (la liaison ou la conversion ne suit pas), ou des reprises (un
+retard ponctuel), ou de la préparation (conversion en retard).
+
+### Mesures sur Mac (simulateur, TCP, moteur numpy comme sous Windows)
+
+Enregistrement d'écran simulé (1920x1080 à 60 i/s, une seule image clé,
+30 s), `library --bench`, 10 s par format :
+
+| Format | i/s | sautées | source ms | envoi ms | libre ms | reprises | écart | prép. |
+|---|---|---|---|---|---|---|---|---|
+| 320x240-16bits | 30,0 | 0 | 0,1 | 4,2 | 29,0 | 0 | 1 | 0 |
+| 320x240-palette | 29,9 | 1 | 0,1 | 3,8 | 29,5 | 0 | 1 | 0 |
+| 160x120-palette | 29,9 | 1 | 0,1 | 2,1 | 31,2 | 0 | 1 | 0 |
+| 320x240-yuv420 | 30,0 | 0 | 0,2 | 4,4 | 28,7 | 0 | 1 | 0 |
+
+GIF test, formats palette et 16 bits : 16,6 i/s (toute la cadence du
+GIF), PALETTE 1,3 ms par image en moyenne. Le coût de conversion
+affiché (conv) passe de 2 à 9 ms par image : les morceaux coupés
+décodent aussi le début de leur groupe d'images, mais dans les
+processus, en parallèle.
+
+À mesurer sur la calculatrice : les objectifs sont ≥ 28 i/s sur
+l'enregistrement d'écran en 320x240, ≥ 16 i/s sur les GIF en palette, et
+aucun écran de préparation quand la conversion va plus vite que la
+lecture.

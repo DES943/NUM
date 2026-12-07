@@ -276,6 +276,25 @@ sur 1,125, 1,25, 1,5… (paliers de 1/8, ajustés au coût mesuré de chaque
 image), jusqu'à 7,5 images/s ; ensuite seulement la qualité baisse. La
 console l'affiche à la fin (« une sur 1,5 à la fin »).
 
+Pour savoir pourquoi des images sont sautées : la ligne « par image
+envoyée » à la fin d'une lecture, ou le second tableau de `--bench`
+(ms par image envoyée) :
+
+| Colonne | Sens |
+|---|---|
+| source | préparer les tuiles de l'image (cache, .numv, conversion) |
+| envoi | les mettre dans la file de la liaison |
+| liaison | dont attente : la liaison USB est pleine |
+| palette | dont envoi d'une palette et son accusé |
+| libre | attente de l'image suivante : de la marge |
+| reprises | images sautées d'un coup après un retard |
+| écart | une image envoyée sur « écart » |
+| prép. | secondes sur l'écran « Préparation » |
+
+Écart > 1 avec « libre » proche de 0 : la liaison ou la conversion ne
+suit pas. Des reprises : un retard ponctuel. De la préparation : la
+conversion est en retard.
+
 
 ### Pong
 

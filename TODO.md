@@ -40,6 +40,13 @@ Statut : **à faire**, **en cours** ou **fait**.
 ### P5 — Décodage vidéo plus léger sur la calculatrice
 - [x] **Décodage plus léger** — fait, à mesurer sur la calculatrice : une tuile = un envoi à l'écran (16 fois moins d'envois), RGB565 sans conversion, YUV par paires de lignes avec `usat`, `-O2` sur la conversion et LZ4 ; sortie identique au bit près. Instructions par boucle : YUV 58 → 34 pour 2 pixels, RGB565 ×2 16 → 5. Temps de la calculatrice par image (décodage + écran + USB) dans le Bilan et la colonne « calc. » des bancs. Pas fait : ITCM (script de liens dans `ion/src/device/bootloader/`). Détails : `docs/performances.md`.
 
+### P9 — Retours de tests de 688549e57
+- [x] **Images sautées sans raison** (1) — fait : coût moyen sur la dernière seconde, écart qui redescend d'un coup, morceaux coupés à 4 s entre images clés espacées, précalcul limité à un processus ; temps par étape dans les bancs. À mesurer sur la calculatrice : ≥ 28 i/s sur l'enregistrement d'écran en 320x240, ≥ 16 i/s sur les GIF en palette.
+- [ ] **Mémoire bornée sous Windows** (2) — à faire : pas de pic > 600 Mo par défaut, < 150 Mo avec `--profil pi`.
+- [ ] **YUV 320x240 sur la calculatrice** (3) — à faire : décodage < 15 ms (mesuré 17,4 à 26,5).
+- [ ] **Format maître** (4) — à faire : 320x240 RGB565 LZ4 décodé une fois, tous les formats en dérivent.
+- [ ] **Précalcul par formats** (5) — à faire : `--precalc-format`, `--precalc-maitre`, `--precalc-all`, état dans la liste, `pisim precalc --nettoyer`.
+
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.
 
