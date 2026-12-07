@@ -43,9 +43,14 @@ Statut : **à faire**, **en cours** ou **fait**.
 ### P9 — Retours de tests de 688549e57
 - [x] **Images sautées sans raison** (1) — fait : coût moyen sur la dernière seconde, écart qui redescend d'un coup, morceaux coupés à 4 s entre images clés espacées, précalcul limité à un processus ; temps par étape dans les bancs. À mesurer sur la calculatrice : ≥ 28 i/s sur l'enregistrement d'écran en 320x240, ≥ 16 i/s sur les GIF en palette.
 - [x] **Mémoire bornée** (2) — fait : le décodeur de l'analyse (bandes noires) restait ouvert toute la conversion (~90 Mo par vidéo 1080p). Pic d'un banc enchaîné sur Mac : 1 108 → 532 Mo par défaut ; profil pi 131–150 Mo jusqu'à 720p, 176 Mo en 1080p logiciel. À mesurer sous Windows et sur le Pi.
-- [ ] **YUV 320x240 sur la calculatrice** (3) — à faire : décodage < 15 ms (mesuré 17,4 à 26,5).
-- [ ] **Format maître** (4) — à faire : 320x240 RGB565 LZ4 décodé une fois, tous les formats en dérivent.
-- [ ] **Précalcul par formats** (5) — à faire : `--precalc-format`, `--precalc-maitre`, `--precalc-all`, état dans la liste, `pisim precalc --nettoyer`.
+
+### P10 — À faire plus tard (retours de tests de 688549e57)
+- [ ] **YUV 320x240 sur la calculatrice** (3) — à faire plus tard : décodage à ramener sous 15 ms par image (mesuré 17,4 à 26,5 ms ; 320x240-16bits : 3,0 ms).
+  - Cause probable trouvée dans `epsilon.A.elf` : le Makefile compile en `-ffreestanding`, donc GCC n'écrit jamais `memcpy` en ligne, et le `memcpy` de liba copie octet par octet. `put2` (`apps/video/stream.cpp`) appelait donc `memcpy` pour chaque paire de pixels : 38 400 appels par image 320x240, plus des registres sauvés sur la pile. LZ4 (`ion/src/external/lz4/lz4.c`) l'appelait 11 fois dans sa boucle (copies de 8 octets), et le doublement des lignes ×2 copiait 640 octets octet par octet.
+  - Piste essayée puis annulée, non mesurée sur la calculatrice : écritures `uint32_t` non alignées (`typedef uint32_t __attribute__((aligned(1), may_alias))`, le Cortex-M7 les accepte), `copyWords` par mots pour les copies variables, et dans lz4.c `memcpy` → `__builtin_memcpy` si la taille est constante, sinon copie par mots. Résultat dans l'ELF : plus aucun appel `memcpy` dans `ExpandRows` ni `LZ4_decompress_safe` ; boucle YUV par paires ~75 instructions pour 4 pixels sources, tout en registres. Gain estimé : ~1 M cycles (~5 ms) par image, plus LZ4 plus rapide pour tous les formats. Quiz et simulateur passaient (sortie identique au bit près).
+  - Ensuite, si besoin : tables de conversion (R, G, B déjà décalés, indexés par Y + terme de chrominance), le code en RAM ou ITCM (script de liens), et un `memcpy` de liba par mots (profiterait à tout l'OS).
+- [ ] **Format maître** (4) — à faire plus tard : chaque vidéo décodée une seule fois en 320x240 RGB565 LZ4 (bandes noires retirées, index des images), tous les formats en dérivent sans redécoder ; gain et place disque mesurés dans `pisim profile`.
+- [ ] **Précalcul par formats** (5) — à faire plus tard : `--precalc` ajoute le format choisi sur la calculatrice et les formats lus récemment ; `--precalc-format`, `--precalc-maitre`, `--precalc-all` ; lecture précalcul → maître → source ; état « prête / maître / à convertir » dans la liste de la calculatrice ; `pisim precalc --nettoyer`, place affichée au lancement.
 
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.
