@@ -81,7 +81,7 @@ bool isRepeating();
  * défaut ; les apps NUM demandent 100 via App::Descriptor::slowKeyRepeat).
  * Le délai avant la première répétition (200 ms) ne change pas. */
 constexpr int k_defaultKeyRepeatIntervalMs = 50;
-constexpr int k_slowKeyRepeatIntervalMs = 100;
+constexpr int k_slowKeyRepeatIntervalMs = 125;
 void setKeyRepeatInterval(int ms);
 int keyRepeatInterval();
 void updateModifiersFromEvent(Event e);

@@ -7,7 +7,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 
 ### P0 — Corrections rapides (retours de tests sur la vraie calculatrice)
 - [x] **Applications externes** (A1) — fait. Réglage « Afficher » désactivé : plus aucune icône, la grille se recalcule sans trou. Réglage activé : affichées, sélectionnables et ouvrables. Le changement est pris en compte en revenant à l'Accueil, sans redémarrer (`apps/home/grid.h`).
-- [x] **Flèches plus lentes** (A2) — fait. Dans les apps NUM, la répétition d'une touche tenue passe à 100 ms au lieu de 50 ; le délai avant la première répétition reste de 200 ms. Les apps d'origine d'Upsilon ne changent pas (`App::Descriptor::slowKeyRepeat`).
+- [x] **Flèches plus lentes** (A2) — fait. Dans les apps NUM, la répétition d'une touche tenue passe à 125 ms au lieu de 50 (100 ms d'abord, puis 25 % plus lent après test sur la calculatrice) ; le délai avant la première répétition reste de 200 ms. Les apps d'origine d'Upsilon ne changent pas (`App::Descriptor::slowKeyRepeat`).
 
 ### P1 — Labo
 - [x] **Labo** (partie B) — fait.

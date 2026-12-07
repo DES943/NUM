@@ -148,7 +148,7 @@ QUIZ_CASE(ion_events_key_repeat_survives_link_data) {
   quiz_assert(!r.repeating() && !r.due(2100));
 }
 
-/* A2 : intervalle de répétition réglable (apps NUM : 100 ms au lieu de 50),
+/* A2 : intervalle de répétition réglable (apps NUM : 125 ms au lieu de 50),
  * délai avant la première répétition inchangé (200 ms) */
 QUIZ_CASE(ion_events_key_repeat_interval) {
   constexpr int k_intervals[] = {Ion::Events::k_defaultKeyRepeatIntervalMs, Ion::Events::k_slowKeyRepeatIntervalMs};
@@ -171,9 +171,9 @@ QUIZ_CASE(ion_events_key_repeat_interval) {
     quiz_assert(first == 1200);
     counts[k] = count;
   }
-  // 1200 à 2000 : toutes les 50 ms = 17 ; toutes les 100 ms = 9
+  // 1200 à 2000 : toutes les 50 ms = 17 ; toutes les 125 ms = 7
   quiz_assert(counts[0] == 17);
-  quiz_assert(counts[1] == 9);
+  quiz_assert(counts[1] == 7);
   // Par défaut : 50 ms, comme avant
   KeyRepeat fresh;
   quiz_assert(fresh.interval() == 50);
