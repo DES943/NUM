@@ -44,6 +44,14 @@ bool isRepeating() {
   return sLastWasRepeat;
 }
 
+void setKeyRepeatInterval(int ms) {
+  sKeyRepeat.setInterval(ms > 0 ? ms : k_defaultKeyRepeatIntervalMs);
+}
+
+int keyRepeatInterval() {
+  return static_cast<int>(sKeyRepeat.interval());
+}
+
 static bool canRepeatEvent(Event e) {
   return e == Events::Left
     || e == Events::Up

@@ -1,4 +1,5 @@
 #include "controller.h"
+#include "grid.h"
 #include "app.h"
 #include <apps/home/apps_layout.h>
 #include "../apps_container.h"
@@ -100,15 +101,17 @@ static constexpr Ion::Events::Event home_fast_navigation_events[] = {
 bool Controller::handleEvent(Ion::Events::Event event) {
   if (event == Ion::Events::OK || event == Ion::Events::EXE) {
     AppsContainer * container = AppsContainer::sharedAppsContainer();
-
-    int index = selectionDataSource()->selectedRow()*k_numberOfColumns+selectionDataSource()->selectedColumn()+1;
+    Grid::Entry entry = grid().entryAt(selectionDataSource()->selectedRow()*k_numberOfColumns+selectionDataSource()->selectedColumn());
+    if (entry.kind == Grid::Kind::None) {
+      return true;     // case vide : rien à ouvrir
+    }
 #ifdef HOME_DISPLAY_EXTERNALS
-    if (index >= container->numberOfApps()) {
+    if (entry.kind == Grid::Kind::External) {
       if (GlobalPreferences::sharedGlobalPreferences()->examMode() == GlobalPreferences::ExamMode::Dutch || GlobalPreferences::sharedGlobalPreferences()->examMode() == GlobalPreferences::ExamMode::NoSymNoText || GlobalPreferences::sharedGlobalPreferences()->examMode() == GlobalPreferences::ExamMode::NoSym) {
         App::app()->displayWarning(I18n::Message::ForbiddenAppInExamMode1, I18n::Message::ForbiddenAppInExamMode2);
       } else {
         External::Archive::File executable;
-        if (External::Archive::executableAtIndex(index - container->numberOfApps(), executable)) {
+        if (External::Archive::executableAtIndex(entry.index, executable)) {
           uint32_t res = External::Archive::executeFile(executable.name, ((App *)m_app)->heap(), ((App *)m_app)->heapSize());
           ((App*)m_app)->redraw();
           switch(res) {
@@ -124,12 +127,12 @@ bool Controller::handleEvent(Ion::Events::Event event) {
               Container::activeApp()->displayWarning(I18n::Message::ExternalAppExecError);
               break;
           }
-          return true;
         }
       }
-    } else {
+      return true;
+    }
 #endif
-    ::App::Snapshot * selectedSnapshot = container->appSnapshotAtIndex(index);
+    ::App::Snapshot * selectedSnapshot = container->appSnapshotAtIndex(entry.index);
     if (ExamModeConfiguration::appIsForbiddenInExamMode(selectedSnapshot->descriptor()->examinationLevel(), GlobalPreferences::sharedGlobalPreferences()->examMode())) {
       App::app()->displayWarning(I18n::Message::ForbiddenAppInExamMode1, I18n::Message::ForbiddenAppInExamMode2);
     } else {
@@ -137,9 +140,6 @@ bool Controller::handleEvent(Ion::Events::Event event) {
       assert(switched);
       (void) switched; // Silence compilation warning about unused variable.
     }
-#ifdef HOME_DISPLAY_EXTERNALS
-    }
-#endif
     return true;
   }
 
@@ -171,13 +171,14 @@ bool Controller::handleEvent(Ion::Events::Event event) {
   #if HOME_DISPLAY_EXTERNALS
   // Launch NWA app
   // TODO: Integrate into home grid, like extapp (Upsilon) external apps
-  if (event == Ion::Events::Pi) {
+  // NUM : réglage « Afficher » désactivé → aucune application externe (A1)
+  if (event == Ion::Events::Pi && GlobalPreferences::sharedGlobalPreferences()->externalAppShown()) {
     External::NWA::executeApp(0);
     ((App*)m_app)->redraw();
     return true;
   }
 
-  if (event == Ion::Events::Sqrt) {
+  if (event == Ion::Events::Sqrt && GlobalPreferences::sharedGlobalPreferences()->externalAppShown()) {
     External::NWA::executeApp(1);
     ((App*)m_app)->redraw();
     return true;
@@ -190,6 +191,14 @@ bool Controller::handleEvent(Ion::Events::Event event) {
 void Controller::didBecomeFirstResponder() {
   if (selectionDataSource()->selectedRow() == -1) {
     selectionDataSource()->selectCellAtLocation(0, 0);
+  } else {
+    /* La grille a pu rétrécir depuis (applications externes masquées dans
+     * les réglages, Labo caché) : on revient sur une icône existante */
+    int position = selectionDataSource()->selectedRow()*k_numberOfColumns+selectionDataSource()->selectedColumn();
+    int clamped = grid().clampedPosition(position);
+    if (clamped != position) {
+      selectionDataSource()->selectCellAtLocation(clamped % k_numberOfColumns, clamped / k_numberOfColumns);
+    }
   }
   Container::activeApp()->setFirstResponder(m_view.selectableTableView());
 }
@@ -209,7 +218,7 @@ View * Controller::view() {
 }
 
 int Controller::numberOfRows() const {
-  return ((numberOfIcons() - 1) / k_numberOfColumns) + 1;
+  return grid().numberOfRows(k_numberOfColumns);
 }
 
 int Controller::numberOfColumns() const {
@@ -235,53 +244,58 @@ int Controller::reusableCellCount() const {
 void Controller::willDisplayCellAtLocation(HighlightCell * cell, int i, int j) {
   AppCell * appCell = (AppCell *)cell;
   AppsContainer * container = AppsContainer::sharedAppsContainer();
-  int appIndex = (j * k_numberOfColumns + i) + 1;
-  if (appIndex >= container->numberOfApps()) {
+  Grid::Entry entry = grid().entryAt(j * k_numberOfColumns + i);
+  if (entry.kind == Grid::Kind::App) {
+    appCell->setVisible(true);
+    appCell->setAppDescriptor(container->appSnapshotAtIndex(entry.index)->descriptor());
+    return;
+  }
 #ifdef HOME_DISPLAY_EXTERNALS
-    External::Archive::File app_file;
+  External::Archive::File app_file;
+  /* Seulement les cases de la grille : avant, les cases libres de la
+   * dernière rangée montraient les applications externes même masquées
+   * (affichées mais impossibles à sélectionner) */
+  if (entry.kind == Grid::Kind::External && External::Archive::executableAtIndex(entry.index, app_file)) {
+    char temp_name_buffer[100];
+    strlcpy(temp_name_buffer, app_file.name, 94);
+    strlcat(temp_name_buffer, ".icon", 99);
 
+    int img_index = External::Archive::indexFromName(temp_name_buffer);
 
-    if (External::Archive::executableAtIndex(appIndex - container->numberOfApps(), app_file)) {
-      char temp_name_buffer[100];
-      strlcpy(temp_name_buffer, app_file.name, 94);
-      strlcat(temp_name_buffer, ".icon", 99);
-
-      int img_index = External::Archive::indexFromName(temp_name_buffer);
-
-      if (img_index != -1) {
-        External::Archive::File image_file;
-        if (External::Archive::fileAtIndex(img_index, image_file)) {
-          // const Image* img = new Image(55, 56, image_file.data, image_file.dataLength);
-          appCell->setExtAppDescriptor(app_file.name, image_file.data, image_file.dataLength);
-        } else {
-          appCell->setExtAppDescriptor(app_file.name, ImageStore::ExternalIcon);
-        }
+    if (img_index != -1) {
+      External::Archive::File image_file;
+      if (External::Archive::fileAtIndex(img_index, image_file)) {
+        appCell->setExtAppDescriptor(app_file.name, image_file.data, image_file.dataLength);
       } else {
         appCell->setExtAppDescriptor(app_file.name, ImageStore::ExternalIcon);
       }
-
-      appCell->setVisible(true);
     } else {
-      appCell->setVisible(false);
+      appCell->setExtAppDescriptor(app_file.name, ImageStore::ExternalIcon);
     }
-#else
-    appCell->setVisible(false);
-#endif
-  } else {
     appCell->setVisible(true);
-    ::App::Descriptor * descriptor = container->appSnapshotAtIndex(PermutedAppSnapshotIndex(appIndex))->descriptor();
-    appCell->setAppDescriptor(descriptor);
+    return;
   }
+#endif
+  appCell->setVisible(false);
 }
 
 int Controller::numberOfIcons() const {
+  return grid().numberOfIcons();
+}
+
+Grid Controller::grid() const {
   AppsContainer * container = AppsContainer::sharedAppsContainer();
   assert(container->numberOfApps() > 0);
+  Grid result;
+  // Case n : n+1-ième application de apps_layout.csv (0 : l'Accueil lui-même)
+  for (int i = 1; i < container->numberOfApps(); i++) {
+    result.addApp(PermutedAppSnapshotIndex(i));
+  }
 #ifdef HOME_DISPLAY_EXTERNALS
-  return container->numberOfApps() - 1 + External::Archive::numberOfExecutables();
-#else
-  return container->numberOfApps() - 1;
+  result.setExternals(External::Archive::numberOfExecutables(),
+                      GlobalPreferences::sharedGlobalPreferences()->externalAppShown());
 #endif
+  return result;
 }
 
 void Controller::tableViewDidChangeSelection(SelectableTableView * t, int previousSelectedCellX, int previousSelectedCellY, bool withinTemporarySelection) {
@@ -293,9 +307,10 @@ void Controller::tableViewDidChangeSelection(SelectableTableView * t, int previo
    * unvisible. This trick does not create an endless loop as we ensure not to
    * stay on a unvisible cell and to initialize the first cell on a visible one
    * (so the previous one is always visible). */
-  int appIndex = (t->selectedColumn()+t->selectedRow()*k_numberOfColumns)+1;
-  if (appIndex >= this->numberOfIcons()+1) {
-    t->selectCellAtLocation((this->numberOfIcons()%k_numberOfColumns)-1, (this->numberOfIcons() / k_numberOfColumns));
+  int position = t->selectedColumn()+t->selectedRow()*k_numberOfColumns;
+  int clamped = grid().clampedPosition(position);
+  if (clamped != position) {
+    t->selectCellAtLocation(clamped % k_numberOfColumns, clamped / k_numberOfColumns);
   }
 }
 

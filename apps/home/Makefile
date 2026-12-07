@@ -28,3 +28,8 @@ $(eval $(call rule_for, \
 ))
 
 $(BUILD_DIR)/apps/home/apps_layout.h: $(BUILD_DIR)/apps/home/apps_layout.cpp
+tests_src += apps/home/test/grid.cpp
+
+# NUM : régénéré quand la liste des applications change (EPSILON_APPS),
+# sinon une app ajoutée manquait à la permutation de l'Accueil
+$(BUILD_DIR)/apps/home/apps_layout.cpp: build/config.mak

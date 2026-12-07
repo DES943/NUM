@@ -1,5 +1,7 @@
 #include "actions.h"
 #include "events.h"
+#include "framebuffer.h"
+#include "platform.h"
 #include "journal.h"
 #include "keyboard.h"
 #include "layout.h"
@@ -7,11 +9,13 @@
 #include "window.h"
 
 #include <assert.h>
+#include <ion/display.h>
 #include <ion/events.h>
 #include <ion/timing.h>
 #include <ion/usb.h>
 #include <ion/unicode/utf8_helper.h>
 #include <SDL.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace Ion {
@@ -203,6 +207,12 @@ Event getPlatformEvent() {
     if (Simulator::Journal::replayJournal() == nullptr || Simulator::Journal::replayJournal()->isEmpty()) {
       /* We don't want to keep the simulator process alive if there's no chance
        * we're ever going to provide it with new events to process. */
+      /* NUM : NUM_SCREENSHOT=fichier.png enregistre l'écran une fois les
+       * touches rejouées (captures de la doc, scripts/sim-capture.py) */
+      const char * screenshot = getenv("NUM_SCREENSHOT");
+      if (screenshot != nullptr && screenshot[0] != 0) {
+        Simulator::Platform::saveImage(Simulator::Framebuffer::address(), Ion::Display::Width, Ion::Display::Height, screenshot);
+      }
       return Termination;
     }
   }

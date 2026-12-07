@@ -1,3 +1,4 @@
+#include "framebuffer.h"
 #include "haptics.h"
 #include "journal.h"
 #include "platform.h"
@@ -9,6 +10,7 @@
 #include <ion.h>
 #ifndef __WIN32__
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/resource.h>
 #endif
 #include "store_script.h"
@@ -106,6 +108,10 @@ int main(int argc, char * argv[]) {
 #endif
     Window::init(screen_only, fullscreen, unresizable);
     Haptics::init();
+  }
+  if (headless && getenv("NUM_SCREENSHOT") != nullptr) {
+    // NUM : capture à la fin des touches rejouées (events_platform.cpp)
+    Ion::Simulator::Framebuffer::setActive(true);
   }
   if (!volatile_storage) {
     Ion::Simulator::StoreScript::loadPython(&args);

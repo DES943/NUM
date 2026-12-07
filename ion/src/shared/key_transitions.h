@@ -44,7 +44,7 @@ public:
   static constexpr uint64_t k_delayBetweenRepeat = 50;
   /* constexpr : sKeyRepeat est un objet global, et le démarrage d'un slot
    * (rt0.cpp) appelle abort() s'il y a le moindre constructeur statique */
-  constexpr KeyRepeat() : m_last(0), m_repeating(false) {}
+  constexpr KeyRepeat() : m_last(0), m_between(k_delayBetweenRepeat), m_repeating(false) {}
   // Une nouvelle touche vient d'être rapportée
   void keyReported(uint64_t now) {
     m_last = now;
@@ -52,7 +52,7 @@ public:
   }
   // Toujours la même touche tenue : faut-il la répéter maintenant ?
   bool due(uint64_t now) {
-    uint64_t delay = m_repeating ? k_delayBetweenRepeat : k_delayBeforeRepeat;
+    uint64_t delay = m_repeating ? m_between : k_delayBeforeRepeat;
     if (now - m_last < delay) {
       return false;
     }
@@ -61,8 +61,14 @@ public:
     return true;
   }
   bool repeating() const { return m_repeating; }
+  /* Intervalle entre deux répétitions, choisi par l'application active
+   * (Ion::Events::setKeyRepeatInterval) ; le délai avant la première ne
+   * change pas */
+  void setInterval(uint64_t ms) { m_between = ms; }
+  uint64_t interval() const { return m_between; }
 private:
   uint64_t m_last;
+  uint64_t m_between;
   bool m_repeating;
 };
 

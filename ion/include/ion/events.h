@@ -77,6 +77,13 @@ int repetitionFactor();
 /* NUM : le dernier événement clavier rendu par getEvent est la répétition
  * d'une touche tenue (flèches, effacer), pas un nouvel appui */
 bool isRepeating();
+/* NUM : intervalle entre deux répétitions d'une touche tenue, en ms (50 par
+ * défaut ; les apps NUM demandent 100 via App::Descriptor::slowKeyRepeat).
+ * Le délai avant la première répétition (200 ms) ne change pas. */
+constexpr int k_defaultKeyRepeatIntervalMs = 50;
+constexpr int k_slowKeyRepeatIntervalMs = 100;
+void setKeyRepeatInterval(int ms);
+int keyRepeatInterval();
 void updateModifiersFromEvent(Event e);
 void didPressNewKey();
 

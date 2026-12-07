@@ -4,6 +4,7 @@
 #include <escher.h>
 #include "selectable_table_view_with_background.h"
 #include "app_cell.h"
+#include "grid.h"
 
 namespace Home {
 
@@ -29,6 +30,7 @@ public:
   void tableViewDidChangeSelectionAndDidScroll(SelectableTableView * t, int previousSelectedCellX, int previousSelectedCellY, bool withinTemporarySelection) override;
 private:
   int numberOfIcons() const;
+  Grid grid() const;
   SelectableTableViewDataSource * selectionDataSource() const;
   class ContentView : public View {
   public:

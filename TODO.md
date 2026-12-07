@@ -1,0 +1,115 @@
+# NUM — liste des tâches
+
+Mise à jour à chaque commit. Priorité P0 = la plus urgente.
+Statut : **à faire**, **en cours** ou **fait**.
+
+## En cours et à venir
+
+### P0 — Corrections rapides (retours de tests sur la vraie calculatrice)
+- [x] **Applications externes** (A1) — fait. Réglage « Afficher » désactivé : plus aucune icône, la grille se recalcule sans trou. Réglage activé : affichées, sélectionnables et ouvrables. Le changement est pris en compte en revenant à l'Accueil, sans redémarrer (`apps/home/grid.h`).
+- [x] **Flèches plus lentes** (A2) — fait. Dans les apps NUM, la répétition d'une touche tenue passe à 100 ms au lieu de 50 ; le délai avant la première répétition reste de 200 ms. Les apps d'origine d'Upsilon ne changent pas (`App::Descriptor::slowKeyRepeat`).
+
+### P1 — Labo
+- [ ] **Labo** (partie B) — à faire : app cachée, activée par 3 appuis sur « Numéro de série » dans Paramètres > À propos, protégée par un code. Elle regroupe Discussion, Fichiers, Pong, Vidéo, Diagnostic et Masquer Labo.
+
+### P2 — Resets
+- [ ] **Étude des resets** (partie C) — à faire : reset simple → Epsilon (slot B) ; reset + 4 → menu du bootloader ; reset + 6 → mode de secours. Résultat dans `docs/resets.md`, sans rien flasher.
+
+### P3 — App « Flash » dans Labo
+- [ ] **Flash** — à faire : mettre la calculatrice en mode DFU à la demande. Brancher un PC n'ouvrira alors plus ce mode tout seul. Condition : garantir d'abord un moyen de secours indépendant de NUM (reset + 6 du bootloader).
+
+### P4 — pi-sim plus efficace
+- [ ] **Conversion ×2 à ×3 plus efficace** — à faire.
+- [ ] **Mémoire bornée pour le Pi** — à faire : moins de 150 Mo avec `--profil pi`.
+- [ ] **Adaptation plus fine de la cadence** — à faire : le film 320x240 tombe au plancher de 7,5 images/s alors qu'environ 11 sont possibles.
+
+### P5 — Décodage vidéo plus léger sur la calculatrice
+- [ ] **Décodage plus léger** — à faire : moins de CPU, moins de chaleur, plus d'images/s.
+
+### P6 — Internet
+- [ ] **Accès à Internet via le Pi** — à faire.
+
+### P7 — Apps en ligne
+- [ ] **App ChatGPT** — à faire : API OpenAI avec une clé stockée sur le Pi, pas de connexion au compte.
+- [ ] **App YouTube** — à étudier, en particulier les conditions d'utilisation de YouTube.
+
+### P8 — Plus tard
+- [ ] **Son** — à faire : Bluetooth ou carte I2S sur le Pi.
+- [ ] **Démarrage du Pi** — à faire : `install-pi.sh`, service systemd, démarrage en moins de 10 s.
+- [ ] **Système en lecture seule sur le Pi** — à faire.
+- [ ] **C++ et H.264 matériel sur le Pi** — à faire : réécrire en C++ et décoder le H.264 avec le matériel du Pi.
+
+## Fait
+
+Du plus ancien au plus récent.
+
+### Base de l'OS
+- **Fork d'Upsilon**
+  - NUM tourne dans le slot A du bootloader, et Epsilon officiel reste dans le slot B pour les examens.
+  - `build-simu.sh` et `build-device.sh` fabriquent les images, sans push sauf avec `--push`.
+- **Allègement et interface**
+  - OS en français seul.
+  - Thème Epsilon, menu NUMΠ avec les raccourcis 1–9 et 0, sans date ni heure.
+  - App Éléments.
+  - Polices Source Pixel, sans italique.
+- **Grapheur comme Epsilon**
+  - Édition sur place, modèles, dérivées première et seconde.
+  - Plus fluide, avec des barres d'édition fines.
+
+### NUM Link et la liaison avec le Pi
+- **Protocole NUM Link** (`docs/protocole.md`)
+  - Trames et CRC, session à 4 canaux.
+  - pi-sim en Python, qui simule le Pi en TCP pour le simulateur et en USB pour la calculatrice.
+- **Liaison USB par l'endpoint 0**
+  - Trames regroupées.
+  - Latence et débit corrigés.
+  - Câble branché après l'ouverture de l'app.
+  - Touches toujours actives (boucle d'événements à 1 ms).
+  - Un seul appui sur Home, Retour ou On/Off pour quitter.
+- **Liaison USB v2 en bulk**
+  - Endpoints servis par interruption, avec l'endpoint 0 en secours.
+  - Tampon de réception de 24 Ko et lots de 16 Ko.
+  - Pas de pause tant que l'hôte envoie.
+- **Banc de mesure** (`pisim bench`) : latence, débit, fichiers et canal 3.
+
+### Apps
+- **Discussion**
+  - Chat avec le Pi.
+  - Petite police 6×10 avec les accents.
+  - « Message non remis » quand un message n'est pas acquitté.
+  - Aucun clignotement.
+- **Fichiers** (canal 1 fiable, port 2) : `pisim send`, `get`, `ls` et `rm` pour les scripts Python. Fins de ligne normalisées en LF.
+- **Pong** (canal 3 rapide)
+  - Démo contre pi-sim, à cadence fixe.
+  - Raquette du Pi rejouée selon l'heure du Pi.
+- **Vidéo**
+  - Flux d'images en tuiles.
+  - Formats 160x120 et 320x240, en 256 couleurs (palette adaptative), en 16 bits et en YUV 4:2:0.
+  - Compression LZ4.
+  - Bibliothèque de vidéos sur le Pi.
+  - Pause, avance et recul, fichiers `.numv`.
+  - Conversion à la demande, en mémoire et sur plusieurs processus.
+  - Lecture en temps réel.
+- **Réglages de lecture**
+  - Taille, couleurs, images/s, delta, tramage et bandeau, envoyés dans LIRE.
+  - Vidéos grisées quand elles sont illisibles.
+- **Barre de lecture comme YouTube**
+  - Position, partie convertie, épinglage.
+  - Textes sur plusieurs lignes au lieu de déborder.
+- **Mesures**
+  - Charge du Pi (CONSO) : CPU, mémoire, cache.
+  - Mesures sous Windows sans plantage.
+  - Ctrl+C propre.
+- **Touches tenues**
+  - Flèches qui se répètent même dans les apps à liaison.
+  - Vidéo en 2x tant qu'OK est tenu.
+  - Cercle de chargement.
+
+### Outils et documentation
+- **Clé portable Windows** (`build_portable.py`) : Python embarqué, aucune installation, mise à jour rapide `--maj`.
+- **Aide-mémoire** (`tools/pi-sim/AIDE.md`, `AIDE.txt` sur la clé).
+- **Workflows GitHub hérités** retirés.
+
+### Corrections
+- **Slot A** : il ne revient plus au bootloader au démarrage (constructeur statique interdit). `build-device.sh` refuse désormais une telle image.
+- **Captures du simulateur** : `scripts/sim-capture.py` enregistre une capture d'écran après une suite de touches rejouées.

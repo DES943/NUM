@@ -345,7 +345,13 @@ bool AppsContainer::switchTo(App::Snapshot * snapshot) {
   if (snapshot) {
     m_window.setTitle(snapshot->descriptor()->upperName());
   }
-  return Container::switchTo(snapshot);
+  bool switched = Container::switchTo(snapshot);
+  // NUM : répétition des flèches propre à l'application active (A2)
+  App::Snapshot * active = s_activeApp != nullptr ? s_activeApp->snapshot() : nullptr;
+  Ion::Events::setKeyRepeatInterval(active != nullptr && active->descriptor()->slowKeyRepeat()
+                                    ? Ion::Events::k_slowKeyRepeatIntervalMs
+                                    : Ion::Events::k_defaultKeyRepeatIntervalMs);
+  return switched;
 }
 
 void AppsContainer::run() {

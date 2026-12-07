@@ -38,6 +38,9 @@ public:
     virtual const Image * icon() { return nullptr; }
     // NUM : pas de barre de titre (l'application dessine tout l'écran)
     virtual bool fullScreen() { return false; }
+    /* NUM : répétition des touches tenues deux fois plus lente (apps NUM :
+     * Labo et ses apps ; les apps d'origine d'Upsilon gardent 50 ms) */
+    virtual bool slowKeyRepeat() { return false; }
   };
   class Snapshot {
   public:

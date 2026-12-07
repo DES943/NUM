@@ -18,6 +18,7 @@ public:
     I18n::Message name() override;
     I18n::Message upperName() override;
     const Image * icon() override;
+    bool slowKeyRepeat() override { return true; }
   };
   class Snapshot : public ::App::Snapshot {
   public:

@@ -20,6 +20,7 @@ public:
     I18n::Message name() override;
     I18n::Message upperName() override;
     const Image * icon() override;
+    bool slowKeyRepeat() override { return true; }
     bool fullScreen() override { return true; }
   };
   /* Les réglages vivent dans le Snapshot : ils restent d'une ouverture de
