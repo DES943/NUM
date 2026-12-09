@@ -52,6 +52,9 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [ ] **Format maître** (4) — à faire plus tard : chaque vidéo décodée une seule fois en 320x240 RGB565 LZ4 (bandes noires retirées, index des images), tous les formats en dérivent sans redécoder ; gain et place disque mesurés dans `pisim profile`.
 - [ ] **Précalcul par formats** (5) — à faire plus tard : `--precalc` ajoute le format choisi sur la calculatrice et les formats lus récemment ; `--precalc-format`, `--precalc-maitre`, `--precalc-all` ; lecture précalcul → maître → source ; état « prête / maître / à convertir » dans la liste de la calculatrice ; `pisim precalc --nettoyer`, place affichée au lancement.
 
+### P11 — Retours de tests de b95dd9119 et ee1fb091d (Windows, bulk)
+- [ ] **Bilan absent dans les bancs** (A1) — diagnostic fait, cause à confirmer sous Windows. Sur le simulateur en TCP, le BILAN arrive à chaque essai (7 sur 7), même avec un pi-sim deux fois plus lent. La calculatrice n'a pas changé depuis 688549e57. pi-sim attend maintenant que la FIN soit confirmée (3 s), puis le BILAN (4 s), et dit quelle étape a manqué au lieu de « liaison fermée ? » : FIN pas envoyée, FIN non confirmée, liaison fermée après la FIN, ou FIN confirmée sans BILAN (avec les messages reçus depuis).
+
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.
 

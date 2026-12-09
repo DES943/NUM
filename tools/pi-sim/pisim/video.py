@@ -70,6 +70,8 @@ UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot 
 MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
 STRIDE_STEP = 0.125             # paliers de l'écart entre deux images envoyées (en images de la source)
 STRIDE_DOWN_PERIOD = 0.5        # s au moins entre deux baisses de l'écart
+FIN_ACK_TIMEOUT = 3.0           # s : confirmation de la FIN (et de ce qui la précède sur le canal 2)
+SUMMARY_TIMEOUT = 4.0           # s : BILAN après la FIN confirmée
 COST_WINDOW = 1.0               # s : le coût d'une image est la moyenne de la dernière seconde
 # (une image clé ou un à-coup du système ne fait pas monter l'écart à lui seul)
 STRIDE_DOWN_MARGIN = 1.15       # l'écart baisse quand le coût moyen laisse 15 % de marge
@@ -1443,6 +1445,8 @@ class Streamer:
         self._ahead_min = None
         self._source_ms = None          # payloads_at d'une source convertie en direct (ms, moyenne)
         self.stages = new_stages()      # temps par étape (s, cumulés), voir stage_report()
+        self.received = deque(maxlen=64)    # (port, type) des derniers messages du canal 2 reçus
+        self.end_note = None            # pourquoi le BILAN manque (voir _finish_stream)
 
     def pump(self):
         self.link.poll()
@@ -1451,6 +1455,7 @@ class Streamer:
             port, data = message
             if not data:
                 continue
+            self.received.append((port, data[0]))
             if port == PORT_VIDEO:
                 if data[0] == KEYFRAME and self.source is not None:
                     rows = None
@@ -1594,9 +1599,36 @@ class Streamer:
 
     def _wait_summary(self, timeout: float):
         end = time.monotonic() + timeout
-        while self.summary is None and time.monotonic() < end:
+        while self.summary is None and time.monotonic() < end and self.session.connected:
             self.pump()
             time.sleep(0.001)
+        if self.summary is None:
+            self.pump()                 # un BILAN arrivé juste avant le BYE reste lisible
+
+    def _finish_stream(self, message: bytes):
+        """FIN, confirmée par la calculatrice, puis son BILAN. None si le
+        BILAN est arrivé, sinon l'étape qui a manqué (affichée par
+        print_result à la place de « pas de bilan reçu »)."""
+        received = len(self.received)
+        if not self._send_normal(message):
+            return "FIN pas envoyée (" + ("canal 2 plein" if self.session.connected else "liaison fermée") + ")"
+        # La file du canal 2 (CONSO, POSITION, puis FIN) doit être confirmée
+        end = time.monotonic() + FIN_ACK_TIMEOUT
+        while self.summary is None and self.session.connected and self.session.normal.pending:
+            if time.monotonic() > end:
+                return (f"FIN non confirmée par la calculatrice en {FIN_ACK_TIMEOUT:.0f} s "
+                        f"({self.session.normal.pending} message(s) du canal 2 en attente)")
+            self.pump()
+            time.sleep(0.001)
+        self._wait_summary(SUMMARY_TIMEOUT)
+        if self.summary is not None:
+            return None
+        if not self.session.connected:
+            return "liaison fermée après la FIN"
+        after = [f"{port}:0x{kind:02x}" for port, kind in list(self.received)[received:]]
+        return (f"FIN confirmée, mais pas de BILAN en {SUMMARY_TIMEOUT:.0f} s ; reçu depuis : "
+                + (", ".join(after) if after else "rien")
+                + " (sur la calculatrice : « Bilan envoyé à pi-sim » ?)")
 
     def run(self, source, name: str, duration=None, loop=False, report=True) -> dict:
         """Envoie jusqu'à la fin de la source (ou duration secondes, ou STOP) ;
@@ -1607,6 +1639,7 @@ class Streamer:
         clock = time.perf_counter         # Windows (Python < 3.13) : monotonic avance par 15,6 ms
         self.source = source
         self.summary = None
+        self.end_note = None
         self.stages = stages = new_stages()
         self._calc_palette = None
         if not self._send_normal(start_message(self.fmt, name, self.delta, loop, self.fps)):
@@ -1834,12 +1867,14 @@ class Streamer:
                 end = clock() + 2.0
                 while self.link.queued_frames and clock() < end:
                     self.pump()
-                if self.summary is None and self._send_normal(
-                        end_message(self.images, self.tiles, int(sent_seconds * 1000), self._skipped(source))):
-                    self._wait_summary(3.0)
+                if self.summary is None:
+                    self.end_note = self._finish_stream(
+                        end_message(self.images, self.tiles, int(sent_seconds * 1000), self._skipped(source)))
             else:
                 # Application quittée : le BILAN est arrivé juste avant le BYE
                 self._wait_summary(0.2)
+                if self.summary is None:
+                    self.end_note = "liaison fermée avant la fin de l'essai"
         except KeyboardInterrupt:
             interrupted = True
         self.link.always_active = False
@@ -1848,7 +1883,8 @@ class Streamer:
             "tiles": self.tiles, "bytes": self.bytes,
             "fps": self.images / max(sent_seconds, 1e-6),
             "kbps": self.bytes / 1024 / max(sent_seconds, 1e-6),
-            "summary": self.summary, "stopped": self.stopped, "interrupted": interrupted,
+            "summary": self.summary, "end_note": self.end_note, "stopped": self.stopped,
+            "interrupted": interrupted,
             "palettes": self.palettes, "skipped": self._skipped(source), "stride": self.stride,
             "quality_max": getattr(self, "quality_max", 0), "held": getattr(source, "held", 0),
             "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
@@ -1885,7 +1921,8 @@ def print_result(result: dict, log) -> None:
         log(f"         par image envoyée : {stages} ; écart final {stride_text(result.get('stride', 1))}")
     s = result["summary"]
     if s is None:
-        log("calculatrice : pas de bilan reçu (liaison fermée ?)")
+        note = result.get("end_note")
+        log("calculatrice : pas de bilan reçu" + (f" : {note}" if note else ""))
         return
     reason = f" ({s['reason']})" if s.get("reason") else ""
     log(f"calculatrice{reason} : {s['images']} images en {s['duration_ms'] / 1000:.1f} s, "

@@ -461,3 +461,28 @@ def test_play_settings_parsing():
     assert library.parse_play(bytes([video.PLAY]) + b"clip\0" + bytes([9, 0]))[1] is None
     assert library.PlaySettings().format_name == "160x120-16bits"
     assert library.PlaySettings(colors=1, dither=2).dither_name == "fs"
+
+
+def test_missing_summary_says_which_step_failed(monkeypatch):
+    """FIN confirmée mais pas de BILAN : pi-sim dit où ça s'est arrêté au
+    lieu de « liaison fermée ? » ; avec le BILAN, pas de note."""
+    monkeypatch.setattr(video, "SUMMARY_TIMEOUT", 0.3)
+    for answer in (False, True):
+        wire = Wire()
+
+        def on_calc(port, data, answer=answer):
+            if port == video.PORT_VIDEO and data[0] == video.END and answer:
+                wire.calc.send_normal(video.PORT_VIDEO, summary())
+        wire.on_calc = on_calc
+        source = SpikySource()
+        source.payloads_at = lambda t, s=source: s.tiler.tiles(bytes(s.fmt.frame_size))
+        streamer = video.Streamer(wire, wire.pi, lambda _: None, source.fmt, fps=30)
+        result = streamer.run(source, "fin", duration=0.3, report=False)
+        if answer:
+            assert result["summary"] is not None and result["end_note"] is None
+        else:
+            assert result["summary"] is None
+            assert result["end_note"].startswith("FIN confirmée, mais pas de BILAN")
+            lines = []
+            video.print_result(result, lines.append)
+            assert any("pas de bilan reçu : FIN confirmée" in line for line in lines)
