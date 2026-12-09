@@ -8,8 +8,9 @@ EPSILON_VERSION ?= 15.5.0
 OMEGA_VERSION ?= 2.0.2
 OMEGA_VERSION_SHORT ?= 2.0 # 3 chars max, required for compatibility
 UPSILON_VERSION ?= 1.1.2
+# NUM : version affichée dans Paramètres > À propos, suivie du hash court du commit
+NUM_VERSION ?= 1.0.0
 # OMEGA_USERNAME ?= N/A
-OMEGA_STATE ?= dev
 EPSILON_APPS ?= calculation graph code statistics solver elements regression settings external labo chat files pong video
 SUBMODULES_APPS =
 EPSILON_I18N ?= fr

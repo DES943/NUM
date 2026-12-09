@@ -1,8 +1,8 @@
 #include "about_controller.h"
-#include "../../../python/src/py/mpconfig.h"
 #include "poincare/division.h"
 #include <assert.h>
 #include <cmath>
+#include <string.h>
 #include <apps/settings/main_controller.h>
 #include <poincare/integer.h>
 #include <poincare/number.h>
@@ -12,11 +12,8 @@
 
 #include <poincare/preferences.h>
 
-#define MP_STRINGIFY_HELPER(x) #x
-#define MP_STRINGIFY(x) MP_STRINGIFY_HELPER(x)
-
-#ifndef OMEGA_STATE
-#error This file expects OMEGA_STATE to be defined
+#ifndef NUM_VERSION
+#error This file expects NUM_VERSION to be defined
 #endif
 
 
@@ -53,37 +50,6 @@ bool AboutController::handleEvent(Ion::Events::Event event) {
   }
   if (event == Ion::Events::OK || event == Ion::Events::EXE || event == Ion::Events::Right) {
     if (!(event == Ion::Events::Right)) {
-      if (childLabel == I18n::Message::SoftwareVersion) {
-        MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)m_selectableTableView.selectedCell();
-        const char * currentText = myCell->accessoryText();
-        if (strcmp(currentText, Ion::patchLevel()) == 0) {
-          myCell->setAccessoryText(Ion::pcbVersion());
-        } else if (strcmp(currentText, Ion::pcbVersion()) == 0) {
-          myCell->setAccessoryText(Ion::softwareVersion());
-        } else {
-          assert(strcmp(currentText, Ion::softwareVersion()) == 0);
-          myCell->setAccessoryText(Ion::patchLevel());
-        }
-        return true;
-      }
-      if (childLabel == I18n::Message::UpsilonVersion) {
-        MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)m_selectableTableView.selectedCell();
-        if (strcmp(myCell->accessoryText(), Ion::upsilonVersion()) == 0) {
-          myCell->setAccessoryText(MP_STRINGIFY(OMEGA_STATE)); //Change for public/dev
-          return true;
-        }
-        myCell->setAccessoryText(Ion::upsilonVersion());
-        return true;
-      }
-      if (childLabel == I18n::Message::OmegaVersion) {
-        MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)m_selectableTableView.selectedCell();
-        if (strcmp(myCell->accessoryText(), Ion::omegaVersion()) == 0) {
-          myCell->setAccessoryText(MP_STRINGIFY(OMEGA_STATE)); //Change for public/dev
-          return true;
-        }
-        myCell->setAccessoryText(Ion::omegaVersion());
-        return true;
-      }
       if (childLabel == I18n::Message::MemUse) {
         MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)m_selectableTableView.selectedCell();
         
@@ -185,7 +151,13 @@ void AboutController::willDisplayCellForIndex(HighlightCell * cell, int index) {
     myCell->setAccessoryText(memUseBuffer);
   } else {
     MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)cell;
-    static const char * mpVersion = MICROPY_VERSION_STRING;
+    // NUM : « 1.0.0 (820bd46) », version en constante + hash court du build
+    static char numVersion[sizeof(NUM_VERSION) + 16];
+    if (numVersion[0] == 0) {
+      strlcpy(numVersion, NUM_VERSION " (", sizeof(numVersion));
+      strlcat(numVersion, Ion::patchLevel(), sizeof(numVersion));
+      strlcat(numVersion, ")", sizeof(numVersion));
+    }
 
     static char batteryLevel[5];
     int batteryLen = Poincare::Number::FloatNumber(Ion::Battery::voltage()).serialize(batteryLevel, 5, Poincare::Preferences::PrintFloatMode::Decimal, 3);
@@ -194,10 +166,8 @@ void AboutController::willDisplayCellForIndex(HighlightCell * cell, int index) {
 
     static const char * messages[] = {
       (const char*) Ion::username(),
+      numVersion,
       Ion::upsilonVersion(),
-      Ion::omegaVersion(),
-      Ion::softwareVersion(),
-      mpVersion,
       batteryLevel,
       "",
       Ion::serialNumber(),

@@ -4,6 +4,13 @@ ifdef GIT
   PATCH_LEVEL = $(shell git rev-parse HEAD | head -c 7)
 endif
 
+# NUM : fichier témoin réécrit seulement quand la version de NUM ou le hash
+# change ; platform_info et l'écran À propos en dépendent, donc une
+# compilation incrémentale n'affiche jamais un hash périmé.
+NUM_VERSION_STAMP := $(BUILD_DIR)/num_version.stamp
+NUM_VERSION_STAMP_TEXT := $(NUM_VERSION) $(PATCH_LEVEL)
+$(shell mkdir -p $(BUILD_DIR) && (echo '$(NUM_VERSION_STAMP_TEXT)' | cmp -s - $(NUM_VERSION_STAMP) || echo '$(NUM_VERSION_STAMP_TEXT)' > $(NUM_VERSION_STAMP)))
+
 SFLAGS += -Iion/include -DKD_CONFIG_H=1
 
 ifndef ION_KEYBOARD_LAYOUT
@@ -23,6 +30,7 @@ include ion/src/shared/tools/Makefile
 # Older versions of GCC are not conformant so we resort to an initializer list.
 initializer_list = $(shell echo $(1) | sed  "s/\(.\)/'\1',/g")0
 $(call object_for,ion/src/simulator/platform_info.cpp ion/src/device/n0100/platform_info.cpp ion/src/device/n0110/platform_info.cpp ion/src/device/bootloader/platform_info.cpp ion/src/simulator/shared/platform_info.cpp): SFLAGS += -DPATCH_LEVEL="$(call initializer_list,$(PATCH_LEVEL))" -DEPSILON_VERSION="$(call initializer_list,$(EPSILON_VERSION))" -DOMEGA_VERSION="$(call initializer_list,$(OMEGA_VERSION))" -DOMEGA_VERSION_SHORT="$(call initializer_list,$(OMEGA_VERSION_SHORT))" -DUPSILON_VERSION="$(call initializer_list,$(UPSILON_VERSION))" -DOMEGA_USERNAME="$(call initializer_list,$(OMEGA_USERNAME))"
+$(call object_for,ion/src/simulator/platform_info.cpp ion/src/device/n0100/platform_info.cpp ion/src/device/n0110/platform_info.cpp ion/src/device/bootloader/platform_info.cpp ion/src/simulator/shared/platform_info.cpp): $(NUM_VERSION_STAMP)
 
 ion_src += $(addprefix ion/src/shared/, \
   console_line.cpp \

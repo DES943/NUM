@@ -64,6 +64,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Mode examen retiré de NUM** (B4) — fait, à reflasher. Plus d'entrée « Mode examen » dans Paramètres, plus d'activation, de LED rouge, d'icône dans la barre de titre ni de restrictions (Accueil, Calculs, Équations, apps externes, Labo). Les examens se font sur le slot B (Epsilon). `Ion::ExamMode` et la zone `.exam_mode_buffer` restent (disposition du slot), sans être lus.
 
 - [x] **Icône du Labo** (B5) — fait, à reflasher. Son carré faisait 55×52 (2 px de blanc en haut et en bas, coins moins arrondis) ; il reprend maintenant exactement le carré de Paramètres (55×56, même couleur, mêmes coins, même ombre), flacon inchangé et centré. L'icône de Fichiers a le même défaut, mais elle n'apparaît pas sur l'Accueil.
+- [x] **Paramètres > À propos** (B6) — fait, à reflasher. Lignes Epsilon, Omega et µPython retirées ; nouvelle ligne « Version de NUM » = `NUM_VERSION` (`build/config.mak`, 1.0.0) + hash court du commit au moment du build. Upsilon, batterie, mémoire, numéro de série et FCC ID gardés ; le triple OK sur le numéro de série ajoute toujours le Labo. Capture : `docs/captures/a-propos.png`.
 
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.

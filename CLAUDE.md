@@ -169,4 +169,4 @@ There are **no static C++ constructors on device**: the slot's `start()` (`ion/s
 - `origin` is `DES943/NUM` (push here); `upstream` is the official Upsilon repo (read-only). The main branch is `upsilon-dev`.
 - `apps/rpn` and `apps/atomic` are git submodules.
 - `builds/device/` is tracked on purpose, since it holds the published slot-A image; `builds/simulator/` and `output/` are ignored.
-- The Upsilon app version string is in `build/config.mak` (`UPSILON_VERSION`).
+- The Upsilon app version string is in `build/config.mak` (`UPSILON_VERSION`). NUM's own version is `NUM_VERSION` there too; Settings > À propos shows « Version de NUM » = `NUM_VERSION (hash court)` (`Ion::patchLevel()`), then Upsilon, battery, memory, serial number, FCC ID (no Epsilon/Omega/µPython rows). `ion/Makefile` rewrites `$(BUILD_DIR)/num_version.stamp` only when version or hash change, and `platform_info` and `about_controller` depend on it, so an incremental build never shows a stale hash.

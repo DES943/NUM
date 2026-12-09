@@ -24,7 +24,8 @@ app_settings_src = $(addprefix apps/settings/,\
   sub_menu/brightness_controller.cpp\
 )
 
-SFLAGS += -DOMEGA_STATE="$(OMEGA_STATE)"
+$(call object_for,apps/settings/sub_menu/about_controller.cpp): SFLAGS += -DNUM_VERSION='"$(NUM_VERSION)"'
+$(call object_for,apps/settings/sub_menu/about_controller.cpp): $(NUM_VERSION_STAMP)
 
 app_settings_src += $(app_settings_test_src)
 apps_src += $(app_settings_src)
