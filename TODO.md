@@ -57,6 +57,11 @@ Statut : **à faire**, **en cours** ou **fait**.
 
 - [x] **Images sautées en 160x120-16bits** (A2) — fait. Chaque image coûtait 28 ms d'« envoi » : le CRC-16 de chaque trame était calculé bit par bit en Python. Il passe par `binascii.crc_hqx` (C, même résultat) : 80 trames 14,3 → 0,1 ms sur Mac (×2 sous Windows). La marge de descente de l'écart passe de 15 à 8 % : avec 29 à 31 ms pour 33, l'écart restait bloqué à 1,125-1,25 (24 i/s). Le 320x240-16bits devrait aussi aller plus vite : ses 110 à 230 ms d'« envoi » venaient surtout du CRC (~100 ms), pas de l'USB. À mesurer sous Windows.
 
+- [ ] **Profil pi : 258 Mo sur l'enregistrement d'écran** (A3) — à mesurer sur le vrai Pi (objectif < 150 Mo). Pas de correction simple sans la vidéo ni Windows sous la main. Le chiffre Windows additionne le *working set* des 3 processus (principal + 2 de conversion) : les pages des DLL partagées (FFmpeg de PyAV, numpy, Pillow) y sont comptées une fois par processus, alors que macOS mesure l'empreinte privée (131 à 176 Mo sur Mac). Sous Linux, `VmRSS` compte aussi les bibliothèques partagées. Pistes, dans l'ordre :
+  - mesurer avec `pisim selftest` puis `library --bench --profil pi` sur le Pi (décodage H.264 matériel, module natif, `malloc_trim`) ;
+  - si le chiffre reste haut : compter la mémoire privée (`PrivateUsage` de `PROCESS_MEMORY_COUNTERS_EX` sous Windows, `RssAnon` sous Linux), à décider car les mesures passées ne seraient plus comparables ;
+  - ensuite seulement : un seul processus de conversion en profil pi pour les sources plus grandes que 720p, ou ne pas importer numpy dans les processus quand le module natif est là.
+
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.
 
