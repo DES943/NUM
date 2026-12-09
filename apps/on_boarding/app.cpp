@@ -25,7 +25,7 @@ bool App::processEvent(Ion::Events::Event e) {
   if (e == Ion::Events::Home) {
     return true;
   }
-  if (e == Ion::Events::OnOff && !GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
+  if (e == Ion::Events::OnOff) {
     Ion::Power::standby(); // Force a core reset to exit
   }
   return ::App::processEvent(e);

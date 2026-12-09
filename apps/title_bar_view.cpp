@@ -1,5 +1,4 @@
 #include "title_bar_view.h"
-#include "exam_icon.h"
 #include "global_preferences.h"
 extern "C" {
 #include <assert.h>
@@ -12,7 +11,6 @@ TitleBarView::TitleBarView() :
   m_titleView(KDFont::SmallFont, I18n::Message::Default, 0.5f, 0.5f, Palette::ToolbarText, Palette::Toolbar),
   m_preferenceView(KDFont::SmallFont, 1.0f, 0.5, Palette::ToolbarText, Palette::Toolbar)
 {
-  m_examModeIconView.setImage(ImageStore::ExamIcon);
 }
 
 void TitleBarView::drawRect(KDContext * ctx, KDRect rect) const {
@@ -42,7 +40,7 @@ bool TitleBarView::setShiftAlphaLockStatus(Ion::Events::ShiftAlphaStatus status)
 }
 
 int TitleBarView::numberOfSubviews() const {
-  return 5;
+  return 4;
 }
 
 View * TitleBarView::subviewAtIndex(int index) {
@@ -53,9 +51,6 @@ View * TitleBarView::subviewAtIndex(int index) {
     return &m_preferenceView;
   }
   if (index == 2) {
-    return &m_examModeIconView;
-  }
-  if (index == 3) {
     return &m_shiftAlphaLockView;
   }
   return &m_batteryView;
@@ -71,18 +66,8 @@ void TitleBarView::layoutSubviews(bool force) {
   m_preferenceView.setFrame(KDRect(Metric::TitleBarExternHorizontalMargin, 0, m_preferenceView.minimalSizeForOptimalDisplay().width(), bounds().height()), force);
   KDSize batterySize = m_batteryView.minimalSizeForOptimalDisplay();
   m_batteryView.setFrame(KDRect(bounds().width() - batterySize.width() - Metric::TitleBarExternHorizontalMargin, (bounds().height()- batterySize.height())/2, batterySize), force);
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-    m_examModeIconView.setFrame(KDRect(bounds().width() - batterySize.width() - k_examIconWidth - k_alphaRightMargin - Metric::TitleBarExternHorizontalMargin, (bounds().height() - k_examIconHeight)/2, k_examIconWidth, k_examIconHeight), force);
-  } else {
-    m_examModeIconView.setFrame(KDRectZero, force);
-  }
   KDSize shiftAlphaLockSize = m_shiftAlphaLockView.minimalSizeForOptimalDisplay();
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-   // The Shift/Alpha frame is shifted when examination mode is active
-    m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-batterySize.width()-k_examIconWidth-Metric::TitleBarExternHorizontalMargin-2*k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
-  } else {
-    m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
-  }
+  m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
 }
 
 void TitleBarView::refreshPreferences() {
@@ -90,12 +75,12 @@ void TitleBarView::refreshPreferences() {
   char buffer[bufferSize];
   int numberOfChar = 0;
   Preferences * preferences = Preferences::sharedPreferences();
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamModeSymbolic()) {
-    // Display "cas" if in exam mode with symbolic computation enabled
-      numberOfChar += strlcpy(buffer+numberOfChar, I18n::translate(I18n::Message::Sym), bufferSize - numberOfChar);
-      assert(numberOfChar < bufferSize-1);
-      assert(UTF8Decoder::CharSizeOfCodePoint('/') == 1);
-      buffer[numberOfChar++] = '/';
+  {
+    // « sym/ » : calcul symbolique (toujours permis : NUM n'a pas de mode examen)
+    numberOfChar += strlcpy(buffer+numberOfChar, I18n::translate(I18n::Message::Sym), bufferSize - numberOfChar);
+    assert(numberOfChar < bufferSize-1);
+    assert(UTF8Decoder::CharSizeOfCodePoint('/') == 1);
+    buffer[numberOfChar++] = '/';
   }
   assert(numberOfChar <= bufferSize);
   {
@@ -124,7 +109,6 @@ void TitleBarView::refreshPreferences() {
   }
   
   m_preferenceView.setText(buffer);
-  // Layout the exam mode icon if needed
   layoutSubviews();
 }
 

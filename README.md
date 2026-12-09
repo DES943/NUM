@@ -69,7 +69,7 @@ Discussion, Fichiers, Pong et Vidéo ne sont pas sur l'Accueil : elles sont dans
 
   Retour depuis une de ces apps revient au menu sans redemander le code. Home revient à l'Accueil, et rouvrir le Labo redemande le code.
 - **Reset** : l'activation est gardée dans la mémoire vive de la calculatrice, comme les scripts. Un reset l'efface : refaire les 3 appuis.
-- **Mode examen** : le Labo et ses apps sont cachés et inaccessibles. Les raccourcis (Maj + chiffre, EE, Maj + Ans) ne mènent jamais vers une app du Labo.
+- **Pas de mode examen dans NUM** : il a été retiré (réglage, activation, LED, restrictions). Pour un examen, démarrer sur le slot B (Epsilon). Les raccourcis (Maj + chiffre, EE, Maj + Ans) ne mènent jamais vers une app du Labo.
 - **Discrétion, pas sécurité** : le code est dans le dépôt. Il évite de tomber sur ces apps par hasard, rien de plus.
 
 Captures : `docs/captures/labo-*.png` (refaites avec `scripts/sim-capture.py`).

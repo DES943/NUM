@@ -54,11 +54,11 @@ static Visibility VisibilityOf(::App::Descriptor * descriptor) {
 }
 
 bool ShownOnHome(::App::Descriptor * descriptor) {
-  return Labo::ShownOnHome(VisibilityOf(descriptor), IsActivated(), GlobalPreferences::sharedGlobalPreferences()->isInExamMode());
+  return Labo::ShownOnHome(VisibilityOf(descriptor), IsActivated());
 }
 
 bool OpenableByShortcut(::App::Descriptor * descriptor) {
-  return Labo::OpenableByShortcut(VisibilityOf(descriptor), IsActivated(), GlobalPreferences::sharedGlobalPreferences()->isInExamMode());
+  return Labo::OpenableByShortcut(VisibilityOf(descriptor), IsActivated());
 }
 
 }

@@ -1,21 +1,20 @@
 #include <ion/led.h>
 #include <ion/battery.h>
 #include <ion/usb.h>
-#include <ion/exam_mode.h>
 
 namespace Ion {
 namespace LED {
 
+/* NUM n'a pas de mode examen (Epsilon, dans le slot B, s'en charge) : la LED
+ * suit toujours le câble et la charge. */
 KDColor updateColorWithPlugAndCharge() {
-  KDColor ledColor = getColor();
-  if (ExamMode::FetchExamMode() == 0) { // If exam mode is on, we do not update the LED with the plugged/charging state
-    if (USB::isPlugged()) {
-      ledColor = Battery::isCharging() ? KDColorOrange : KDColorGreen;
-    } else {
-      ledColor = KDColorBlack;
-    }
-    setColor(ledColor);
+  KDColor ledColor;
+  if (USB::isPlugged()) {
+    ledColor = Battery::isCharging() ? KDColorOrange : KDColorGreen;
+  } else {
+    ledColor = KDColorBlack;
   }
+  setColor(ledColor);
   return ledColor;
 }
 

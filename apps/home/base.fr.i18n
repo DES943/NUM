@@ -1,4 +1,2 @@
 Apps = "Applications"
 AppsCapital = "NUMΠ"
-ForbiddenAppInExamMode1 = "Cette application n'est"
-ForbiddenAppInExamMode2 = "pas autorisée en mode examen."

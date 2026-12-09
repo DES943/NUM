@@ -35,10 +35,6 @@ bool isSane(const TarHeader* tar) {
   return !memcmp(tar->magic, "ustar  ", 8) && tar->name[0] != '\x00' && tar->name[0] != '\xFF';
 }
 
-bool isExamModeAndFileNotExecutable(const TarHeader* tar) {
-  return GlobalPreferences::sharedGlobalPreferences()->isInExamMode() && (tar->mode[4] & 0x01) == 0;
-}
-
 bool isArchiveHeaderValid() {
   const TarHeader* tar = reinterpret_cast<const TarHeader*>(0x90200000);
   return isSane(tar);
@@ -53,7 +49,7 @@ bool fileAtIndex(size_t index, File &entry) {
   unsigned size = 0;
 
   // Sanity check.
-  if (!isSane(tar) || isExamModeAndFileNotExecutable(tar)) {
+  if (!isSane(tar)) {
     return false;
   }
 
@@ -70,8 +66,8 @@ bool fileAtIndex(size_t index, File &entry) {
 
     // Check if we found our file.
     if (index == 0) {
-      // If yes, check for sanity and for exam mode stuff
-      if (!isSane(tar) || isExamModeAndFileNotExecutable(tar)) {
+      // If yes, check for sanity
+      if (!isSane(tar)) {
         return false;
       }
 

@@ -46,11 +46,6 @@ void LogoController::viewWillAppear() {
 void LogoController::viewDidDisappear() {
   if (m_didPerformTests) {
     Ion::LED::setColor(m_previousLEDColor);
-    /* TODO: instead of setting again the exam mode, put the previous led color
-     * AND BLINKING.*/
-    if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-      AppsContainer::sharedAppsContainer()->activateExamMode(GlobalPreferences::sharedGlobalPreferences()->examMode());
-    }
   }
   AppsContainer::sharedAppsContainer()->removeTimer(this);
   ViewController::viewDidDisappear();

@@ -14,7 +14,6 @@ Statut : **à faire**, **en cours** ou **fait**.
   - Activation : 3 appuis sur « Numéro de série » dans Paramètres > À propos.
   - Code 0123 (`apps/labo/labo_config.h`), avec blocage progressif.
   - Menu à onglets : Liaison (Discussion, Fichiers), Jeux (Pong), Médias (Vidéo), Outils (Diagnostic, Masquer Labo).
-  - Caché en mode examen.
   - Discussion, Pong et Vidéo ne sont plus sur l'Accueil.
   - L'entrée Flash est prête dans la table du menu mais pas affichée (P3).
 
@@ -26,7 +25,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Décision** — fait : le bootloader n'est pas modifié. Choix du slot par le menu, flash du slot A par le menu Installation (4, puis 1), secours par 6 + reset, jamais de flash pendant qu'Epsilon tourne : dans le README (§1, §5, §8) et AIDE.md (5. Sécurité).
 
 ### P3 — App « Flash » dans Labo
-- [x] **Flash** — fait : Labo > Outils > Flash ouvre le mode mise à jour (DFU, écran « MODE MISE À JOUR » : slot A, 0x90000000, webDFU, Retour, secours 6 + reset). Sans câble, le Labo attend le branchement. Brancher un PC ou le Pi n'ouvre plus ce mode : la calculatrice charge et continue. `NUM_USB_AUTO_DFU=1` rend l'ancien comportement. Inaccessible en mode examen (Labo caché, `enterFlashMode` refuse).
+- [x] **Flash** — fait : Labo > Outils > Flash ouvre le mode mise à jour (DFU, écran « MODE MISE À JOUR » : slot A, 0x90000000, webDFU, Retour, secours 6 + reset). Sans câble, le Labo attend le branchement. Brancher un PC ou le Pi n'ouvre plus ce mode : la calculatrice charge et continue. `NUM_USB_AUTO_DFU=1` rend l'ancien comportement.
 
 ### P4 — pi-sim plus efficace
 - [x] **Module natif des tuiles** — fait : `pisim/native` (C, compilé au premier usage, repli numpy puis Python, sortie identique), `--natif`, tableau Python / numpy / natif dans `profile`. Tuiles + LZ4 ×2,2 à ×2,4 ; conversion complète ×1,2 à ×1,7 sur Mac (le décodage et la palette Pillow ne changent pas). Mesures : `docs/performances.md`.
@@ -61,6 +60,8 @@ Statut : **à faire**, **en cours** ou **fait**.
   - mesurer avec `pisim selftest` puis `library --bench --profil pi` sur le Pi (décodage H.264 matériel, module natif, `malloc_trim`) ;
   - si le chiffre reste haut : compter la mémoire privée (`PrivateUsage` de `PROCESS_MEMORY_COUNTERS_EX` sous Windows, `RssAnon` sous Linux), à décider car les mesures passées ne seraient plus comparables ;
   - ensuite seulement : un seul processus de conversion en profil pi pour les sources plus grandes que 720p, ou ne pas importer numpy dans les processus quand le module natif est là.
+
+- [x] **Mode examen retiré de NUM** (B4) — fait, à reflasher. Plus d'entrée « Mode examen » dans Paramètres, plus d'activation, de LED rouge, d'icône dans la barre de titre ni de restrictions (Accueil, Calculs, Équations, apps externes, Labo). Les examens se font sur le slot B (Epsilon). `Ion::ExamMode` et la zone `.exam_mode_buffer` restent (disposition du slot), sans être lus.
 
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.

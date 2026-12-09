@@ -45,7 +45,8 @@ ci-dessous). Discussion sert aussi aux fichiers et au banc.
   comme avant ; le mode mise à jour s'ouvre par Outils > Flash.
 - **Un reset (bouton au dos) efface l'activation** : elle est gardée dans
   la mémoire vive, comme les scripts. Refaire les 3 appuis.
-- **Mode examen** : le Labo et ses apps sont cachés et inaccessibles.
+- **Pas de mode examen dans NUM** : pour un examen, démarrer sur le slot B
+  (Epsilon officiel).
 - Ce n'est **pas une protection forte** : le code est écrit dans le dépôt
   (`apps/labo/labo_config.h`). Il évite seulement de tomber sur ces apps par
   hasard.
@@ -530,7 +531,7 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 | `calculatrice : pas de bilan reçu (liaison fermée ?)` | la liaison a été coupée avant que la calculatrice envoie son Bilan (câble, Home pendant la lecture, Ctrl+C trop tôt) | sans gravité : les chiffres de pi-sim restent ; pour un bilan complet, arrêter avec Retour sur la calculatrice |
 | écran « MODE MISE À JOUR » | Labo > Outils > Flash est ouvert : la calculatrice attend webDFU | Retour sur la calculatrice (retour au menu du Labo), puis ouvrir Discussion, Fichiers, Vidéo ou Pong |
 | webDFU ne trouve pas la calculatrice branchée | brancher un PC n'ouvre plus le mode mise à jour | Labo > Outils > Flash sur la calculatrice |
-| plus de Labo sur l'Accueil | reset (bouton au dos), mode examen, ou « Masquer Labo » | refaire les 3 appuis sur « Numéro de série » (Paramètres > À propos) ; en mode examen, le Labo reste caché |
+| plus de Labo sur l'Accueil | reset (bouton au dos) ou « Masquer Labo » | refaire les 3 appuis sur « Numéro de série » (Paramètres > À propos) |
 | « Trop d'erreurs, réessayez dans … s » | 3 codes faux à la suite | attendre la fin du décompte (30 s, puis doublé à chaque série, 5 min au plus) |
 | webDFU ne voit plus la calculatrice | pas en mode mise à jour (une app NUM Link est ouverte, ou Flash n'a pas été ouvert) ; ou une autre page web lui parle | Home pour quitter l'app, puis Labo > Outils > Flash ; fermer les autres pages (my.numworks.com, autre webDFU) ; Chrome ou Edge seulement |
 | la vidéo ne passe pas en 2x quand OK est tenu (le badge « 2x » s'affiche quand même) | pi-sim trop ancien : il ignore la commande VITESSE | mettre pi-sim à jour (clé : `build_portable.py … --maj`) |

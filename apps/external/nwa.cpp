@@ -32,11 +32,6 @@ bool isSane(const NWAHeader * app) {
 }
 
 const NWAHeader * firstApp() {
-  // Block NWA apps in exam mode (the format mixes user data and app code)
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-    return nullptr;
-  }
-
   const NWAHeader * appHeader = reinterpret_cast<const NWAHeader*>(Ion::externalAppsFlashStart());
   return appHeader;
 }
@@ -111,10 +106,6 @@ const NWAHeader * appAtIndex(size_t index) {
 typedef uint32_t (*entrypoint)();
 
 uint32_t executeApp(size_t index) {
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-    return 0;
-  }
-
   const NWAHeader * app = appAtIndex(index);
   if (app != nullptr) {
     char * entrypointAddress = (char *)app + app->m_entrypointOffset + 1;

@@ -60,10 +60,6 @@ void LaboController::setMode(Screen::Mode mode) {
 
 bool LaboController::handleEvent(Ion::Events::Event event) {
   m_screen.now = Ion::Timing::millis();
-  // Mode examen : le Labo n'existe pas (l'Accueil et les raccourcis le cachent déjà)
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-    return false;
-  }
   switch (m_screen.mode) {
     case Screen::Mode::Code:
       return handleCodeEvent(event);

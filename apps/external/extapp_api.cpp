@@ -125,8 +125,6 @@ int extapp_fileListWithExtension(const char ** filenames, int maxrecords, const 
       return j;
     }
   }
-  // Don't read external files the exam mode is enabled
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) return j;
   if (storage == EXTAPP_FLASH_FILE_SYSTEM || storage == EXTAPP_BOTH_FILE_SYSTEM) {
     int n = External::Archive::numberOfFiles();
     for (int i = 0; i < n && j < maxrecords; i++) {
@@ -277,8 +275,6 @@ const int16_t translated_keys[] =
 
 int extapp_restoreBackup(int mode) {
   // Restoring the backup is allowed even if the write protection is enabled, because it may have been writted by Khi.x
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode())
-    return 0;
   size_t length = 32 * 1024;
   if (mode == -1) { // restore backup saved when exam mode was set
     uint8_t * src = (uint8_t *)(0x90800000 - 2 * length);
@@ -374,7 +370,8 @@ bool extapp_writeMemory(unsigned char * dest, const unsigned char * data, size_t
 }
 
 bool extapp_inExamMode() {
-  return GlobalPreferences::sharedGlobalPreferences()->isInExamMode();
+  // NUM n'a pas de mode examen ; l'entrée reste dans la table de l'API
+  return false;
 }
 
 extern "C" void (* const apiPointers[])(void) = {

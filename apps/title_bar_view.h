@@ -19,9 +19,6 @@ public:
   void reload();
 private:
   constexpr static KDCoordinate k_alphaRightMargin = 5;
-  constexpr static KDCoordinate k_examIconWidth = 18;
-  constexpr static KDCoordinate k_examIconHeight = 9;
-  constexpr static KDCoordinate k_examIconMargin = 93;
   int numberOfSubviews() const override;
   void layoutSubviews(bool force = false) override;
   View * subviewAtIndex(int index) override;
@@ -29,7 +26,6 @@ private:
   BatteryView m_batteryView;
   ShiftAlphaLockView m_shiftAlphaLockView;
   BufferTextView m_preferenceView;
-  ImageView m_examModeIconView;
 };
 
 #endif

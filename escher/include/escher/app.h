@@ -29,12 +29,6 @@ public:
   public:
     virtual I18n::Message name() { return (I18n::Message)0; }
     virtual I18n::Message upperName() { return (I18n::Message)0; }
-    enum class ExaminationLevel {
-      No= 0,
-      Basic = 1,
-      Strict = 2,
-    };
-    virtual ExaminationLevel examinationLevel();
     virtual const Image * icon() { return nullptr; }
     // NUM : pas de barre de titre (l'application dessine tout l'écran)
     virtual bool fullScreen() { return false; }

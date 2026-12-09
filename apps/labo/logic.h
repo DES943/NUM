@@ -212,21 +212,21 @@ private:
 
 /* Accueil : l'application est-elle sur la grille ? */
 enum class Visibility : uint8_t { Always, LaboOnly, LaboEntry };
-inline bool ShownOnHome(Visibility visibility, bool laboActivated, bool examMode) {
+inline bool ShownOnHome(Visibility visibility, bool laboActivated) {
   switch (visibility) {
     case Visibility::Always:
       return true;
     case Visibility::LaboOnly:
       return false;                        // seulement depuis le menu du Labo
     case Visibility::LaboEntry:
-      return laboActivated && !examMode;   // caché en mode examen
+      return laboActivated;
   }
   return false;
 }
 /* Raccourcis du conteneur (Maj + chiffre, EE, Maj + Ans) : jamais vers une
  * app du Labo (le code serait contourné), le Labo lui-même comme l'Accueil */
-inline bool OpenableByShortcut(Visibility visibility, bool laboActivated, bool examMode) {
-  return ShownOnHome(visibility, laboActivated, examMode);
+inline bool OpenableByShortcut(Visibility visibility, bool laboActivated) {
+  return ShownOnHome(visibility, laboActivated);
 }
 
 }

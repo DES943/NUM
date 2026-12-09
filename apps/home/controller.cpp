@@ -5,7 +5,6 @@
 #include <apps/home/apps_layout.h>
 #include "../apps_container.h"
 #include "../global_preferences.h"
-#include "../exam_mode_configuration.h"
 
 extern "C" {
 #include <assert.h>
@@ -108,39 +107,31 @@ bool Controller::handleEvent(Ion::Events::Event event) {
     }
 #ifdef HOME_DISPLAY_EXTERNALS
     if (entry.kind == Grid::Kind::External) {
-      if (GlobalPreferences::sharedGlobalPreferences()->examMode() == GlobalPreferences::ExamMode::Dutch || GlobalPreferences::sharedGlobalPreferences()->examMode() == GlobalPreferences::ExamMode::NoSymNoText || GlobalPreferences::sharedGlobalPreferences()->examMode() == GlobalPreferences::ExamMode::NoSym) {
-        App::app()->displayWarning(I18n::Message::ForbiddenAppInExamMode1, I18n::Message::ForbiddenAppInExamMode2);
-      } else {
-        External::Archive::File executable;
-        if (External::Archive::executableAtIndex(entry.index, executable)) {
-          uint32_t res = External::Archive::executeFile(executable.name, ((App *)m_app)->heap(), ((App *)m_app)->heapSize());
-          ((App*)m_app)->redraw();
-          switch(res) {
-            case 0:
-              break;
-            case 1:
-              Container::activeApp()->displayWarning(I18n::Message::ExternalAppApiMismatch);
-              break;
-            case 2:
-              Container::activeApp()->displayWarning(I18n::Message::StorageMemoryFull1);
-              break;
-            default:
-              Container::activeApp()->displayWarning(I18n::Message::ExternalAppExecError);
-              break;
-          }
+      External::Archive::File executable;
+      if (External::Archive::executableAtIndex(entry.index, executable)) {
+        uint32_t res = External::Archive::executeFile(executable.name, ((App *)m_app)->heap(), ((App *)m_app)->heapSize());
+        ((App*)m_app)->redraw();
+        switch(res) {
+          case 0:
+            break;
+          case 1:
+            Container::activeApp()->displayWarning(I18n::Message::ExternalAppApiMismatch);
+            break;
+          case 2:
+            Container::activeApp()->displayWarning(I18n::Message::StorageMemoryFull1);
+            break;
+          default:
+            Container::activeApp()->displayWarning(I18n::Message::ExternalAppExecError);
+            break;
         }
       }
       return true;
     }
 #endif
     ::App::Snapshot * selectedSnapshot = container->appSnapshotAtIndex(entry.index);
-    if (ExamModeConfiguration::appIsForbiddenInExamMode(selectedSnapshot->descriptor()->examinationLevel(), GlobalPreferences::sharedGlobalPreferences()->examMode())) {
-      App::app()->displayWarning(I18n::Message::ForbiddenAppInExamMode1, I18n::Message::ForbiddenAppInExamMode2);
-    } else {
-      bool switched = container->switchTo(selectedSnapshot);
-      assert(switched);
-      (void) switched; // Silence compilation warning about unused variable.
-    }
+    bool switched = container->switchTo(selectedSnapshot);
+    assert(switched);
+    (void) switched; // Silence compilation warning about unused variable.
     return true;
   }
 

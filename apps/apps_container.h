@@ -9,8 +9,6 @@
 #include "empty_battery_window.h"
 #include "math_toolbox.h"
 #include "math_variable_box_controller.h"
-#include "exam_pop_up_controller.h"
-#include "exam_pop_up_controller_delegate.h"
 #include "battery_timer.h"
 #include "suspend_timer.h"
 #include "global_preferences.h"
@@ -21,7 +19,7 @@
 
 #include <ion/events.h>
 
-class AppsContainer : public Container, ExamPopUpControllerDelegate, Ion::StorageDelegate {
+class AppsContainer : public Container, Ion::StorageDelegate {
 public:
   static AppsContainer * sharedAppsContainer();
   AppsContainer();
@@ -48,16 +46,12 @@ public:
   bool updateBatteryState();
   void refreshPreferences();
   void reloadTitleBarView();
-  void displayExamModePopUp(GlobalPreferences::ExamMode mode);
   void shutdownDueToLowBattery();
   void setShiftAlphaStatus(Ion::Events::ShiftAlphaStatus newStatus);
   CodePoint XNT(CodePoint defaultXNT, bool * shouldRemoveLastCharacter) { return m_XNTLoop.XNT(defaultXNT, shouldRemoveLastCharacter); }
   void resetXNT() { m_XNTLoop.reset(); }
   OnBoarding::PromptController * promptController();
   void redrawWindow(bool force = false);
-  void activateExamMode(GlobalPreferences::ExamMode examMode);
-  // Exam pop-up controller delegate
-  void examDeactivatingPopUpIsDismissed() override;
   // Ion::StorageDelegate
   void storageDidChangeForRecord(const Ion::Storage::Record record) override;
   void storageIsFull() override;
@@ -83,7 +77,6 @@ private:
   Shared::GlobalContext m_globalContext;
   MathToolbox m_mathToolbox;
   MathVariableBoxController m_variableBoxController;
-  ExamPopUpController m_examPopUpController;
   OnBoarding::PromptController m_promptController;
   BatteryTimer m_batteryTimer;
   SuspendTimer m_suspendTimer;

@@ -10,7 +10,7 @@ namespace Labo {
 /* Labo : app cachée qui regroupe les apps NUM (Discussion, Fichiers, Pong,
  * Vidéo) et des outils. Activée par 3 appuis sur « Numéro de série »
  * (Paramètres > À propos), protégée par un code (labo_config.h) demandé à
- * chaque ouverture depuis l'Accueil. Cachée en mode examen. */
+ * chaque ouverture depuis l'Accueil. */
 class App : public ::App {
 public:
   class Descriptor : public ::App::Descriptor {

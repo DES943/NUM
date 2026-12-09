@@ -37,7 +37,6 @@ MainController::MainController(Responder * parentResponder, InputEventHandlerDel
   m_localizationController(this, Metric::CommonTopMargin, LocalizationController::Mode::Language),
   m_accessibilityController(this),
   m_codeOptionsController(this),
-  m_examModeController(this),
   m_aboutController(this),
   m_preferencesController(this),
   m_externalController(this)
@@ -83,8 +82,6 @@ bool MainController::handleEvent(Ion::Events::Event event) {
     I18n::Message title = model()->childAtIndex(selectedRow())->label();
     if (title == I18n::Message::Brightness || title == I18n::Message::Language) {
       assert(false);
-    } else if (title == I18n::Message::ExamMode) {
-      subController = &m_examModeController;
     } else if (title == I18n::Message::About) {
       subController = &m_aboutController;
     } else if (title == I18n::Message::BrightnessSettings) {

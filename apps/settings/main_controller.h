@@ -6,7 +6,6 @@
 #include "message_table_cell_with_gauge_with_separator.h"
 #include "sub_menu/about_controller.h"
 #include "sub_menu/accessibility_controller.h"
-#include "sub_menu/exam_mode_controller.h"
 #include "sub_menu/code_options_controller.h"
 #include "sub_menu/localization_controller.h"
 #include "sub_menu/math_options_controller.h"
@@ -53,8 +52,7 @@ private:
   constexpr static int k_indexOfMathOptionsChildren = 0;
   constexpr static int k_indexOfBrightnessCell = k_indexOfMathOptionsChildren + 1;
   constexpr static int k_indexOfLanguageCell = k_indexOfBrightnessCell + 1;
-  constexpr static int k_indexOfExamModeCell = k_indexOfLanguageCell + 1;
-  constexpr static int k_indexOfFontCell = k_indexOfExamModeCell + 1;
+  constexpr static int k_indexOfFontCell = k_indexOfLanguageCell + 1;
   /* Pop-up cell and About cell are located at the same index because pop-up
    * cell is optional. We must always correct k_indexOfAboutCell with
    * hasPrompt() (TODO: make hasPrompt() constexpr and correct
@@ -75,7 +73,6 @@ private:
   LocalizationController m_localizationController;
   AccessibilityController m_accessibilityController;
   CodeOptionsController m_codeOptionsController;
-  ExamModeController m_examModeController;
   AboutController m_aboutController;
   PreferencesController m_preferencesController;
   ExternalController m_externalController;

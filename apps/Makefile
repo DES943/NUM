@@ -45,9 +45,6 @@ apps_src += $(addprefix apps/,\
   battery_timer.cpp \
   battery_view.cpp \
   empty_battery_window.cpp \
-  exam_pop_up_controller.cpp \
-  exam_mode_configuration_official.cpp:+official \
-  exam_mode_configuration_non_official.cpp:-official \
   global_preferences.cpp \
   host_filemanager.cpp \
   i18n.py \
@@ -62,10 +59,6 @@ apps_src += $(addprefix apps/,\
   timer_manager.cpp \
   title_bar_view.cpp \
   xnt_loop.cpp \
-)
-
-tests_src += $(addprefix apps/,\
-  exam_mode_configuration_non_official.cpp \
 )
 
 
@@ -106,8 +99,6 @@ $(eval $(call rule_for, \
 $(BUILD_DIR)/apps/i18n.h: $(BUILD_DIR)/apps/i18n.cpp
 
 # Handle PNG files
-
-$(eval $(call depends_on_image,apps/title_bar_view.cpp,apps/exam_icon.png))
 
 $(call object_for,$(apps_src) $(tests_src)): $(BUILD_DIR)/apps/i18n.h
 $(call object_for,$(apps_src) $(tests_src)): $(BUILD_DIR)/apps/home/apps_layout.h

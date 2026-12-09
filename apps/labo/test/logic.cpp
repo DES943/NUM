@@ -128,16 +128,16 @@ QUIZ_CASE(labo_menu_tabs) {
   quiz_assert(menu.tab() == static_cast<int>(Tab::Tools));
 }
 
-// Accueil et raccourcis : apps du Labo jamais ; Labo seulement activé et hors mode examen
-QUIZ_CASE(labo_home_visibility_and_exam_mode) {
-  quiz_assert(ShownOnHome(Visibility::Always, false, false));
-  quiz_assert(ShownOnHome(Visibility::Always, true, true));
-  quiz_assert(!ShownOnHome(Visibility::LaboOnly, true, false));
-  quiz_assert(!ShownOnHome(Visibility::LaboEntry, false, false));
-  quiz_assert(ShownOnHome(Visibility::LaboEntry, true, false));
-  quiz_assert(!ShownOnHome(Visibility::LaboEntry, true, true));    // mode examen
-  quiz_assert(!OpenableByShortcut(Visibility::LaboOnly, true, false));
-  quiz_assert(!OpenableByShortcut(Visibility::LaboEntry, true, true));
+// Accueil et raccourcis : apps du Labo jamais ; Labo seulement une fois activé
+QUIZ_CASE(labo_home_visibility) {
+  quiz_assert(ShownOnHome(Visibility::Always, false));
+  quiz_assert(ShownOnHome(Visibility::Always, true));
+  quiz_assert(!ShownOnHome(Visibility::LaboOnly, true));
+  quiz_assert(!ShownOnHome(Visibility::LaboEntry, false));
+  quiz_assert(ShownOnHome(Visibility::LaboEntry, true));
+  quiz_assert(!OpenableByShortcut(Visibility::LaboOnly, true));
+  quiz_assert(OpenableByShortcut(Visibility::LaboEntry, true));
+  quiz_assert(!OpenableByShortcut(Visibility::LaboEntry, false));
 }
 
 // Retour depuis une sous-app : le menu, une seule fois, sans le code

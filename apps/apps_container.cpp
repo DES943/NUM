@@ -2,7 +2,6 @@
 #include "labo/session.h"
 #include "apps_container_storage.h"
 #include "global_preferences.h"
-#include "exam_mode_configuration.h"
 #include <ion.h>
 #include <poincare/init.h>
 #include <poincare/exception_checkpoint.h>
@@ -37,7 +36,6 @@ AppsContainer::AppsContainer() :
   m_emptyBatteryWindow(),
   m_globalContext(),
   m_variableBoxController(),
-  m_examPopUpController(this),
   m_promptController(k_promptMessages, k_promptFGColors, k_promptBGColors, k_promptNumberOfMessages),
   m_batteryTimer(),
   m_suspendTimer(),
@@ -159,10 +157,7 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
        * We do it before switching to USB application to redraw the battery
        * pictogram. */
       updateBatteryState();
-      if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-        // If we are in exam mode, we don't switch to usb connected app
-        didProcessEvent = true;
-      } else if (Ion::USB::Link::isActive()) {
+      if (Ion::USB::Link::isActive()) {
         // Une application a ouvert NUM Link : elle gère l'USB, pas de mode DFU
         didProcessEvent = true;
       } else if (!NUM_USB_AUTO_DFU) {
@@ -262,11 +257,7 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
   // Warning: if the window is dirtied, you need to call window()->redraw()
   if (event == Ion::Events::USBPlug) {
     if (Ion::USB::isPlugged()) {
-      // If the exam mode is enabled, we ask to disable it, else, we enable USB
-      if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-        displayExamModePopUp(GlobalPreferences::ExamMode::Off);
-        window()->redraw();
-      } else if (NUM_USB_AUTO_DFU) {
+      if (NUM_USB_AUTO_DFU) {
         Ion::USB::enable();
       }
       // Update brightness when USB is plugged
@@ -301,7 +292,7 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
 
   // Iterate through the switch events to find the one that matches the event, if one match, switch to the app at the index of the switch event.
   /* NUM : jamais vers une app du Labo (le code serait contourné), ni vers
-   * le Labo caché ou en mode examen */
+   * le Labo caché */
   for(int i = 0; i < std::min((int) (sizeof(switch_events) / sizeof(Ion::Events::Event)), APPS_CONTAINER_SNAPSHOT_COUNT); i++) {
     if (event == switch_events[i]) {
       App::Snapshot * target = appSnapshotAtIndex(i+1);
@@ -398,13 +389,7 @@ bool AppsContainer::switchTo(App::Snapshot * snapshot) {
 void AppsContainer::run() {
   KDRect screenRect = KDRect(0, 0, Ion::Display::Width, Ion::Display::Height);
   window()->setFrame(screenRect, false);
-  /* We push a white screen here, because fetching the exam mode takes some time
-   * and it is visible when reflashing a N0100 (there is some noise on the
-   * screen before the logo appears). */
   Ion::Display::pushRectUniform(screenRect, KDColorWhite);
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-    activateExamMode(GlobalPreferences::sharedGlobalPreferences()->examMode());
-  }
   refreshPreferences();
 
   /* ExceptionCheckpoint stores the value of the stack pointer when setjump is
@@ -472,11 +457,6 @@ void AppsContainer::reloadTitleBarView() {
   m_window.reloadTitleBarView();
 }
 
-void AppsContainer::displayExamModePopUp(GlobalPreferences::ExamMode mode) {
-  m_examPopUpController.setTargetExamMode(mode);
-  s_activeApp->displayModalViewController(&m_examPopUpController, 0.f, 0.f, Metric::ExamPopUpTopMargin, Metric::PopUpRightMargin, Metric::ExamPopUpBottomMargin, Metric::PopUpLeftMargin);
-}
-
 void AppsContainer::shutdownDueToLowBattery() {
   if (Ion::Battery::level() != Ion::Battery::Charge::EMPTY) {
   /* We early escape here. When the battery switches from LOW to EMPTY, it
@@ -488,12 +468,9 @@ void AppsContainer::shutdownDueToLowBattery() {
   }
   while (Ion::Battery::level() == Ion::Battery::Charge::EMPTY && !Ion::USB::isPlugged()) {
     Ion::Backlight::setBrightness(0);
-    if (!GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {
-      /* Unless the LED is lit up for the exam mode, switch off the LED. IF the
-       * low battery event happened during the Power-On Self-Test, a LED might
-       * have stayed lit up. */
-      Ion::LED::setColor(KDColorBlack);
-    }
+    /* If the low battery event happened during the Power-On Self-Test, a
+     * LED might have stayed lit up. */
+    Ion::LED::setColor(KDColorBlack);
     m_emptyBatteryWindow.redraw(true);
     Ion::Timing::msleep(3000);
     Ion::Power::suspend();
@@ -521,32 +498,10 @@ void AppsContainer::redrawWindow(bool force) {
   m_window.redraw(force);
 }
 
-void AppsContainer::activateExamMode(GlobalPreferences::ExamMode examMode) {
-  assert(examMode != GlobalPreferences::ExamMode::Off && examMode != GlobalPreferences::ExamMode::Unknown);
-  reset();
-  Ion::LED::setColor(KDColorRed);
-  /* The Dutch exam mode LED is supposed to be orange but we can only make
-   * blink "pure" colors: with RGB leds on or off (as the PWM is used for
-   * blinking). The closest "pure" color is Yellow. Moreover, Orange LED is
-   * already used when the battery is charging. Using yellow, we can assert
-   * that the yellow LED only means that Dutch exam mode is on and avoid
-   * confusing states when the battery is charging and states when the Dutch
-   * exam mode is on. */
-  // Ion::LED::setColor(examMode == GlobalPreferences::ExamMode::Dutch ? KDColorYellow : KDColorRed);
-  Ion::LED::setBlinking(1000, 0.1f);
-}
-
-void AppsContainer::examDeactivatingPopUpIsDismissed() {
-  if (NUM_USB_AUTO_DFU && Ion::USB::isPlugged()) {
-    Ion::USB::enable();
-  }
-}
-
 bool AppsContainer::enterFlashMode() {
   /* Labo > Outils > Flash : même écran et même mode DFU qu'au branchement
-   * dans Upsilon, mais seulement à la demande. Jamais en mode examen. */
-  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()
-      || !Ion::USB::isPlugged() || Ion::USB::Link::isActive()) {
+   * dans Upsilon, mais seulement à la demande. */
+  if (!Ion::USB::isPlugged() || Ion::USB::Link::isActive()) {
     return false;
   }
   updateBatteryState();

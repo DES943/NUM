@@ -2,7 +2,6 @@
 #include "../shared/poincare_helpers.h"
 #include "../shared/scrollable_multiple_expressions_view.h"
 #include "../global_preferences.h"
-#include "../exam_mode_configuration.h"
 #include "app.h"
 #include <poincare/exception_checkpoint.h>
 #include <poincare/undefined.h>
@@ -153,9 +152,6 @@ Calculation::DisplayOutput Calculation::displayOutput(Context * context) {
       (strcmp(approximateOutputText(NumberOfSignificantDigits::Maximal), Undefined::Name()) == 0 &&
        strcmp(inputText(), exactOutputText()) == 0)
       ||
-      // Force all outputs to be ApproximateOnly if required by the exam mode configuration
-      ExamModeConfiguration::exactExpressionsAreForbidden(GlobalPreferences::sharedGlobalPreferences()->examMode())
-      ||
       /* If the input contains the following types, we only display the
        * approximate output. */
       input().recursivelyMatches(
@@ -230,9 +226,6 @@ Calculation::EqualSign Calculation::exactAndApproximateDisplayedOutputsAreEqual(
 }
 
 Calculation::AdditionalInformationType Calculation::additionalInformationType(Context * context) {
-  if (ExamModeConfiguration::exactExpressionsAreForbidden(GlobalPreferences::sharedGlobalPreferences()->examMode())) {
-    return AdditionalInformationType::None;
-  }
   Preferences * preferences = Preferences::sharedPreferences();
   Preferences::ComplexFormat complexFormat = Expression::UpdatedComplexFormatWithTextInput(preferences->complexFormat(), m_inputText);
   Expression i = input();
