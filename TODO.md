@@ -55,6 +55,8 @@ Statut : **à faire**, **en cours** ou **fait**.
 ### P11 — Retours de tests de b95dd9119 et ee1fb091d (Windows, bulk)
 - [ ] **Bilan absent dans les bancs** (A1) — diagnostic fait, cause à confirmer sous Windows. Sur le simulateur en TCP, le BILAN arrive à chaque essai (7 sur 7), même avec un pi-sim deux fois plus lent. La calculatrice n'a pas changé depuis 688549e57. pi-sim attend maintenant que la FIN soit confirmée (3 s), puis le BILAN (4 s), et dit quelle étape a manqué au lieu de « liaison fermée ? » : FIN pas envoyée, FIN non confirmée, liaison fermée après la FIN, ou FIN confirmée sans BILAN (avec les messages reçus depuis).
 
+- [x] **Images sautées en 160x120-16bits** (A2) — fait. Chaque image coûtait 28 ms d'« envoi » : le CRC-16 de chaque trame était calculé bit par bit en Python. Il passe par `binascii.crc_hqx` (C, même résultat) : 80 trames 14,3 → 0,1 ms sur Mac (×2 sous Windows). La marge de descente de l'écart passe de 15 à 8 % : avec 29 à 31 ms pour 33, l'écart restait bloqué à 1,125-1,25 (24 i/s). Le 320x240-16bits devrait aussi aller plus vite : ses 110 à 230 ms d'« envoi » venaient surtout du CRC (~100 ms), pas de l'USB. À mesurer sous Windows.
+
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.
 

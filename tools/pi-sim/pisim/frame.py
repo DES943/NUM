@@ -6,6 +6,7 @@ Entiers en petit-boutiste. CRC-16/CCITT-FALSE sur tous les octets qui le
 précèdent, magique compris.
 """
 
+import binascii
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -51,7 +52,16 @@ class Frame:
 
 
 def crc16(data: bytes, crc: int = 0xFFFF) -> int:
-    """CRC-16/CCITT-FALSE : polynôme 0x1021, init 0xFFFF, sans réflexion."""
+    """CRC-16/CCITT-FALSE : polynôme 0x1021, init 0xFFFF, sans réflexion.
+    binascii.crc_hqx calcule exactement ce CRC, en C : la version bit par
+    bit en Python coûtait ~0,2 ms par trame de 512 octets (Mac ; deux fois
+    plus sous Windows), soit ~28 ms par image 160x120 en 16 bits et une
+    centaine en 320x240, de quoi faire sauter des images."""
+    return binascii.crc_hqx(data, crc)
+
+
+def crc16_reference(data: bytes, crc: int = 0xFFFF) -> int:
+    """Le même CRC bit par bit (référence des tests)."""
     for byte in data:
         crc ^= byte << 8
         for _ in range(8):

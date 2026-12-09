@@ -74,7 +74,9 @@ FIN_ACK_TIMEOUT = 3.0           # s : confirmation de la FIN (et de ce qui la pr
 SUMMARY_TIMEOUT = 4.0           # s : BILAN après la FIN confirmée
 COST_WINDOW = 1.0               # s : le coût d'une image est la moyenne de la dernière seconde
 # (une image clé ou un à-coup du système ne fait pas monter l'écart à lui seul)
-STRIDE_DOWN_MARGIN = 1.15       # l'écart baisse quand le coût moyen laisse 15 % de marge
+STRIDE_DOWN_MARGIN = 1.08       # l'écart baisse quand le coût moyen laisse 8 % de marge
+# (15 % bloquait l'écart à 1,125-1,25 pour un coût de 29 à 31 ms sur 33 : 24 i/s
+# au lieu de 30 ; la montée garde 5 %, la moyenne sur 1 s évite les allers-retours)
 # Adaptation au débit : d'abord moins d'images par seconde, par paliers fins
 # (une sur 1,125, 1,25… : l'écart suit le coût mesuré d'une image), jusqu'à
 # ADAPT_MIN_FPS ; ensuite la qualité baisse : les

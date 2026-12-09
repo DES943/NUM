@@ -440,6 +440,34 @@ def test_stride_recovers_quickly():
     assert all(s == 1.0 for t, s in strides if t > 2.8)
 
 
+def test_stride_returns_to_one_near_the_budget():
+    """Film 160x120 en 16 bits : ~29,5 ms par image pour 33. Après une
+    seconde lente (images clés), l'écart doit revenir à 1 (30 i/s), pas
+    rester à 1,125-1,25 (24 i/s, des images sautées sans raison)."""
+    wire = Wire()
+
+    class NearBudget(SpikySource):
+        def payloads_at(self, t):
+            self.count += 1
+            # Attente active : time.sleep déborde de ~4 ms sur macOS
+            end = time.perf_counter() + (0.06 if t < 1.0 else 0.0295)
+            while time.perf_counter() < end:
+                pass
+            return self.tiler.tiles(bytes(self.fmt.frame_size))
+    source = NearBudget()
+    streamer = video.Streamer(wire, wire.pi, lambda _: None, source.fmt, fps=30)
+    strides = []
+    original = source.payloads_at
+
+    def watch(t):
+        strides.append((t, streamer.stride))
+        return original(t)
+    source.payloads_at = watch
+    streamer.run(source, "près du budget", duration=4.0, report=False)
+    assert max(s for _, s in strides) >= 1.5
+    assert all(s == 1.0 for t, s in strides if t > 3.0)
+
+
 def test_stride_steps():
     assert video.stride_for(0.5) == 1.0
     assert video.stride_for(1.0) == 1.125            # 5 % de marge

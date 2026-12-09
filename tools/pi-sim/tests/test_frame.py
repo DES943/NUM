@@ -2,7 +2,7 @@
 
 import pytest
 
-from pisim.frame import (FIRST_LAST, Channel, Decoder, Frame, Type, crc16,
+from pisim.frame import (FIRST_LAST, Channel, Decoder, Frame, Type, crc16, crc16_reference,
                          encode)
 
 CHAT_DATA = bytes.fromhex("4e 4d 01 02 01 03 01 00 05 00 53 61 6c 75 74 4c 98")
@@ -18,6 +18,18 @@ VECTORS = [
 
 def test_crc16_check_value():
     assert crc16(b"123456789") == 0x29B1
+    assert crc16_reference(b"123456789") == 0x29B1
+
+
+def test_crc16_matches_bitwise_reference():
+    """binascii.crc_hqx = CRC-16/CCITT-FALSE bit par bit, valeur de départ comprise"""
+    import random
+    rng = random.Random(1)
+    for _ in range(300):
+        data = bytes(rng.randrange(256) for _ in range(rng.randrange(0, 600)))
+        start = rng.randrange(0x10000)
+        assert crc16(data, start) == crc16_reference(data, start)
+        assert crc16(data) == crc16_reference(data)
 
 
 @pytest.mark.parametrize("frame,raw", VECTORS)

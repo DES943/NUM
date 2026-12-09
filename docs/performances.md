@@ -96,7 +96,7 @@ Avant, l'écart entre deux images envoyées était entier (une sur 1, 2,
 sur 2, soit 7,5 i/s, le plancher. Maintenant l'écart va par paliers de
 1/8 : le coût mesuré d'une image, plus 5 %, arrondi au palier supérieur.
 Il redescend au plus toutes les 0,5 s, directement à ce que permet le coût
-mesuré, avec 15 % de marge (voir « Images sautées sans raison » plus bas :
+mesuré, avec 8 % de marge (15 % au début ; voir « Images sautées sans raison » plus bas :
 la première version ne redescendait que d'un palier à la fois).
 
 | Liaison (i/s possibles sur 15) | Avant : écart, i/s envoyées | Après : écart, i/s envoyées |
@@ -321,7 +321,7 @@ assez vite (`selftest`), mais pi-sim sautait des images :
 - Le coût d'une image est la **moyenne de la dernière seconde** : une
   image clé ou une PALETTE se dilue sur 30 images. L'écart redescend au
   plus toutes les 0,5 s, **directement** à ce que permet ce coût, avec
-  15 % de marge. Horloge `perf_counter` (sous Windows, `monotonic` avance
+  15 % de marge (8 % depuis : voir « CRC-16 et écart bloqué » plus bas). Horloge `perf_counter` (sous Windows, `monotonic` avance
   par pas de 15,6 ms avant Python 3.13).
 - Morceaux coupés à **4 s** entre deux images clés trop espacées
   (`fastconv.plan_chunk`) : le processus décode depuis l'image clé
@@ -430,3 +430,30 @@ Il enchaîne 3 vidéos et 3 formats, deux fois. Aucun conteneur PyAV ne doit
 rester ouvert, et le second tour ne doit pas monter de plus de 40 Mo
 (l'ancien code échoue).
 
+
+## CRC-16 et écart bloqué (retours Windows de b95dd9119)
+
+Film en 160x120-16bits : 23,8 à 24,6 i/s au lieu de 28,6, 52 à 60 images
+sautées et 21 reprises, alors que la liaison n'attendait que 0,4 ms par
+image. L'« envoi » prenait 28 ms par image : c'était le calcul du CRC-16 de
+chaque trame, écrit bit par bit en Python (`pisim/frame.py`).
+
+| Mise en trame d'une image (Mac, données incompressibles) | Trames | Avant | Après |
+|---|---:|---:|---:|
+| 160x120-palette | 40 | 6,7 ms | 0,05 ms |
+| 160x120-16bits | 80 | 14,3 ms | 0,10 ms |
+| 320x240-16bits | 320 | 53,2 ms | 0,39 ms |
+
+Sous Windows, Python est environ deux fois plus lent : ~28 ms en 160x120 et
+~100 ms en 320x240. Ça correspond aux 110 à 230 ms d'« envoi » mesurés en
+320x240-16bits, attribués jusqu'ici à l'USB. `binascii.crc_hqx` calcule le
+même CRC (CRC-16/CCITT-FALSE, valeur de départ comprise) en C ; la version
+bit par bit reste comme référence des tests.
+
+L'écart, lui, redescendait seulement si le coût moyen laissait 15 % de
+marge : avec 29 à 31 ms pour 33, une image clé le faisait monter à 1,125
+ou 1,25 (24 à 26,7 i/s), et il ne redescendait plus. La marge de descente
+passe à 8 % (5 % pour la montée) ; la moyenne sur une seconde suffit à
+éviter les allers-retours. Test :
+`tests/test_library.py::test_stride_returns_to_one_near_the_budget`
+(il échoue avec 15 %).
