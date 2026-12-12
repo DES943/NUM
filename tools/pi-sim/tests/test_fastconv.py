@@ -401,3 +401,34 @@ def test_close_never_forgets_workers_while_pool_runs(slow):
     assert executor.process.terminated is slow
     assert time.monotonic() - began < 2.0
     assert cache._executor is None
+
+
+def test_animated_images_go_to_workers_except_gif_to_palette(tmp_path):
+    """PNG animé et GIF vers 16 bits ou YUV : ffmpeg, dans le processus de
+    conversion (le fil Pillow du processus principal prenait le verrou de
+    Python à l'envoi USB). GIF vers palette : Pillow (index gardés)."""
+    gif = str(tmp_path / "a.gif")
+    apng = str(tmp_path / "a.png")
+    assert fastconv.usable(gif, fmt=FORMATS["320x240-16bits"])
+    assert fastconv.usable(gif, fmt=FORMATS["320x240-yuv420"])
+    assert not fastconv.usable(gif, fmt=FORMATS["320x240-palette"])
+    assert fastconv.usable(gif, smooth=True, fmt=FORMATS["320x240-palette"])
+    assert fastconv.usable(apng, fmt=FORMATS["160x120-palette"])
+    assert not fastconv.usable(str(tmp_path / "a.jpg"), fmt=FORMATS["320x240-16bits"])
+
+
+def test_animated_png_converted_in_worker_and_seekable():
+    sample = os.path.join(os.path.dirname(__file__), "..", "samples", "test-160x120-16bits.png")
+    cache = convert.Cache(50, workers=1, log=lambda _: None)
+    try:
+        entry, _ = cache.open(sample, "160x120-16bits", 15, True, "bayer")
+        wait(entry, lambda: entry.complete)
+        assert entry.error is None and entry.workers == 1
+        assert 88 <= entry.images <= 91                 # 6 s à 15 i/s
+        moved = cache.restart(entry, 3.0)
+        wait(moved, lambda: moved.complete)
+        assert moved.error is None
+        assert moved.records[0][0] == 3000 and moved.records[0][1] & 1     # image clé à 3 s
+        assert 43 <= moved.images <= 46
+    finally:
+        cache.close()

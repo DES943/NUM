@@ -457,3 +457,60 @@ passe à 8 % (5 % pour la montée) ; la moyenne sur une seconde suffit à
 éviter les allers-retours. Test :
 `tests/test_library.py::test_stride_returns_to_one_near_the_budget`
 (il échoue avec 15 %).
+
+## Conversion 320x240 sur le Pi (premiers tests sur le vrai Pi)
+
+### Constaté
+
+Banc sur le Pi Zero 2 WH, échantillons de `samples/` (PNG animés et GIF) :
+60 à 80 ms par image en 320x240, un cœur à 91 %. Il en faut moins de 66
+pour 15 i/s.
+
+### Cause
+
+Un PNG animé ou un GIF n'était pas converti par les filtres ffmpeg dans
+le processus de conversion : seules les « vraies » vidéos y allaient. Il
+passait par Pillow, dans un fil du **processus principal**, qui partage
+le verrou de Python avec le fil d'envoi USB et les fils bulk. Sur le Pi,
+les deux se gênaient sur un seul cœur.
+
+### Corrections
+
+- PNG animé et GIF vers 16 bits ou YUV : filtres ffmpeg, dans le
+  processus de conversion (`fastconv.usable(path, smooth, fmt)`). Un GIF
+  vers un format palette reste sur Pillow, qui garde ses index et sa
+  palette. Avancer dans un PNG animé passe aussi par ffmpeg (test).
+- Précalcul des réglages lus récemment (`library --precalc`, actif dans
+  le service) : chaque lecture avec d'autres réglages que ceux par défaut
+  (par exemple 320x240) les ajoute (2 au plus, dans
+  `DOSSIER/.precalc/recents.json`). Quand le Pi ne lit rien, toute la
+  bibliothèque est convertie avec ces réglages. La lecture suivante part
+  du disque, sans conversion.
+
+### Mesures sur Mac (1 processus de conversion, 6 s à 15 i/s)
+
+| Source → format | Avant : horloge / CPU du principal | Après : horloge / CPU du principal | Ko/image |
+|---|---|---|---|
+| PNG animé 320x240 → 320x240-16bits | 5,37 / 4,16 ms | 3,90 / 0,11 ms | 94,0 → 94,1 |
+| PNG animé 320x240 → 320x240-yuv420 | 4,92 / 3,73 ms | 4,46 / 0,08 ms | 70,5 → 70,6 |
+| PNG animé 160x120 → 160x120-16bits | 1,47 / 0,98 ms | 1,49 / 0,04 ms | 27,1 → 27,2 |
+| GIF 320x240 → 320x240-16bits | 3,13 / 2,46 ms | 3,23 / 0,12 ms | 76,8 → 76,8 |
+
+Le processus principal, qui envoie en USB, dépense 30 à 40 fois moins de
+CPU par image. La conversion elle-même va jusqu'à 27 % plus vite (PNG
+animé 320x240 16 bits).
+
+### Pistes écartées ou laissées
+
+- **LZ4 rapide au lieu de HC** : tuiles 2 à 3 fois moins chères (1,35 →
+  0,63 ms par image en 320x240-16bits sur Mac), mais 3 à 8 % d'octets en
+  plus. Le 320x240 est limité par l'USB (~80 Ko par image, 7 i/s), donc
+  HC reste. Les niveaux HC 2 à 6 ne gagnent presque rien (1,03 à 1,32 ms).
+- **Mise à l'échelle par le matériel du Pi** : ffmpeg officiel n'a pas de
+  filtre v4l2 de mise à l'échelle. La mise à l'échelle reste dans le
+  graphe ffmpeg (`scale`, `flags=area`), déjà en C. À regarder sur le Pi
+  avec `pisim profile VIDÉO` (colonne « filtre ») avant d'aller plus loin.
+- **Chemin natif pour la palette et le YUV** : les tuiles et LZ4 sont déjà
+  natives pour tous les formats ; la conversion en YUV est faite par
+  ffmpeg et la palette par Pillow (en C). Le surcoût du Pi venait du fil
+  Pillow dans le processus principal, pas de ces étapes.

@@ -303,6 +303,8 @@ class Server:
             self.log(f"LIRE {name} : illisible ({error})")
             return True
         self.log(f"lecture : {item.name} ({item.decoder or 'Pillow'}) ; {settings.describe()} ; {how}")
+        if self.precalc is not None:
+            self.precalc.remember(settings)     # précalculés ensuite pour toute la bibliothèque
         streamer = Streamer(self.link, self.session, self.log, tiles.fmt, delta, fps)
         if self.precalc is not None:
             self.precalc.pause()        # le CPU va à la lecture

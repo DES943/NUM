@@ -390,7 +390,7 @@ class Converter(threading.Thread):
             self._decide_crop(analysis)
             if not entry.crop_decided:
                 return
-        if fastconv.usable(entry.path, entry.smooth):
+        if fastconv.usable(entry.path, entry.smooth, entry.fmt):
             try:
                 self._convert_chunks()
                 return

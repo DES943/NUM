@@ -14,9 +14,16 @@ processus de conversion occupés (le Pi garde son CPU pour l'envoi).
   ffmpeg, processus de conversion du cache) ; il se met en pause pendant
   une lecture (pause()/resume()) et reprend ensuite.
 - Les .numv et les fichiers déjà au bon format ne sont pas précalculés.
+- Réglages lus récemment : chaque lecture avec d'autres réglages (par
+  exemple 320x240) les ajoute (RECENT au plus, les plus récents d'abord,
+  dans DOSSIER/.precalc/recents.json) ; quand le Pi ne lit rien, le fil
+  précalcule aussi la bibliothèque avec ces réglages. La lecture suivante
+  avec eux part sans conversion (Pi : la conversion 320x240 prenait 60 à
+  80 ms par image, plus que les 66 ms d'une image à 15 i/s).
 """
 
 import hashlib
+import json
 import os
 import threading
 
@@ -24,6 +31,9 @@ from . import convert, numv
 from .video import FORMATS, VideoError
 
 FOLDER = ".precalc"
+RECENT = 2                  # réglages lus récemment, précalculés en plus des réglages par défaut
+RECENTS_FILE = "recents.json"
+RESCAN_S = 60.0             # nouvelles vidéos dans les dossiers : vues au plus après ce temps
 
 
 def settings_key(settings, options) -> tuple:
@@ -67,6 +77,8 @@ class Precalc:
     def __init__(self, library, cache, settings, log=print):
         self.library, self.cache, self.settings, self.log = library, cache, settings, log
         self.options = dict(cache.options)
+        self.recent = self._load_recent()       # autres réglages, les plus récents d'abord
+        self._more = threading.Event()          # réglages ajoutés : une passe de plus
         self._gate = threading.Event()
         self._gate.set()                # ouvert : la conversion avance
         self._stop = threading.Event()
@@ -74,12 +86,20 @@ class Precalc:
         self.done = 0
         self.failed = 0
         self.thread = None
+        self._announced = False
 
     # --- Ce qui est prêt ---
 
+    @property
+    def settings_list(self):
+        """Réglages précalculés : ceux par défaut, puis les récents."""
+        return [self.settings] + list(self.recent)
+
     def ready_path(self, item, settings):
         """Fichier précalculé pour cette vidéo et ces réglages, ou None."""
-        if settings is None or settings.key() != self.settings.key() or item.path.lower().endswith(".numv"):
+        if settings is None or item.path.lower().endswith(".numv"):
+            return None
+        if all(settings.key() != known.key() for known in self.settings_list):
             return None
         try:
             path = path_for(item.path, settings, self.options)
@@ -87,11 +107,65 @@ class Precalc:
             return None
         return path if os.path.isfile(path) else None
 
+    # --- Réglages lus récemment ---
+
+    def _recents_path(self):
+        folders = list(self.library.folders)
+        return os.path.join(folders[0], FOLDER, RECENTS_FILE) if folders else None
+
+    def _load_recent(self):
+        from .library import PlaySettings
+        path = self._recents_path()
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return []
+        recent = []
+        for text in raw if isinstance(raw, list) else []:
+            try:
+                settings = PlaySettings.decode(bytes.fromhex(text))
+            except (ValueError, TypeError):
+                settings = None
+            if settings is not None and settings.key() != self.settings.key() and \
+                    all(settings.key() != known.key() for known in recent):
+                recent.append(settings)
+        return recent[:RECENT]
+
+    def remember(self, settings) -> bool:
+        """Lecture avec ces réglages : précalculés ensuite pour toute la
+        bibliothèque (True s'ils sont nouveaux)."""
+        if settings is None or settings.key() == self.settings.key():
+            return False
+        known = [r for r in self.recent if r.key() != settings.key()]
+        new = len(known) == len(self.recent)
+        self.recent = ([settings] + known)[:RECENT]
+        path = self._recents_path()
+        if path is not None:
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump([r.encode().hex() for r in self.recent], f)
+            except OSError:
+                pass
+        if new:
+            self.log(f"précalcul : {settings.describe()} ajoutés (lus récemment)")
+            self._more.set()
+        return new
+
     # --- Le fil ---
 
     def start(self):
-        self.thread = threading.Thread(target=self._run, daemon=True, name="précalcul")
+        self.thread = threading.Thread(target=self._loop, daemon=True, name="précalcul")
         self.thread.start()
+
+    def _loop(self):
+        """Une passe, puis une autre dès que des réglages s'ajoutent (ou
+        toutes les RESCAN_S : nouvelles vidéos)."""
+        while not self._stop.is_set():
+            self._more.clear()
+            self._run()
+            self._more.wait(RESCAN_S)
 
     def pause(self):
         self._gate.clear()
@@ -102,6 +176,7 @@ class Precalc:
     def stop(self, wait_s=5.0):
         self._stop.set()
         self._gate.set()
+        self._more.set()
         converter = self._converter
         if converter is not None:
             converter.stop()
@@ -109,18 +184,20 @@ class Precalc:
             self.thread.join(wait_s)
 
     def _wanted(self):
-        """(item, fichier) à convertir, et les fichiers à garder."""
+        """(item, fichier, réglages) à convertir (réglages par défaut d'abord,
+        puis les récents), et les fichiers à garder."""
         todo, keep = [], set()
-        for item in self.library.scan():
-            if not item.playable or item.path.lower().endswith(".numv"):
-                continue
-            try:
-                path = path_for(item.path, self.settings, self.options)
-            except OSError:
-                continue
-            keep.add(path)
-            if not os.path.isfile(path):
-                todo.append((item, path))
+        items = [item for item in self.library.scan()
+                 if item.playable and not item.path.lower().endswith(".numv")]
+        for settings in self.settings_list:
+            for item in items:
+                try:
+                    path = path_for(item.path, settings, self.options)
+                except OSError:
+                    continue
+                keep.add(path)
+                if not os.path.isfile(path):
+                    todo.append((item, path, settings))
         return todo, keep
 
     def clean(self, keep):
@@ -149,21 +226,24 @@ class Precalc:
             if removed:
                 self.log(f"précalcul : {removed} fichier{'s' if removed > 1 else ''} périmé{'s' if removed > 1 else ''} effacé{'s' if removed > 1 else ''}")
             ready = len(keep) - len(todo)
-            self.log(f"précalcul ({self.settings.describe()}) : {ready} prête{'s' if ready > 1 else ''}, "
-                     f"{len(todo)} à convertir")
-            for item, path in todo:
+            if todo or not self._announced:
+                described = " ; ".join(s.describe() for s in self.settings_list)
+                self.log(f"précalcul ({described}) : {ready} prête{'s' if ready > 1 else ''}, "
+                         f"{len(todo)} à convertir")
+                self._announced = True
+            for item, path, settings in todo:
                 if self._stop.is_set():
                     return
-                self.convert(item, path)
+                self.convert(item, path, settings)
             if todo:
                 self.log(f"précalcul terminé : {self.done} convertie{'s' if self.done > 1 else ''}"
                          + (f", {self.failed} en échec" if self.failed else ""))
         except Exception as error:      # jamais la bibliothèque arrêtée pour ça
             self.log(f"précalcul interrompu : {error}")
 
-    def convert(self, item, path) -> bool:
+    def convert(self, item, path, settings=None) -> bool:
         """Une vidéo, de bout en bout (dans le fil appelant)."""
-        settings = self.settings
+        settings = settings or self.settings
         fmt = FORMATS[settings.format_name]
         os.makedirs(os.path.dirname(path), exist_ok=True)
         writer = numv.Writer(path, fmt, settings.fps, item.name)
@@ -191,5 +271,6 @@ class Precalc:
             return False
         self.done += 1
         size = os.path.getsize(path)
-        self.log(f"précalculée : {item.name} ({header.images} images, {size / 1024 / 1024:.1f} Mo)")
+        self.log(f"précalculée : {item.name}, {settings.format_name} ({header.images} images, "
+                 f"{size / 1024 / 1024:.1f} Mo)")
         return True

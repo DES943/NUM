@@ -97,8 +97,13 @@ def test_pause_holds_conversion(tmp_path):
     job.thread.join(0.5)
     assert job.thread.is_alive() and job.done == 0
     job.resume()
-    job.thread.join(30)
-    assert not job.thread.is_alive() and job.done == 1
+    import time
+    end = time.monotonic() + 30
+    while job.done < 1 and time.monotonic() < end:
+        time.sleep(0.05)
+    assert job.done == 1
+    job.stop()                  # le fil attend ensuite d'autres réglages ou vidéos
+    assert not job.thread.is_alive()
     # Arrêt en pleine conversion : pas de fichier à moitié écrit
     os.utime(path, (2_000_000, 2_000_000))
     lib.scan()
@@ -110,3 +115,47 @@ def test_pause_holds_conversion(tmp_path):
     assert not job2.thread.is_alive()
     assert not [n for n in os.listdir(folder / precalc.FOLDER) if n.endswith(".part")]
     cache.close()
+
+
+def test_recent_settings_are_precalculated_and_remembered(tmp_path):
+    folder, path, lib, cache = _setup(tmp_path)
+    job = precalc.Precalc(lib, cache, library.PlaySettings(), log=lambda _: None)
+    job._run()
+    assert job.done == 1
+    big = library.PlaySettings(size=1)                  # 320x240, 16 bits
+    assert job.ready_path(lib.items[0], big) is None
+    assert job.remember(big) and not job.remember(big)
+    assert not job.remember(library.PlaySettings())     # par défaut : déjà là
+    job._run()
+    assert job.done == 2
+    ready = job.ready_path(lib.items[0], big)
+    assert ready is not None and numv.read_header(ready).fmt.name == "320x240-16bits"
+    # Gardé d'un lancement à l'autre ; les deux fichiers restent (rien d'effacé)
+    again = precalc.Precalc(lib, cache, library.PlaySettings(), log=lambda _: None)
+    assert [s.key() for s in again.recent] == [big.key()]
+    again._run()
+    assert again.done == 0 and os.path.exists(ready)
+    # RECENT au plus, le plus récent d'abord
+    yuv, palette = library.PlaySettings(colors=2), library.PlaySettings(size=1, colors=1)
+    again.remember(yuv)
+    again.remember(palette)
+    assert [s.key() for s in again.recent] == [palette.key(), yuv.key()]
+    cache.close()
+
+
+def test_loop_wakes_up_for_new_settings(tmp_path):
+    import time
+    folder, path, lib, cache = _setup(tmp_path)
+    job = precalc.Precalc(lib, cache, library.PlaySettings(), log=lambda _: None)
+    job.start()
+    try:
+        end = time.monotonic() + 30
+        while job.done < 1 and time.monotonic() < end:
+            time.sleep(0.05)
+        job.remember(library.PlaySettings(size=1))
+        while job.done < 2 and time.monotonic() < end:
+            time.sleep(0.05)
+        assert job.done == 2
+    finally:
+        job.stop()
+        cache.close()

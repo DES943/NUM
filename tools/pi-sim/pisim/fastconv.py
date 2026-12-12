@@ -70,14 +70,23 @@ SMOOTH_FILTERS = (("gblur", "sigma=0.8"),)
 ANIMATED_EXTENSIONS = (".gif", ".png", ".apng", ".webp")
 
 
-def usable(path: str, smooth: bool = False) -> bool:
-    """Vraie vidéo, et PyAV marche ici. Avec lissage, aussi les GIF et PNG
-    animés (lus par ffmpeg : les filtres de lissage s'appliquent)."""
+def usable(path: str, smooth: bool = False, fmt=None) -> bool:
+    """Vraie vidéo, et PyAV marche ici. Aussi les GIF et PNG animés (lus
+    par ffmpeg) : avec lissage (les filtres s'appliquent), ou vers un format
+    donné qui n'est pas une palette tirée d'un GIF (un GIF vers un format
+    palette garde ses index et sa palette par Pillow). Ils sont alors
+    convertis dans le processus de conversion, pas par le fil Pillow du
+    processus principal, qui partageait le verrou de Python avec l'envoi
+    USB (Pi : un cœur à 91 %, 60 à 80 ms par image en 320x240)."""
     lower = path.lower()
     if os.path.isdir(path) or lower.endswith(".numv"):
         return False
-    if lower.endswith(IMAGE_EXTENSIONS) and not (smooth and lower.endswith(ANIMATED_EXTENSIONS)):
-        return False
+    if lower.endswith(IMAGE_EXTENSIONS):
+        if not lower.endswith(ANIMATED_EXTENSIONS):
+            return False
+        keeps_indices = fmt is not None and _kind(fmt) == "palette" and lower.endswith(".gif")
+        if not smooth and (fmt is None or keeps_indices):
+            return False
     return decoders().av is not None
 
 
