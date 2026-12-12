@@ -80,10 +80,11 @@ calculatrice, Home quitte l'app et ferme la liaison proprement.
 Options communes aux commandes qui parlent à la calculatrice (sauf usb et
 tcp) :
 
-- `--link usb|ep0|bulk|tcp|wifi` : usb (défaut) prend les endpoints bulk si
-  la calculatrice les offre, sinon l'endpoint 0 ; ep0 ou bulk forcent l'un
-  ou l'autre (pour comparer) ; tcp = simulateur ; wifi = la calculatrice
-  branchée au Pi, à travers le Pi en Wi-Fi (après `pisim pair`).
+- `--link usb|ep0|bulk|tcp|wifi|ble` : usb (défaut) prend les endpoints
+  bulk si la calculatrice les offre, sinon l'endpoint 0 ; ep0 ou bulk
+  forcent l'un ou l'autre (pour comparer) ; tcp = simulateur ; wifi ou ble
+  = la calculatrice branchée au Pi, à travers le Pi en Wi-Fi ou en
+  Bluetooth (après `pisim pair`).
 - `--pi HÔTE[:PORT]` (avec wifi) : adresse du Pi, sinon il est cherché en
   mDNS sur le réseau.
 - `--host 127.0.0.1` et `--port 5555` : adresse du simulateur (avec tcp).
@@ -326,7 +327,8 @@ La calculatrice reste branchée au Pi en USB ; le Pi relaie vers le Mac en
 Wi-Fi. Détails : docs/sans-fil.md à la racine du dépôt.
 
 **Sur le Pi** : `--sans-fil` (service num-link : déjà mis) fait de pi-sim
-un relais ; port `--port-sans-fil 5560`.
+un relais ; port `--port-sans-fil 5560` ; `--bluetooth` accepte aussi un
+pair en Bluetooth (BLE, bibliothèque bless).
 
 **pisim pair** (Mac) : trouve le Pi, s'appaire la première fois, puis
 ouvre la console de Discussion (comme `pisim usb` : `/send`, `/get`,
@@ -339,6 +341,8 @@ connecter.
   d'accès de secours NUM-xxxx, le Pi est en 10.42.0.1).
 - `--nouveau` : refait l'appairage.
 - `--code NNNN` : le code, sans le demander.
+- `--bluetooth` : en Bluetooth plutôt qu'en Wi-Fi (bibliothèque bleak :
+  `pip install bleak` ; ensuite `--link ble` pour les autres commandes).
 
 ```
 pisim pair
@@ -346,6 +350,8 @@ pisim pair --pi num.local
 pisim pair --pi 10.42.0.1 --nouveau
 pisim bench --link wifi
 pisim send essai.py --link wifi
+pisim pair --bluetooth
+pisim bench --link ble
 ```
 
 **pisim sans-fil liste** : appairages de cette machine ;

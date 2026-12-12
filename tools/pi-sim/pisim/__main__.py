@@ -62,14 +62,14 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     un pair sans fil (wireless.RelayLink)."""
     link = None
     hello = None
-    if kind == "wifi":
+    if kind in ("wifi", "ble"):
         from .session import Hello
         from . import wireless
         hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32])
     session = Session(send_bytes=lambda data: link.send(data),
                       close_link=lambda: link.close_client(), log=_log, hello=hello)
-    if kind == "wifi":
-        link = _open_wifi(session, args)
+    if kind in ("wifi", "ble"):
+        link = _open_wifi(session, args, transport=kind)
         return link, session
     relay = None
     owner = session
@@ -79,6 +79,12 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         server = wireless.PeerServer(store, port=args.port_sans_fil, log=_log)
         relay = wireless.RelayLink(session, server, log=_log)
         owner = relay
+        if getattr(args, "bluetooth", False):
+            try:
+                from . import ble
+                relay.extra.append(ble.BlePeripheral(store.name, server.accept_pipe, log=_log))
+            except Exception as error:                  # pas de BlueZ, pas de bless, pas de droits
+                _log(f"Bluetooth : indisponible ({error}) ; Wi-Fi seulement")
     if kind == "tcp":
         inner = TcpServerLink(owner, host, port, log=_log)
         _log(f"pi-sim écoute sur {inner.address[0]}:{inner.address[1]} "
@@ -97,16 +103,21 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     return link, session
 
 
-def _open_wifi(session, args, pair_code=None):
-    """Mac : liaison à travers le Pi (--pi HÔTE[:PORT], sinon mDNS)."""
+def _open_wifi(session, args, pair_code=None, transport="wifi"):
+    """Mac : liaison à travers le Pi, en Wi-Fi (--pi HÔTE[:PORT], sinon
+    mDNS) ou en Bluetooth (transport="ble")."""
     from . import wireless
     store = wireless.open_store(wireless.CLIENT_APP, wireless.client_name())
     target = wireless.parse_target(args.pi) if args is not None and getattr(args, "pi", None) else None
     if pair_code is None and not store.pairs():
         raise SystemExit("aucun Pi appairé : lancer d'abord « python -m pisim pair »")
-    where = f"{target[0]}:{target[1]}" if target else "mDNS (_numlink._tcp)"
-    _log(f"Wi-Fi : recherche du Pi ({where})")
-    return wireless.WifiClientLink(session, store, log=_log, target=target, pair_code=pair_code)
+    if transport == "ble":
+        _log("Bluetooth : recherche du Pi (service NUM Link)")
+    else:
+        where = f"{target[0]}:{target[1]}" if target else "mDNS (_numlink._tcp)"
+        _log(f"Wi-Fi : recherche du Pi ({where})")
+    return wireless.WifiClientLink(session, store, log=_log, target=target, pair_code=pair_code,
+                                   transport=transport)
 
 
 def split_command(text: str) -> list:
@@ -349,12 +360,12 @@ def run_pair(args) -> int:
                 return None
             return int(text) if text.isdigit() else None
         _log("appairage : sur la calculatrice, ouvrir Labo > Liaison > Discussion ; le Pi y affiche un code")
-    args.link = "wifi"
+    args.link = "ble" if args.bluetooth else "wifi"
     link = None
     from .session import Hello
     session = Session(send_bytes=lambda data: link.send(data), close_link=lambda: link.close_client(), log=_log,
                       hello=Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32]))
-    link = _open_wifi(session, args, pair_code=pair_code)
+    link = _open_wifi(session, args, pair_code=pair_code, transport=args.link)
     try:
         # Appairage et première connexion avant de lire le clavier (le code
         # est demandé par le fil de connexion)
@@ -499,6 +510,9 @@ def build_parser() -> argparse.ArgumentParser:
                                        "calculatrice quand il se connecte (docs/sans-fil.md)")
     wireless_options.add_argument("--port-sans-fil", type=int, default=5560, metavar="PORT",
                                   help="port TCP du sans-fil (5560)")
+    wireless_options.add_argument("--bluetooth", action="store_true",
+                                  help="avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless "
+                                       "et BlueZ, docs/sans-fil.md §3)")
     peer_options = argparse.ArgumentParser(add_help=False)
     peer_options.add_argument("--pi", metavar="HÔTE[:PORT]",
                               help="--link wifi : adresse du Pi (par défaut : trouvé en mDNS)")
@@ -508,10 +522,10 @@ def build_parser() -> argparse.ArgumentParser:
     tcp.add_argument("--port", type=int, default=DEFAULT_PORT)
     LINK_HELP = ("usb (vraie calculatrice : endpoints bulk s'ils existent, sinon endpoint 0 ; "
                  "par défaut), ep0 ou bulk (USB, transport forcé), tcp (simulateur), "
-                 "wifi (à travers un Pi appairé : pisim pair)")
+                 "wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en Bluetooth : pisim pair)")
     usb = sub.add_parser("usb", parents=[common, wireless_options, peer_options],
                          help="avec la vraie calculatrice, en USB (ou à travers le Pi : --link wifi)")
-    usb.add_argument("--link", choices=["usb", "ep0", "bulk", "wifi"], default="usb", help=LINK_HELP)
+    usb.add_argument("--link", choices=["usb", "ep0", "bulk", "wifi", "ble"], default="usb", help=LINK_HELP)
     engine_options = argparse.ArgumentParser(add_help=False)
     engine_options.add_argument("--natif", choices=("auto", "oui", "non"), default=None,
                                 help="module natif des tuiles (C, compilé au premier usage) : auto (s'il "
@@ -525,7 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      "de moins de 1 Go de mémoire, sinon pc")
     measure = sub.add_parser("bench", parents=[engine_options, peer_options],
                              help="mesurer latence et débit de la liaison")
-    measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi"], default="usb", help=LINK_HELP)
+    measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi", "ble"], default="usb", help=LINK_HELP)
     measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
     measure.add_argument("--duration", type=float, default=10.0,
                          help="durée de chaque mesure de débit, en s (10)")
@@ -535,7 +549,7 @@ def build_parser() -> argparse.ArgumentParser:
     measure.add_argument("--port", type=int, default=DEFAULT_PORT)
 
     link_options = argparse.ArgumentParser(add_help=False, parents=[wireless_options, peer_options])
-    link_options.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi"], default="usb",
+    link_options.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi", "ble"], default="usb",
                               help=LINK_HELP)
     link_options.add_argument("--host", default=DEFAULT_HOST)
     link_options.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -640,6 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
                                   "calculatrice, puis discuter et échanger des fichiers à travers lui")
     pairing.add_argument("--nouveau", action="store_true", help="appairer de nouveau (code demandé)")
     pairing.add_argument("--code", metavar="NNNN", help="code d'appairage (sinon demandé)")
+    pairing.add_argument("--bluetooth", action="store_true", help="en Bluetooth (BLE, bleak) plutôt qu'en Wi-Fi")
     admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM")
     admin.add_argument("action", choices=["liste", "oublier"])
     admin.add_argument("nom", nargs="?", metavar="NOM", help="oublier : nom ou identifiant du pair")

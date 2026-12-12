@@ -68,7 +68,7 @@ apt-get update
 # (pas de bin/python3) ; python3-dev : en-têtes pour un paquet pip à compiler
 apt-get install -y --no-install-recommends \
     python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4 \
-    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg python3-zeroconf avahi-utils
+    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg python3-zeroconf avahi-utils bluez
 
 say "Environnement Python ($DIR/.venv)"
 # Le dossier appartient au compte du service (copié par root, il ne
@@ -101,6 +101,13 @@ chmod 644 "$REQ"
 sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet -r "$REQ" || \
     echo "pip : certains paquets non mis à jour (ceux d'apt servent)"
 rm -f "$REQ"
+# Bluetooth (BLE, facultatif : --bluetooth dans PISIM_SANS_FIL) : bless
+# parle à BlueZ par D-Bus ; le compte doit être dans le groupe bluetooth
+sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet "bless>=0.3" || \
+    echo "pip : bless non installé (Bluetooth indisponible, Wi-Fi seulement)"
+if getent group bluetooth >/dev/null; then
+    usermod -aG bluetooth "$USER_NAME"
+fi
 
 say "Module natif des tuiles (compilé une fois ici, pas au premier boot)"
 sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -c 'from pisim import native; print(native.describe())'"
@@ -163,7 +170,8 @@ if [ "$SERVICE" = 1 ]; then
 # Options de « python -m pisim library » pour le service num-link
 # (puis : sudo systemctl restart num-link). Le profil pi est automatique
 # (moins de 1 Go de mémoire). Relais sans fil : actif par défaut ;
-# PISIM_SANS_FIL= pour le couper (docs/sans-fil.md).
+# PISIM_SANS_FIL= pour le couper, PISIM_SANS_FIL="--sans-fil --bluetooth"
+# pour accepter aussi le Bluetooth (docs/sans-fil.md).
 PISIM_ARGS=--precalc $VIDEOS $DIR/samples
 EOF
     fi

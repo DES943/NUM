@@ -212,8 +212,10 @@ class PeerConnection:
     """Canal chiffré établi : un fil lit les enregistrements et les met dans
     une file ; la boucle principale les prend (events) et envoie (send)."""
 
-    def __init__(self, sock: socket.socket, channel: secure.Channel, address=None):
-        self.sock, self.channel, self.address = sock, channel, address
+    def __init__(self, pipe, channel: secure.Channel, address=None):
+        """pipe : secure.SocketPipe (Wi-Fi) ou ble.PacketPipe (Bluetooth)."""
+        self.pipe, self.channel, self.address = pipe, channel, address
+        self.transport = "Bluetooth" if address and address[0] == "Bluetooth" else "Wi-Fi"
         self.name = channel.peer_name
         self.ident = channel.peer_id
         self._events = queue.Queue(maxsize=EVENT_QUEUE)
@@ -223,13 +225,15 @@ class PeerConnection:
         now = time.monotonic()
         self._last_rx = self._last_tx = now
         self.bytes_in = self.bytes_out = 0
-        sock.settimeout(None)
-        try:
-            seconds = int(SEND_TIMEOUT_S)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
-                            struct.pack("ll", seconds, int((SEND_TIMEOUT_S - seconds) * 1e6)))
-        except (OSError, AttributeError):
-            pass                            # Windows : pas de délai d'envoi, TCP finira par lâcher
+        pipe.settimeout(None)
+        sock = getattr(pipe, "sock", None)
+        if sock is not None:
+            try:
+                seconds = int(SEND_TIMEOUT_S)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
+                                struct.pack("ll", seconds, int((SEND_TIMEOUT_S - seconds) * 1e6)))
+            except (OSError, AttributeError):
+                pass                        # Windows : pas de délai d'envoi, TCP finira par lâcher
         self._reader = threading.Thread(target=self._read_loop, daemon=True, name=f"sans-fil {self.name}")
         self._reader.start()
 
@@ -242,7 +246,7 @@ class PeerConnection:
                     continue
                 if not self._put((kind, data)) or kind == secure.REC_BYE:
                     return
-        except (OSError, ConnectionError, secure.SecureError) as error:
+        except (OSError, ConnectionError, TimeoutError, secure.SecureError) as error:
             if not self.closed:
                 self._put((None, str(error) or type(error).__name__))
 
@@ -272,7 +276,7 @@ class PeerConnection:
             if kind == secure.REC_DATA:
                 self.bytes_out += len(payload)
             return True
-        except OSError as error:
+        except (OSError, ConnectionError, TimeoutError) as error:
             self.close(f"envoi impossible ({error})")
             return False
 
@@ -296,15 +300,11 @@ class PeerConnection:
             try:
                 with self._lock:
                     self.channel.send(secure.REC_BYE)
-            except OSError:
+            except (OSError, ConnectionError, TimeoutError):
                 pass
         self.closed = True
         self.reason = reason
-        try:
-            self.sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self.sock.close()
+        self.pipe.close()
 
 
 # --- Pi : serveur ---
@@ -340,26 +340,31 @@ class PeerServer:
                 sock, address = self._sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self._handshake, args=(sock, address), daemon=True,
-                             name=f"sans-fil : poignée de main {address[0]}").start()
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.accept_pipe(secure.SocketPipe(sock), address)
+
+    def accept_pipe(self, pipe, address):
+        """Nouvelle liaison (TCP, ou Bluetooth par ble.BlePeripheral) : poignée
+        de main dans un fil."""
+        threading.Thread(target=self._handshake, args=(pipe, address), daemon=True,
+                         name=f"sans-fil : poignée de main {address[0]}").start()
 
     def _show_code(self, code, name):
         self.log(f"appairage demandé par « {name} » : code {code:04d} (affiché sur la calculatrice)")
         self.codes.put((code, name))
 
-    def _handshake(self, sock, address):
-        sock.settimeout(secure.HANDSHAKE_TIMEOUT + 45)     # le temps de lire et taper le code
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    def _handshake(self, pipe, address):
+        pipe.settimeout(secure.HANDSHAKE_TIMEOUT + 45)     # le temps de lire et taper le code
         try:
-            channel = secure.server_handshake(secure.SocketPipe(sock), self.store, self.guard,
+            channel = secure.server_handshake(pipe, self.store, self.guard,
                                               show_code=self._show_code, allow_pairing=self.allow_pairing)
-        except (OSError, ConnectionError, secure.SecureError) as error:
+        except (OSError, ConnectionError, TimeoutError, secure.SecureError) as error:
             self.log(f"sans fil : {address[0]} refusé ({error})")
-            sock.close()
+            pipe.close()
             return
         if channel.paired_now:
             self.log(f"sans fil : « {channel.peer_name} » appairé")
-        self.ready.put(PeerConnection(sock, channel, address))
+        self.ready.put(PeerConnection(pipe, channel, address))
 
     def take_ready(self):
         try:
@@ -393,6 +398,7 @@ class RelayLink:
         self._decoder = Decoder()
         self._fast_ready = lambda: True
         self.dropped_fast = 0
+        self.extra = []                     # à fermer avec le relais (ble.BlePeripheral)
 
     # --- Côté liaison enveloppée (elle croit parler à une session) ---
 
@@ -439,6 +445,8 @@ class RelayLink:
         if self.peer is not None:
             self.peer.close("pi-sim s'arrête", bye=True)
             self.peer = None
+        for extra in self.extra:
+            extra.close()
         self.server.close()
         self.inner.close()
 
@@ -507,7 +515,8 @@ class RelayLink:
             self.local.link_closed()
         self.peer = connection
         self._decoder = Decoder()
-        self.server.store.note(connection.ident, adresse=connection.address[0] if connection.address else None)
+        if connection.transport == "Wi-Fi" and connection.address:
+            self.server.store.note(connection.ident, adresse=connection.address[0])
         self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})"
                  f" : il a la calculatrice" + ("" if self.calc_up else " dès qu'elle ouvre une app NUM"))
         if self.calc_up:
@@ -530,8 +539,11 @@ class WifiClientLink:
     passe les octets et les événements à la session."""
 
     def __init__(self, session, store: secure.PairStore, log=print, target=None, want_id: bytes = None,
-                 pair_code=None, retry_s=RETRY_S, discover_timeout=3.0):
+                 pair_code=None, retry_s=RETRY_S, discover_timeout=3.0, transport="wifi", ble_connect=None):
         self.session, self.store, self._log = session, store, log
+        self.transport = transport          # "wifi" (TCP) ou "ble"
+        self.label = "Bluetooth" if transport == "ble" else "Wi-Fi"
+        self._ble_connect = ble_connect     # tests : remplace ble.connect_central
         self.target = target                # (hôte, port) donné par --pi, sinon mDNS
         self.want_id = want_id
         self._pair_code = pair_code         # appairage au premier essai seulement
@@ -564,7 +576,9 @@ class WifiClientLink:
 
     def describe(self) -> str:
         if self.conn is None:
-            return "Wi-Fi, pas encore connecté"
+            return f"{self.label}, pas encore connecté"
+        if self.transport == "ble":
+            return f"Bluetooth via « {self.conn.name} »"
         return f"Wi-Fi via « {self.conn.name} » ({self.conn.address[0]})"
 
     def close(self) -> None:
@@ -582,7 +596,8 @@ class WifiClientLink:
             self.conn = connection
             self.peer_name = connection.name
             self.connections += 1
-            self._log(f"Wi-Fi : connecté à « {connection.name} » ({connection.address[0]}:{connection.address[1]})")
+            where = "" if self.transport == "ble" else f" ({connection.address[0]}:{connection.address[1]})"
+            self._log(f"{self.label} : connecté à « {connection.name} »{where}")
         connection = self.conn
         if connection is None:
             return
@@ -618,7 +633,7 @@ class WifiClientLink:
         if connection is not None:
             connection.close(reason)
         self._calc_gone("calculatrice injoignable")
-        self._log(f"Wi-Fi : liaison perdue ({reason}) ; reconnexion…")
+        self._log(f"{self.label} : liaison perdue ({reason}) ; reconnexion…")
 
     # Fil de connexion
     def _connect_loop(self):
@@ -640,12 +655,12 @@ class WifiClientLink:
                 message = str(error)
                 if self._pair_code is not None or "inconnu" in message or "clé" in message:
                     self.error = message
-                    self._log(f"Wi-Fi : {message}")
+                    self._log(f"{self.label} : {message}")
                     return
-            except (OSError, ConnectionError) as error:
+            except (OSError, ConnectionError, TimeoutError, RuntimeError) as error:
                 message = str(error) or type(error).__name__
             if message != warned:
-                self._log(f"Wi-Fi : {message} ; nouvel essai toutes les {self.retry_s:g} s")
+                self._log(f"{self.label} : {message} ; nouvel essai toutes les {self.retry_s:g} s")
                 warned = message
             self._stop.wait(self.retry_s)
 
@@ -664,6 +679,8 @@ class WifiClientLink:
         raise ConnectionError("aucun Pi NUM trouvé en mDNS (même réseau Wi-Fi ? sinon --pi ADRESSE)")
 
     def _connect_once(self) -> PeerConnection:
+        if self.transport == "ble":
+            return self._connect_ble()
         host, port = self._find()
         sock = socket.create_connection((host, port), timeout=5.0)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -676,4 +693,27 @@ class WifiClientLink:
             raise
         self._pair_code = None              # appairé : les reconnexions n'en ont plus besoin
         self.store.note(channel.peer_id, adresse=host, port=port)
-        return PeerConnection(sock, channel, (host, port))
+        return PeerConnection(secure.SocketPipe(sock), channel, (host, port))
+
+    def _connect_ble(self) -> PeerConnection:
+        connect = self._ble_connect
+        if connect is None:
+            from . import ble
+            connect = ble.connect_central
+        # Le nom annoncé du Pi appairé, si on le connaît (sinon le premier vu)
+        name = None
+        for ident, known, _ in self.store.pairs():
+            if self.want_id is None or ident == self.want_id:
+                name = known
+                break
+        if self._pair_code is not None:
+            name = None
+        pipe, _ = connect(timeout=max(self.discover_timeout, 8.0), name=name, log=self._log)
+        pipe.settimeout(secure.HANDSHAKE_TIMEOUT + 60)
+        try:
+            channel = secure.client_handshake(pipe, self.store, pair_code=self._pair_code, expect_id=self.want_id)
+        except BaseException:
+            pipe.close()
+            raise
+        self._pair_code = None
+        return PeerConnection(pipe, channel, ("Bluetooth", 0))

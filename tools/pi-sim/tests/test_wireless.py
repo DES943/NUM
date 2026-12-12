@@ -124,7 +124,7 @@ def test_pair_chat_file_and_reconnect(setup):
     assert client.get("sansfil.py") == data
 
     # Coupure du Wi-Fi : la liaison TCP tombe d'un coup
-    setup.mac_link.conn.sock.shutdown(2)
+    setup.mac_link.conn.pipe.sock.shutdown(2)
     setup.until(lambda: setup.relay.peer is None)
     setup.until(lambda: setup.pi_session.connected)            # la calculatrice revient au Pi
     assert setup.calc.peers[-1] == "pi-sim"

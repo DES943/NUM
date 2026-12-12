@@ -231,6 +231,25 @@ free -m -s 2
 watch -n 2 vcgencmd get_throttled        # 0x0 : ni sous-tension ni chauffe
 ```
 
+**6. Bluetooth** (facultatif ; Wi-Fi d'abord). Sur le Pi, dans
+`/etc/default/num-link` :
+
+```sh
+PISIM_SANS_FIL="--sans-fil --bluetooth"
+```
+
+puis `sudo systemctl restart num-link` ; le journal dit « Bluetooth :
+« NUM-xxxx » annoncé ». Si BlueZ est éteint : `sudo bluetoothctl power
+on`. Sur le Mac (autoriser le Terminal à utiliser le Bluetooth quand
+macOS le demande) :
+
+```sh
+.venv/bin/pip install bleak
+.venv/bin/python -m pisim pair --bluetooth --nouveau   # code dans Discussion
+.venv/bin/python -m pisim bench --link ble
+.venv/bin/python -m pisim send essai.py --link ble
+```
+
 Appairages : `pisim sans-fil liste`, `pisim sans-fil oublier NOM` (sur le
 Pi, avec `sudo -u num` si le service tourne sous ce compte : sa liste est
 dans `~num/.config/num-link/sans-fil.json`).

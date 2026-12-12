@@ -78,7 +78,8 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Conception** (B7) — fait : `docs/sans-fil.md`. Le Pi relaie les trames NUM Link entre l'USB et un TCP chiffré ; le Mac fait tourner la session hôte (tous les outils de pi-sim marchent à travers le Pi). mDNS `_numlink._tcp`, reconnexion automatique, appairage par code à 4 chiffres affiché sur la calculatrice, BLE plutôt que RFCOMM, point d'accès de secours `NUM-xxxx`, service « requête » (port 5) décrit.
 - [x] **Wi-Fi** (B8) — fait et essayé sur le Mac (simulateur ↔ relais ↔ `pisim pair`, trois processus) : `--sans-fil` (service num-link), `pisim pair`, `--link wifi`, `pisim sans-fil liste|oublier`, mDNS, reconnexion, contre-pression, point d'accès de secours `num-wifi-secours`. Banc local : 8,6 ms d'aller-retour (comme en direct), 4,5 Mo/s vers la calculatrice, fichier 208 Ko/s. Calculatrice inchangée.
 - [ ] **Wi-Fi sur le vrai Pi** — à faire : commandes dans `docs/pi.md` §7 ; mesurer aller-retour et débit, couper le Wi-Fi, essayer le point d'accès de secours ; reporter les mesures dans `docs/sans-fil.md` §9.
-- [ ] **Bluetooth** (B9) — à faire si le temps le permet.
+- [x] **Bluetooth** (B9) — codé : BLE (`pisim/ble.py`), `--bluetooth` sur le Pi (bless, BlueZ), `pair --bluetooth` et `--link ble` sur le Mac (bleak), même canal chiffré que le Wi-Fi ; testé sans radio (`tests/test_ble.py`).
+- [ ] **Bluetooth en radio** — à faire : essai réel Pi ↔ Mac (`docs/pi.md` §7, point 6) ; mesurer aller-retour et débit (attendu 30–90 ms, 50–150 Ko/s), reporter dans `docs/sans-fil.md` §9. Si BlueZ perd des notifications à plein débit, ralentir `BlePeripheral._notify`.
 - [ ] **Extension météo** — à faire après le Wi-Fi : service « requête » (port 5, `docs/sans-fil.md` §7), d'abord la météo d'une ville.
 
 ### P6 — Internet

@@ -156,6 +156,16 @@ class SocketPipe:
     def sendall(self, data: bytes) -> None:
         self.sock.sendall(data)
 
+    def settimeout(self, seconds) -> None:
+        self.sock.settimeout(seconds)
+
+    def close(self) -> None:
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
     def recv_exact(self, count: int) -> bytes:
         chunks = []
         while count:

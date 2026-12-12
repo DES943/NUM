@@ -109,6 +109,29 @@ La sécurité ne dépend donc pas de l'appairage Bluetooth, qui sert seulement
 à chiffrer le lien radio en plus. Le débit suffit pour Discussion et
 Fichiers, pas pour la vidéo : elle reste servie par le Pi lui-même.
 
+Réalisation (`pisim/ble.py`) :
+
+- Service `4e554d00-6c69-6e6b-8000-00805f9b34fb` ; RX `4e554d01-…` (écrite
+  par le Mac, écriture sans réponse) ; TX `4e554d02-…` (notifiée par le Pi).
+  Le Pi s'annonce sous son nom `NUM-xxxx` avec l'UUID du service (31
+  octets, ça tient).
+- Chaque paquet GATT commence par un octet : `0x01` OUVRE (Mac → Pi,
+  suivi de la taille u16 des notifications que le Mac accepte, MTU ATT −
+  3 : le Pi n'a pas d'autre moyen de la connaître avec bless), `0x00`
+  DONNÉES (la suite du flux), `0x02` FERME. Le flux transporte exactement
+  ce qui passe sur TCP (poignée de main et enregistrements chiffrés).
+  GATT livre dans l'ordre et sans perte sur une connexion : pas de numéro.
+- Pi : `--sans-fil --bluetooth` (`ble.BlePeripheral`, bibliothèque
+  `bless` sur BlueZ par D-Bus ; compte dans le groupe `bluetooth`), en plus
+  du Wi-Fi : le premier pair qui se connecte prend la calculatrice. Mac :
+  `pisim pair --bluetooth`, `--link ble` (`ble.connect_central`, `bleak`).
+- Sur le Mac, la première fois, macOS demande l'autorisation Bluetooth pour
+  le Terminal ; sans elle, CoreBluetooth ne répond pas et pisim le dit
+  (« le Bluetooth du Mac ne répond pas… »).
+- Une seule liaison à la fois ; un OUVRE oublie la précédente. Une
+  connexion radio perdue ferme le tuyau des deux côtés et le Mac se
+  reconnecte comme en Wi-Fi.
+
 ## 4. Sécurité
 
 Objectifs : aucun pair inconnu ne se connecte ; l'appairage se fait par un
@@ -217,7 +240,7 @@ peuvent pas être de bout en bout : chacune des deux calculatrices est un
 | Reconnexion automatique | faite : coupure vue en 3 à 5 s, reprise dès que le Pi répond |
 | Point d'accès de secours `NUM-xxxx` | écrit (`num-wifi-secours`), à essayer sur le vrai Pi |
 | Essais sur le vrai Pi | à faire (commandes dans docs/pi.md §7) |
-| Bluetooth (BLE) | conçu (§3), pas codé (TODO.md P13) |
+| Bluetooth (BLE) : `pisim/ble.py`, `--bluetooth` (Pi), `pair --bluetooth`, `--link ble` (Mac) | codé, testé sans radio (`tests/test_ble.py` : paquets ≤ MTU, appairage, discussion, fichier, perte radio et reconnexion) ; pas encore essayé en radio (un Mac ne se connecte pas à lui-même, et le scan CoreBluetooth demande l'autorisation Bluetooth du Terminal) |
 | Calculatrice | aucun changement : pas de reflash |
 
 ## 9. Mesures
@@ -241,6 +264,11 @@ L'aller-retour est celui du simulateur (il traite la liaison toutes les
 est borné par le chiffrement en Python et la contre-pression, bien
 au-dessus de l'USB réel (608 Ko/s). Coupure (Pi suspendu) : session perdue
 au bout de 3 s, liaison au bout de 5 s ; reconnexion dès la reprise.
+
+**Bluetooth** : à mesurer sur le vrai Pi (docs/pi.md §7). Attendu
+(§3) : 30 à 90 ms d'aller-retour, 50 à 150 Ko/s. Le banc (`pisim bench
+--link ble`) donne les deux ; son test de débit vers la calculatrice ne
+dépassera pas le Bluetooth.
 
 **Vrai Pi** : à mesurer (docs/pi.md §7). Attendu : 5 à 20 ms d'aller-retour
 en plus du Wi-Fi (économie d'énergie coupée), débit borné par l'USB

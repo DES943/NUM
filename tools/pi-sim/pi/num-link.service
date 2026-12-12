@@ -15,7 +15,8 @@ WorkingDirectory=@DOSSIER@
 Environment=PYTHONUNBUFFERED=1
 Environment=PISIM_ARGS=--precalc
 # Relais sans fil (docs/sans-fil.md) : PISIM_SANS_FIL= dans
-# /etc/default/num-link pour le couper
+# /etc/default/num-link pour le couper, PISIM_SANS_FIL="--sans-fil --bluetooth"
+# pour le Bluetooth en plus
 Environment=PISIM_SANS_FIL=--sans-fil
 EnvironmentFile=-/etc/default/num-link
 ExecStart=@DOSSIER@/.venv/bin/python -m pisim library $PISIM_SANS_FIL $PISIM_ARGS
