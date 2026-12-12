@@ -66,6 +66,11 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Icône du Labo** (B5) — fait, à reflasher. Son carré faisait 55×52 (2 px de blanc en haut et en bas, coins moins arrondis) ; il reprend maintenant exactement le carré de Paramètres (55×56, même couleur, mêmes coins, même ombre), flacon inchangé et centré. L'icône de Fichiers a le même défaut, mais elle n'apparaît pas sur l'Accueil.
 - [x] **Paramètres > À propos** (B6) — fait, à reflasher. Lignes Epsilon, Omega, µPython et Upsilon retirées ; nouvelle ligne « Version de NUM » = `NUM_VERSION` (`build/config.mak`, 1.0.0) + hash court du commit au moment du build. Batterie, mémoire, numéro de série et FCC ID gardés ; le triple OK sur le numéro de série ajoute toujours le Labo. Capture : `docs/captures/a-propos.png`.
 
+### P12 — Premiers tests sur le vrai Pi Zero 2 WH (partie A)
+- [x] **Mémoire sur le Pi** (A1) — fait, à mesurer sur le Pi. Profil pi automatique sous 1 Go de mémoire (`--profil auto`, par défaut ; service compris) : 1 processus de conversion au lieu de 3, cache 32 Mo au lieu de ~100. Sous Linux, mémoire mesurée en Pss (bibliothèques partagées divisées entre processus) au lieu de VmRSS. `pisim selftest` donne le coût de chaque module et le pic pendant la conversion d'une vidéo 1080p générée (objectif 150 Mo). Mac, 1080p logiciel, 320x240 16 bits, cache plein : 227 Mo (3 processus) → 121 Mo. Détails : `docs/pi.md` §6.
+- [x] **Nombre de processus de conversion** (A2) — fait. Machine de moins de 1 Go : 1 processus (sur le Pi, 2 allaient moins vite : 31,1 contre 44,6 i/s en 160x120-16bits). `pisim selftest` compare 1, 2 et le choix par défaut sur la machine, et signale « !! » si un autre nombre va plus de 10 % plus vite.
+- [x] **Python 3.13 : plantage à l'arrêt des processus** (A4) — fait. `Cache._shutdown` n'appelle plus `shutdown(wait=False)` (le pool oubliait ses processus pendant que son fil de gestion tournait : `TypeError … NoneType has no len()` avant le correctif gh-132969 de CPython).
+
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.
 
