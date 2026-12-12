@@ -698,17 +698,35 @@ class Cache:
         if executor is None:
             return
         processes = list((getattr(executor, "_processes", None) or {}).values())
-        executor.shutdown(wait=False, cancel_futures=True)
+        # shutdown(wait=True) dans un fil, jamais wait=False : avec
+        # wait=False, le pool oublie ses processus (_processes = None) alors
+        # que son fil de gestion tourne encore ; s'il remplace alors un
+        # processus (max_tasks_per_child) ou en démarre un, Python 3.13 avant
+        # 3.13.4 (gh-132969, Raspberry Pi OS) plantait dans ce fil :
+        # « TypeError: object of type 'NoneType' has no len() »
+        done = threading.Event()
+
+        def stop():
+            try:
+                executor.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+            finally:
+                done.set()
+        threading.Thread(target=stop, daemon=True, name="arrêt des processus de conversion").start()
+        if not done.wait(wait_s):
+            # Un morceau trop long à finir : les processus sont terminés, le
+            # fil de gestion voit le pool cassé et s'arrête
+            for process in list((getattr(executor, "_processes", None) or {}).values()) + processes:
+                if process.is_alive():
+                    process.terminate()
+            done.wait(2.0)
 
         def wait_until(deadline):
             # Pas join : le fil de gestion du pool attend aussi ces processus,
             # et join peut rendre la main avant que is_alive() le voie
             while time.monotonic() < deadline and any(p.is_alive() for p in processes):
                 time.sleep(0.01)
-        wait_until(time.monotonic() + wait_s)
-        for process in processes:
-            if process.is_alive():
-                process.terminate()
         wait_until(time.monotonic() + 0.5)
 
     @property

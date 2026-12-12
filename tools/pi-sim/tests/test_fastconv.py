@@ -347,3 +347,57 @@ def test_source_closes_its_decoder(clip):
     source.close()
     assert source._frames is None
     source.close()                      # deux fois : rien
+
+
+
+class _FakeExecutor:
+    """Pool factice : note les appels à shutdown ; slow : ses processus ne
+    s'arrêtent pas seuls (un morceau trop long)."""
+
+    def __init__(self, slow=False):
+        import threading
+        self.calls = []
+        self.slow = slow
+        self.released = threading.Event()
+        self.process = _FakeProcess(self.released)
+        self._processes = {1: self.process}
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        self.calls.append((wait, cancel_futures))
+        if wait and self.slow:
+            self.released.wait(5.0)     # comme join : attend la fin du processus
+        self._processes = None
+
+
+class _FakeProcess:
+    def __init__(self, released):
+        self.released = released
+        self.terminated = False
+
+    def is_alive(self):
+        return not self.released.is_set()
+
+    def terminate(self):
+        self.terminated = True
+        self.released.set()
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_close_never_forgets_workers_while_pool_runs(slow):
+    """Cache.close n'appelle jamais shutdown(wait=False) : le pool y oublie
+    ses processus (_processes = None) pendant que son fil de gestion tourne
+    encore, et Python 3.13 avant 3.13.4 (Raspberry Pi OS) plantait dans ce
+    fil s'il remplaçait alors un processus (max_tasks_per_child) :
+    « TypeError: object of type 'NoneType' has no len() ». Un processus
+    qui ne finit pas est terminé après le délai."""
+    executor = _FakeExecutor(slow=slow)
+    if not slow:
+        executor.released.set()
+    cache = convert.Cache(16, workers=1, log=lambda _: None)
+    cache._executor = executor
+    began = time.monotonic()
+    cache._shutdown(wait_s=0.2)
+    assert executor.calls == [(True, True)]
+    assert executor.process.terminated is slow
+    assert time.monotonic() - began < 2.0
+    assert cache._executor is None
