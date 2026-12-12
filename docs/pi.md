@@ -112,3 +112,44 @@ désinstaller le PyAV de pip :
 ```sh
 .venv/bin/python -m pip uninstall av
 ```
+
+## 6. Mémoire
+
+Premiers tests sur le Pi (sans `--profil pi`, échantillons seulement) :
+pi-sim montait à 321 Mo, il ne restait que 123 Mo de disponible et 67 Mo de
+swap étaient utilisés. En cause : 3 processus de conversion et un cache
+d'un quart de la mémoire disponible (~100 Mo).
+
+Depuis, le **profil pi est automatique** sur une machine de moins de 1 Go
+(`--profil auto`, par défaut), sans option, le service compris :
+
+| Réglage | Avant | Profil pi |
+|---|---|---|
+| Processus de conversion | 3 (cœurs − 1) | 1 |
+| Cache des vidéos converties | ~100 Mo (quart du disponible) | 32 Mo |
+| Décodage dans le processus principal | oui | non (tout dans le processus de conversion) |
+
+Pic mesuré sur Mac (`pisim selftest`, vidéo 1080p générée, décodage
+logiciel, 320x240 16 bits, cache plein) :
+
+| Réglages | Pic | Principal (dont cache) | Conversion |
+|---|---|---|---|
+| 3 processus, cache 100 Mo (banc du Pi) | 227 Mo | 67 (23) | 159 |
+| ancien profil pi : 2 processus, 64 Mo | 181 Mo | 87 (37) | 94 |
+| **profil pi : 1 processus, 32 Mo** | **121 Mo** | 76 (32) | 45 |
+
+Ce qui occupe la mémoire (chaque module importé seul, Mac) : Python 8 Mo,
+Pillow 3, numpy 9, PyAV/FFmpeg 10, pyusb 2, pi-sim 4. Le cache coûte
+environ 1,3 fois sa taille (objets Python des tuiles). Un processus de
+conversion fait ~22 Mo au repos et ~60 Mo pendant un morceau 1080p décodé
+par logiciel (images de référence du décodeur H.264) ; le décodage
+matériel du Pi garde ses images hors du processus.
+
+Sous Linux, pi-sim mesure désormais le **Pss** (`/proc/PID/smaps_rollup`) :
+une bibliothèque partagée par deux processus compte pour moitié dans
+chacun. `VmRSS`, utilisé avant, comptait FFmpeg, numpy et Python une fois
+par processus : c'était une partie des 321 Mo. Pour comparer avec le
+système : `free -m -s 2` (colonne *available*).
+
+`pisim selftest` donne ce détail sur la machine (ligne « 1080p … pic ») et
+vérifie l'objectif du profil pi : 150 Mo au plus.

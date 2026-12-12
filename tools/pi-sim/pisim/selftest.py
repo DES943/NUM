@@ -8,7 +8,9 @@ portable) sans calculatrice, en une minute environ.
 3. Conversion : une vidéo de test (10 s, générée), chaque format converti
    par le chemin de la lecture ; images/s atteintes sur un cœur et avec
    les processus de conversion, comparées aux 15 images/s par défaut.
-4. Mémoire du système et de pi-sim, cache choisi.
+4. Mémoire du système et de pi-sim, cache choisi, coût de chaque module,
+   et le pic pendant la conversion d'une vidéo 1080p générée (processus
+   de conversion compris ; profil pi : 150 Mo au plus).
 5. USB : libusb trouvé, calculatrice branchée ou non (et, sous Linux,
    l'accès sans root : règle udev).
 
@@ -90,6 +92,8 @@ def make_test_video(path, seconds=10, fps=30, size=(640, 360)):
             stream.codec_context.gop_size = fps * 2
             if name == "mpeg4":
                 stream.codec_context.bit_rate = 2_000_000
+            if name == "libx264":
+                stream.options = {"preset": "ultrafast"}    # 1080p : quelques secondes sur le Pi
             codec = name
             break
         except Exception:
@@ -118,6 +122,26 @@ def make_test_video(path, seconds=10, fps=30, size=(640, 360)):
     finally:
         container.close()
     return codec
+
+
+def pool_rate(path, name, fps, seconds, workers):
+    """Images/s converties par le chemin de la lecture (Cache) avec ce
+    nombre de processus de conversion ; (images/s, erreur)."""
+    from . import convert
+    cache = convert.Cache(200, workers=workers, log=lambda _: None)
+    try:
+        cache.start_workers()
+        began = time.perf_counter()
+        entry, _ = cache.open(path, name, fps, True, "bayer")
+        end_ms = seconds * 1000
+        while not entry.complete and entry.error is None and entry.converted_ms < end_ms:
+            with entry.lock:
+                entry.lock.wait(0.05)
+        wall = time.perf_counter() - began
+        rate = sum(1 for r in entry.records if r[0] < end_ms) / max(wall, 1e-6)
+        return rate, entry.error
+    finally:
+        cache.close()
 
 
 def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, source=None):
@@ -156,20 +180,7 @@ def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, s
                 report.line(BAD, f"{name} : conversion impossible ({error})")
                 continue
             one = len(result["records"]) / max(1e-6, time.perf_counter() - began)
-            cache = convert.Cache(200, workers=workers, log=lambda _: None)
-            try:
-                cache.start_workers()
-                began = time.perf_counter()
-                entry, _ = cache.open(path, name, fps, True, "bayer")
-                end_ms = seconds * 1000
-                while not entry.complete and entry.error is None and entry.converted_ms < end_ms:
-                    with entry.lock:
-                        entry.lock.wait(0.05)
-                wall = time.perf_counter() - began
-                rate = sum(1 for r in entry.records if r[0] < end_ms) / max(wall, 1e-6)
-                error = entry.error
-            finally:
-                cache.close()
+            rate, error = pool_rate(path, name, fps, seconds, workers)
             rows.append((name, one, rate, error))
         for name, one, rate, error in rows:
             if error:
@@ -191,15 +202,154 @@ def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, s
             pass
 
 
-def check_memory(report):
+MEMORY_TARGET_MB = 150          # profil pi : pi-sim en tout, processus de conversion compris
+MODULES = (("Pillow", "PIL.Image"), ("lz4", "lz4.frame"), ("numpy", "numpy"), ("PyAV (FFmpeg)", "av"),
+           ("pyusb", "usb.core"), ("pi-sim (lecture)", "pisim.library"))
+
+
+def module_costs():
+    """Mémoire ajoutée par chaque module, importé seul dans un Python neuf
+    (Mo) ; None si la mesure est impossible. Python seul : clé « Python »."""
+    import subprocess
+    code = ("import importlib, sys\n"
+            "from pisim import meter\n"
+            "base = meter.process_memory()\n"
+            "if sys.argv[1] != '-':\n"
+            "    importlib.import_module(sys.argv[1])\n"
+            "print(base, meter.process_memory())\n")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    costs = {}
+    for label, module in (("Python", "-"),) + MODULES:
+        try:
+            out = subprocess.run([sys.executable, "-c", code, module], cwd=root, capture_output=True,
+                                 text=True, timeout=60).stdout.split()
+            base, after = int(out[0]), int(out[1])
+        except Exception:
+            costs[label] = None
+            continue
+        costs[label] = (base if module == "-" else after - base) / meter.MB
+    return costs
+
+
+def measure_load(path, fmt_name="320x240-16bits", fps=15, cache_mb=None, workers=None, period=0.1,
+                 timeout=120.0):
+    """Convertit path comme pendant une lecture (Cache, processus de
+    conversion) jusqu'à remplir le cache ou finir, en relevant la mémoire
+    toutes les period s. Rend le pic : total, processus principal, processus
+    de conversion et cache (Mo), et le nombre d'images converties."""
+    from . import convert
+    cache_mb = cache_mb or meter.default_cache_mb()
+    cache = convert.Cache(cache_mb, workers=workers, log=lambda _: None)
+    probe = meter.ProcessMeter(children=cache.worker_pids)
+    peak = {"total": 0.0, "main": 0.0, "workers": 0.0, "cache": 0.0}
+    try:
+        cache.start_workers()
+        entry, _ = cache.open(path, fmt_name, fps, True, "bayer")
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            main = meter.process_memory() or 0
+            probe.sample()
+            children = probe._child_rss
+            total = main + children
+            if total / meter.MB > peak["total"]:
+                peak = {"total": total / meter.MB, "main": main / meter.MB, "workers": children / meter.MB,
+                        "cache": cache.bytes / meter.MB}
+            if entry.complete or entry.error is not None or cache.bytes >= cache.limit_bytes * 0.98:
+                break
+            time.sleep(period)
+        peak["images"] = entry.images
+        peak["error"] = entry.error
+        peak["workers_count"] = cache.workers
+        peak["limit"] = cache_mb
+        return peak
+    finally:
+        cache.close()
+
+
+def check_memory(report, quick=False, seconds=16.0):
     report.title("Mémoire")
     total, available = meter.total_memory(), meter.available_memory()
+    pi = os.environ.get("PISIM_PROFIL") == "pi"
     report.line(OK if total else SKIP, f"système : {meter.show_mb(total / meter.MB if total else None)}, "
-                                       f"disponible {meter.show_mb(available / meter.MB if available else None)}")
-    report.line(OK, f"cache par défaut : {meter.default_cache_mb()} Mo "
-                    f"(--profil pi : 64 Mo, 2 processus de conversion)")
+                                       f"disponible {meter.show_mb(available / meter.MB if available else None)}"
+                                       + (" ; profil pi" if pi else " ; profil pc"))
+    from . import fastconv
+    from .__main__ import PI_CACHE_MB, PI_WORKERS
+    if pi:
+        report.line(OK, f"profil pi : cache {PI_CACHE_MB} Mo, {PI_WORKERS} processus de conversion "
+                        f"(automatique sous 1 Go de mémoire)")
+    else:
+        report.line(OK, f"cache par défaut : {meter.default_cache_mb()} Mo, {fastconv.default_workers()} processus "
+                        f"de conversion (profil pi : {PI_CACHE_MB} Mo, {PI_WORKERS} processus ; automatique sous "
+                        f"1 Go de mémoire)")
     used = meter.process_memory()
-    report.line(OK, f"pi-sim maintenant : {meter.show_mb(used / meter.MB if used else None)}")
+    report.line(OK, f"pi-sim maintenant : {meter.show_mb(used / meter.MB if used else None)}"
+                    + (" (Pss : bibliothèques partagées divisées entre processus)"
+                       if sys.platform.startswith("linux") else ""))
+    costs = module_costs()
+    if costs.get("Python") is not None:
+        report.line(OK, "modules, chacun seul : " + ", ".join(
+            f"{label} {meter.show_mb(cost)}" for label, cost in costs.items()))
+    if quick or video.decoders().av is None:
+        return
+    folder = tempfile.mkdtemp(prefix="pisim-memoire-")
+    path = os.path.join(folder, "test-1080p.mp4")
+    try:
+        try:
+            # Assez d'images pour remplir le cache du profil pi en 320x240
+            # 16 bits (~77 Ko par image de cette vidéo bruitée)
+            make_test_video(path, seconds=int(seconds), fps=25, size=(1920, 1080))
+        except Exception as error:
+            report.line(SKIP, f"vidéo 1080p de test impossible : {error}")
+            return
+        load = load_in_fresh_process(path)
+        if load is None or load.get("error"):
+            report.line(BAD, f"conversion 1080p : {(load or {}).get('error') or 'mesure impossible'}")
+            return
+        text = (f"1080p ({load['decoder']}) vers 320x240-16bits, {load['images']} images : pic "
+                f"{load['total']:.0f} Mo = principal {load['main']:.0f} (dont cache {load['cache']:.0f} sur "
+                f"{load['limit']}) + {load['workers_count']} processus de conversion {load['workers']:.0f}")
+        if pi:
+            state = OK if load["total"] <= MEMORY_TARGET_MB else BAD
+            report.line(state, text + f" (objectif profil pi : {MEMORY_TARGET_MB} Mo)")
+        else:
+            report.line(OK, text)
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def load_in_fresh_process(path, fps=30):
+    """measure_load dans un Python neuf, avec les réglages du profil
+    courant (comme le service num-link : rien d'autre n'a encore tourné
+    dans ce processus) ; dict ou None."""
+    import json
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = ("import json, sys\n"
+            "from pisim import selftest\n"
+            "print(json.dumps(selftest.load_report(sys.argv[1], int(sys.argv[2]))))\n")
+    try:
+        done = subprocess.run([sys.executable, "-c", code, path, str(fps)], cwd=root, capture_output=True,
+                              text=True, timeout=600)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except Exception:
+        return None
+
+
+def load_report(path, fps=30) -> dict:
+    """Pic de mémoire d'une conversion avec les réglages du profil courant
+    (PISIM_PROFIL hérité ; sur une machine de moins de 1 Go : profil pi)."""
+    from . import fastconv
+    from .__main__ import PI_CACHE_MB
+    pi = os.environ.get("PISIM_PROFIL") == "pi" or meter.low_memory_machine()
+    if pi:
+        os.environ["PISIM_PROFIL"] = "pi"
+    from .__main__ import PI_WORKERS
+    load = measure_load(path, fps=fps, cache_mb=PI_CACHE_MB if pi else None,
+                        workers=PI_WORKERS if pi else fastconv.default_workers())
+    load["decoder"] = fastconv.describe_decoder(path)
+    return load
 
 
 def check_usb(report):
@@ -245,7 +395,7 @@ def run(log=print, workers=None, seconds=10.0, quick=False, source=None) -> int:
         report.line(SKIP, "sautée (--rapide)")
     else:
         check_conversion(report, workers=workers, seconds=seconds, source=source)
-    check_memory(report)
+    check_memory(report, quick=quick)
     check_usb(report)
     log("")
     log("tout est prêt" if report.problems == 0 else

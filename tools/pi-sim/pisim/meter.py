@@ -161,19 +161,51 @@ def available_memory():
         return None
 
 
+# Machine à peu de mémoire (Raspberry Pi Zero 2 W : 512 Mo, ~416 Mo
+# visibles) : profil pi automatique, un seul processus de conversion
+LOW_MEMORY_BYTES = 1024 * MB
+
+
+def low_memory_machine() -> bool:
+    """Moins de 1 Go de mémoire physique (le Pi Zero 2 W)."""
+    total = total_memory()
+    return bool(total) and total < LOW_MEMORY_BYTES
+
+
+def _linux_pss(pid="self"):
+    """Linux : part proportionnelle de la mémoire résidente (Pss, octets) :
+    une page partagée par n processus (bibliothèques de FFmpeg, numpy,
+    Pillow, Python) compte pour 1/n dans chacun. La somme sur pi-sim et ses
+    processus de conversion est donc la mémoire qu'ils occupent vraiment ;
+    VmRSS compte ces bibliothèques une fois par processus. None si le noyau
+    ne la donne pas (avant 4.14 : pas de smaps_rollup)."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            for line in f:
+                if line.startswith("Pss:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def _linux_rss(pid="self"):
+    with open(f"/proc/{pid}/status") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    return None
+
+
 @_guarded("de la mémoire de pi-sim")
 def process_memory():
     """Mémoire utilisée par ce processus (octets) : ensemble de travail sous
-    Windows, VmRSS sous Linux, empreinte physique sous macOS."""
+    Windows, Pss (sinon VmRSS) sous Linux, empreinte physique sous macOS."""
     try:
         if sys.platform == "win32":
             return _windows_working_set(_win32().kernel32.GetCurrentProcess())
         if os.path.exists("/proc/self/status"):
-            with open("/proc/self/status") as f:
-                for line in f:
-                    if line.startswith("VmRSS:"):
-                        return int(line.split()[1]) * 1024
-            return None
+            return _linux_pss() or _linux_rss()
         if sys.platform == "darwin":
             used = _mac_footprint(os.getpid()) or _mach_resident_size()
             if used:
@@ -253,9 +285,11 @@ def child_usage(pid):
                 fields = f.read().rsplit(")", 1)[1].split()
             ticks = os.sysconf("SC_CLK_TCK")
             cpu = (int(fields[11]) + int(fields[12])) / ticks          # utime, stime
-            with open(f"/proc/{pid}/statm") as f:
-                rss = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
-            return cpu, rss
+            memory = _linux_pss(pid)
+            if memory is None:
+                with open(f"/proc/{pid}/statm") as f:
+                    memory = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+            return cpu, memory
         import ctypes
         if sys.platform == "win32":
             w = _win32()

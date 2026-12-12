@@ -399,9 +399,10 @@ def build_parser() -> argparse.ArgumentParser:
     engine_options.add_argument("--materiel", choices=("auto", "oui", "non"), default=None,
                                 help="décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il marche "
                                      "sur le fichier, sinon logiciel ; par défaut), oui (obligatoire), non")
-    engine_options.add_argument("--profil", choices=("pc", "pi"), default="pc",
-                                help="pi : réglages du Pi Zero 2 W (cache 64 Mo, 2 processus de conversion, "
-                                     "décodeur matériel si présent) ; pc : par défaut")
+    engine_options.add_argument("--profil", choices=("auto", "pc", "pi"), default="auto",
+                                help="pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion, "
+                                     "décodeur matériel si présent) ; auto (par défaut) : pi sur une machine "
+                                     "de moins de 1 Go de mémoire, sinon pc")
     measure = sub.add_parser("bench", parents=[engine_options], help="mesurer latence et débit de la liaison")
     measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp"], default="usb", help=LINK_HELP)
     measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
@@ -539,8 +540,12 @@ def _apply_engine(args) -> None:
     """--natif et --profil : avant toute conversion (les processus de
     conversion héritent de PISIM_NATIF)."""
     from . import native
-    if getattr(args, "profil", "pc") == "pi":
+    profile = resolve_profile(getattr(args, "profil", None))
+    if profile == "pi":
         apply_pi_profile(args)
+        if getattr(args, "profil", None) == "auto":
+            total = meter.total_memory()
+            _log(f"profil pi automatique (machine de {total // meter.MB} Mo de mémoire)")
     if getattr(args, "natif", None):
         try:
             native.set_preference(args.natif)
@@ -569,9 +574,22 @@ def hardware_available() -> bool:
     return False
 
 
+def resolve_profile(choice) -> str:
+    """pc ou pi. auto (ou rien) : PISIM_PROFIL s'il est donné, sinon pi sur
+    une machine de moins de 1 Go (le Pi Zero 2 W), sans option à passer
+    (le service num-link aussi)."""
+    if choice in ("pc", "pi"):
+        return choice
+    if os.environ.get("PISIM_PROFIL") in ("pc", "pi"):
+        return os.environ["PISIM_PROFIL"]
+    return "pi" if meter.low_memory_machine() else "pc"
+
+
 def apply_pi_profile(args) -> None:
-    """--profil pi : mémoire bornée (< 150 Mo en tout) et 3 processus au
-    plus sur le Pi Zero 2 W (512 Mo, 4 cœurs A53)."""
+    """Profil pi : pi-sim sous 150 Mo en tout sur le Pi Zero 2 W (512 Mo,
+    4 cœurs A53), processus de conversion compris, même avec une vidéo
+    1080p : cache réduit, un seul processus de conversion, le processus
+    principal ne décode rien."""
     os.environ["PISIM_PROFIL"] = "pi"
     if getattr(args, "cache_mo", None) is None and hasattr(args, "cache_mo"):
         args.cache_mo = PI_CACHE_MB
@@ -579,8 +597,11 @@ def apply_pi_profile(args) -> None:
         args.workers = PI_WORKERS
 
 
-PI_CACHE_MB = 64
-PI_WORKERS = 2                          # + le processus principal : 3 processus
+# Pic mesuré (vidéo 1080p décodée par logiciel, 320x240 16 bits) : principal
+# ~30 Mo + 1,3 × le cache (objets Python des tuiles), processus de
+# conversion ~60 Mo : 32 Mo de cache tiennent sous 150 Mo
+PI_CACHE_MB = 32
+PI_WORKERS = 1                          # + le processus principal : 2 processus
 
 
 def _dispatch(args) -> int:
