@@ -20,12 +20,14 @@ def test_small_machine_gets_pi_profile(monkeypatch):
     assert cli.resolve_profile("auto") == "pi"
     assert cli.resolve_profile(None) == "pi"
     assert cli.resolve_profile("pc") == "pc"    # imposé : gardé
+    assert fastconv.default_workers() == 1
 
 
 def test_big_machine_keeps_pc_profile(monkeypatch):
     _machine(monkeypatch, 16384, cores=8)
     assert cli.resolve_profile("auto") == "pc"
     assert cli.resolve_profile("pi") == "pi"
+    assert fastconv.default_workers() == 3
     monkeypatch.setenv("PISIM_PROFIL", "pi")
     assert cli.resolve_profile("auto") == "pi"
 
@@ -46,6 +48,15 @@ def test_unknown_total_memory_keeps_pc(monkeypatch):
     _machine(monkeypatch, 0)
     monkeypatch.setattr(meter, "total_memory", lambda: None)
     assert cli.resolve_profile("auto") == "pc"
+
+
+def test_worker_candidates(monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    assert selftest.worker_candidates(1) == [1, 2]
+    assert selftest.worker_candidates(3) == [1, 2, 3]
+    assert selftest.worker_candidates(0) == [0, 1, 2]
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    assert selftest.worker_candidates(1) == [1]
 
 
 def test_linux_pss_parsed(tmp_path, monkeypatch):

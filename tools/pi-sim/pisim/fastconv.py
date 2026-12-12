@@ -45,9 +45,17 @@ _OUT_FORMATS = {"16bits": ("rgb565le", (2,)), "yuv420": ("yuv420p", (1, 1, 1)), 
 
 
 def default_workers() -> int:
-    """Processus de conversion : un cœur reste au fil USB (Pi Zero 2 W :
-    3 sur 4), 3 au plus (chacun garde 60 à 110 Mo : mémoire bornée sous
-    600 Mo ; 3 suffisent largement, 100 i/s et plus sur un PC)."""
+    """Processus de conversion : un cœur reste au fil USB, 3 au plus
+    (chacun garde 60 à 110 Mo : mémoire bornée sous 600 Mo ; 3 suffisent
+    largement, 100 i/s et plus sur un PC). Machine de moins de 1 Go (Pi
+    Zero 2 W) : un seul. Mesuré sur le Pi, 2 processus convertissent moins
+    vite qu'un (160x120-16bits : 31,1 i/s contre 44,6 ; palette : 28,8
+    contre 35,0) : un seul décodeur matériel, 512 Mo et une seule voie
+    mémoire pour 4 cœurs, et le processus principal qui envoie en USB.
+    `pisim selftest` vérifie ce choix sur la machine."""
+    from . import meter
+    if meter.low_memory_machine():
+        return 1
     return max(1, min(3, (os.cpu_count() or 1) - 1))
 
 

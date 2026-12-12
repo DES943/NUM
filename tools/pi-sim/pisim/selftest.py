@@ -8,6 +8,8 @@ portable) sans calculatrice, en une minute environ.
 3. Conversion : une vidéo de test (10 s, générée), chaque format converti
    par le chemin de la lecture ; images/s atteintes sur un cœur et avec
    les processus de conversion, comparées aux 15 images/s par défaut.
+   Puis le nombre de processus de conversion : 1, 2 et le choix par
+   défaut comparés (Pi : 1, deux allaient moins vite).
 4. Mémoire du système et de pi-sim, cache choisi, coût de chaque module,
    et le pic pendant la conversion d'une vidéo 1080p générée (processus
    de conversion compris ; profil pi : 150 Mo au plus).
@@ -144,6 +146,33 @@ def pool_rate(path, name, fps, seconds, workers):
         cache.close()
 
 
+def worker_candidates(default):
+    """Nombres de processus comparés : 1 et 2 (sans dépasser cœurs - 1),
+    et le choix par défaut (0 : un seul fil, sans processus)."""
+    most = max(1, (os.cpu_count() or 1) - 1)
+    return sorted({n for n in (1, 2) if n <= most} | {default})
+
+
+def check_workers(report, path, default, fps=15, seconds=10.0, name="160x120-16bits", imposed=False):
+    """Le nombre de processus choisi par défaut est-il le plus rapide ici ?
+    (Pi Zero 2 W : 2 processus allaient moins vite qu'un.)"""
+    rates = {}
+    for n in worker_candidates(default):
+        rate, error = pool_rate(path, name, fps, seconds, n)
+        if error:
+            report.line(BAD, f"{name} avec {n} processus : {error}")
+            return
+        rates[n] = rate
+    best = max(rates, key=rates.get)
+    text = ", ".join(f"{n} : {rate:.1f} i/s" for n, rate in rates.items())
+    if rates[default] >= 0.9 * rates[best]:
+        report.line(OK, f"processus de conversion ({name}) : {text} ; {default} par défaut, le bon choix")
+    else:
+        report.line(SKIP if imposed else BAD,
+                    f"processus de conversion ({name}) : {text} ; {default} "
+                    + ("imposé" if imposed else "par défaut") + f", mais {best} va plus vite ici (--workers {best})")
+
+
 def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, source=None):
     from . import convert, fastconv
     report.title("Conversion (" + (os.path.basename(source) if source else "vidéo de test générée") + ")")
@@ -168,6 +197,7 @@ def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, s
         if on_pi and not hardware and codec != "mpeg4":
             report.line(BAD, "Raspberry Pi sans décodage H.264 matériel : vérifier ffmpeg (h264_v4l2m2m) "
                              "et /dev/video10")
+        imposed = workers is not None and workers != fastconv.default_workers()
         workers = fastconv.default_workers() if workers is None else workers
         rows = []
         for name in formats or ("160x120-16bits", "320x240-16bits", "320x240-yuv420", "160x120-palette"):
@@ -190,6 +220,7 @@ def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, s
             verdict = "jouable" if rate >= fps * 1.2 else ("juste" if rate >= fps else "préparation pendant la lecture")
             report.line(state, f"{name:<16} {one:6.1f} i/s sur un cœur, {rate:6.1f} i/s avec {workers} "
                                f"processus (besoin : {fps}) : {verdict}")
+        check_workers(report, path, workers, fps=fps, seconds=seconds, imposed=imposed)
     finally:
         for name in os.listdir(folder):
             try:
