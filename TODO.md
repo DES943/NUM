@@ -74,6 +74,12 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Installation** (A5) — fait. `install-pi.sh` installe `python3-venv` et `python3-dev`, refait un `.venv` cassé, se lance de n'importe quel dossier et rend le dossier au compte du service ; profil pi automatique dans le service. `scripts/deploy-pi.sh UTILISATEUR@NOM.local [--installer]` copie `tools/pi-sim` du Mac par tar et ssh (sans caches, venv, vidéos, `.numv` ni version portable), `--essai DOSSIER` pour voir ce qui partirait.
 - [ ] **Bilan absent sous Windows** (A6) — non reproduit ; voir P11 A1 (le Pi reçoit le BILAN avec le code actuel).
 
+### P13 — Sans fil : calculatrice ↔ Pi ↔ Mac (partie B)
+- [x] **Conception** (B7) — fait : `docs/sans-fil.md`. Le Pi relaie les trames NUM Link entre l'USB et un TCP chiffré ; le Mac fait tourner la session hôte (tous les outils de pi-sim marchent à travers le Pi). mDNS `_numlink._tcp`, reconnexion automatique, appairage par code à 4 chiffres affiché sur la calculatrice, BLE plutôt que RFCOMM, point d'accès de secours `NUM-xxxx`, service « requête » (port 5) décrit.
+- [ ] **Wi-Fi** (B8) — à faire : relais sur le Pi, `pisim pair` sur le Mac, essais réels.
+- [ ] **Bluetooth** (B9) — à faire si le temps le permet.
+- [ ] **Extension météo** — à faire après le Wi-Fi : service « requête » (port 5, `docs/sans-fil.md` §7), d'abord la météo d'une ville.
+
 ### P6 — Internet
 - [ ] **Accès à Internet via le Pi** — à faire.
 
