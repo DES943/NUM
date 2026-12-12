@@ -1,0 +1,679 @@
+"""Sans fil (docs/sans-fil.md) : le Pi relaie les trames NUM Link entre la
+calculatrice (USB, ou le simulateur en TCP pour les essais) et un pair
+distant (Mac, autre Pi) relié en TCP chiffré (secure.py).
+
+- PeerServer (Pi) : écoute, annonce _numlink._tcp en mDNS, fait la poignée
+  de main (appairage par code ou connexion d'un pair connu) dans un fil.
+- RelayLink (Pi) : la liaison vers la calculatrice, partagée entre la
+  session locale de pi-sim (bibliothèque vidéo) et le pair connecté, qui a
+  la priorité. Elle a l'interface d'une liaison pour la session locale et
+  celle d'une session pour la liaison USB ou TCP qu'elle enveloppe.
+- WifiClientLink (Mac) : liaison pour une session pi-sim ordinaire, à
+  travers le Pi ; se reconnecte toute seule.
+- discover / Advertiser : mDNS (zeroconf, ou avahi-publish sur le Pi).
+"""
+
+import os
+import queue
+import shutil
+import socket
+import struct
+import subprocess
+import threading
+import time
+
+from . import secure
+from .frame import Channel, Decoder, encode
+
+SERVICE_TYPE = "_numlink._tcp.local."
+DEFAULT_PORT = 5560
+KEEPALIVE_S = 1.0           # PING chiffré après 1 s sans rien envoyer
+LOST_S = 5.0                # 5 s sans rien reçu : liaison perdue
+RETRY_S = 2.0               # Mac : nouvel essai de connexion
+# Contre-pression : au-delà de EVENT_QUEUE enregistrements reçus et pas encore
+# traités, le fil de lecture attend, ne lit plus la socket, et TCP freine
+# l'émetteur ; un envoi bloqué plus de SEND_TIMEOUT_S compte comme une coupure
+EVENT_QUEUE = 64
+EVENTS_PER_POLL = 32
+SEND_TIMEOUT_S = 5.0
+FAST_WAITING = 4            # canal 3 : trames au plus en attente de l'USB (sinon jetée)
+PI_APP = "num-link"         # ~/.config/num-link/sans-fil.json (Pi)
+CLIENT_APP = "pisim"        # ~/.config/pisim/sans-fil.json (Mac)
+
+
+def config_path(app: str) -> str:
+    """Fichier des clés d'appairage ; PISIM_SANS_FIL_DIR pour les essais
+    (deux machines simulées sur le même Mac)."""
+    folder = os.environ.get("PISIM_SANS_FIL_DIR")
+    if folder:
+        return os.path.join(folder, f"{app}.json")
+    return secure.default_config_path(app)
+
+
+def pi_name() -> str:
+    """NUM-xxxx : fin de l'adresse MAC du Wi-Fi (le même nom que le point
+    d'accès de secours), sinon du nom de la machine."""
+    for interface in ("wlan0", "wlp1s0", "en0"):
+        try:
+            with open(f"/sys/class/net/{interface}/address") as f:
+                return "NUM-" + f.read().strip().replace(":", "")[-4:].lower()
+        except OSError:
+            continue
+    return "NUM-" + socket.gethostname().split(".")[0][-4:].lower()
+
+
+def client_name() -> str:
+    return socket.gethostname().split(".")[0][:32] or "Mac"
+
+
+def open_store(app: str, default_name: str) -> secure.PairStore:
+    return secure.PairStore(config_path(app), default_name)
+
+
+# --- mDNS ---
+
+class Advertiser:
+    """Annonce le Pi : avahi-publish (Raspberry Pi OS : avahi-daemon tourne
+    déjà, il garde le port 5353), sinon la bibliothèque zeroconf."""
+
+    def __init__(self, name: str, port: int, ident: bytes, log=print):
+        self.name, self.port, self.ident, self.log = name, port, ident, log
+        self._process = None
+        self._zeroconf = None
+        self._info = None
+        self.how = None
+
+    def start(self) -> bool:
+        txt = [f"id={self.ident.hex()}", "v=1"]
+        avahi = shutil.which("avahi-publish")
+        if avahi:
+            try:
+                self._process = subprocess.Popen([avahi, "-s", self.name, "_numlink._tcp", str(self.port)] + txt,
+                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.how = "avahi"
+                return True
+            except OSError:
+                self._process = None
+        try:
+            from zeroconf import ServiceInfo, Zeroconf
+        except ImportError:
+            self.log("mDNS : ni avahi-publish ni zeroconf ; le Mac devra donner l'adresse (--pi)")
+            return False
+        try:
+            addresses = [socket.inet_aton(a) for a in _local_addresses()]
+            self._info = ServiceInfo(SERVICE_TYPE, f"{self.name}.{SERVICE_TYPE}", port=self.port,
+                                     properties={"id": self.ident.hex(), "v": "1"}, addresses=addresses,
+                                     server=f"{self.name.lower()}.local.")
+            self._zeroconf = Zeroconf()
+            self._zeroconf.register_service(self._info, allow_name_change=True)
+            self.how = "zeroconf"
+            return True
+        except Exception as error:
+            self.log(f"mDNS : annonce impossible ({error}) ; le Mac devra donner l'adresse (--pi)")
+            self.stop()
+            return False
+
+    def stop(self) -> None:
+        if self._process is not None:
+            self._process.terminate()
+            try:
+                self._process.wait(2)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+            self._process = None
+        if self._zeroconf is not None:
+            try:
+                if self._info is not None:
+                    self._zeroconf.unregister_service(self._info)
+                self._zeroconf.close()
+            except Exception:
+                pass
+            self._zeroconf = None
+
+
+def _local_addresses():
+    """Adresses IPv4 de cette machine (hors 127.x), pour l'annonce zeroconf."""
+    found = set()
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("10.255.255.255", 1))       # aucun paquet ne part
+        found.add(probe.getsockname()[0])
+        probe.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.add(info[4][0])
+    except OSError:
+        pass
+    found = {a for a in found if not a.startswith("127.")}
+    return sorted(found) or ["127.0.0.1"]
+
+
+class Found:
+    def __init__(self, name, host, port, ident):
+        self.name, self.host, self.port, self.ident = name, host, port, ident
+
+    def __repr__(self):
+        return f"{self.name} ({self.host}:{self.port})"
+
+
+def discover(timeout=3.0, want_id: bytes = None):
+    """Pi annoncés en mDNS : [Found] (celui d'identifiant want_id s'il est
+    donné). [] si zeroconf manque."""
+    try:
+        from zeroconf import ServiceBrowser, Zeroconf
+    except ImportError:
+        return []
+    found = {}
+    zc = Zeroconf()
+
+    class Listener:
+        def add_service(self, zc_, kind, name):
+            info = zc_.get_service_info(kind, name, timeout=1500)
+            if info is None or not info.parsed_addresses():
+                return
+            props = {k.decode(): (v or b"").decode() for k, v in (info.properties or {}).items()}
+            ident = bytes.fromhex(props.get("id", "")) if props.get("id") else b""
+            ipv4 = [a for a in info.parsed_addresses() if ":" not in a]
+            found[name] = Found(name.split(".")[0], (ipv4 or info.parsed_addresses())[0], info.port, ident)
+
+        def update_service(self, zc_, kind, name):
+            self.add_service(zc_, kind, name)
+
+        def remove_service(self, zc_, kind, name):
+            found.pop(name, None)
+    try:
+        ServiceBrowser(zc, SERVICE_TYPE, Listener())
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if want_id is not None and any(f.ident == want_id for f in found.values()):
+                break
+            time.sleep(0.05)
+    finally:
+        zc.close()
+    result = list(found.values())
+    if want_id is not None:
+        result = [f for f in result if f.ident == want_id]
+    return result
+
+
+def parse_target(text: str):
+    """« hôte[:port] » -> (hôte, port)."""
+    if text.count(":") == 1:
+        host, port = text.split(":")
+        return host, int(port)
+    return text, DEFAULT_PORT
+
+
+# --- Une liaison établie (les deux côtés) ---
+
+class PeerConnection:
+    """Canal chiffré établi : un fil lit les enregistrements et les met dans
+    une file ; la boucle principale les prend (events) et envoie (send)."""
+
+    def __init__(self, sock: socket.socket, channel: secure.Channel, address=None):
+        self.sock, self.channel, self.address = sock, channel, address
+        self.name = channel.peer_name
+        self.ident = channel.peer_id
+        self._events = queue.Queue(maxsize=EVENT_QUEUE)
+        self._lock = threading.Lock()
+        self.closed = False
+        self.reason = None
+        now = time.monotonic()
+        self._last_rx = self._last_tx = now
+        self.bytes_in = self.bytes_out = 0
+        sock.settimeout(None)
+        try:
+            seconds = int(SEND_TIMEOUT_S)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
+                            struct.pack("ll", seconds, int((SEND_TIMEOUT_S - seconds) * 1e6)))
+        except (OSError, AttributeError):
+            pass                            # Windows : pas de délai d'envoi, TCP finira par lâcher
+        self._reader = threading.Thread(target=self._read_loop, daemon=True, name=f"sans-fil {self.name}")
+        self._reader.start()
+
+    def _read_loop(self):
+        try:
+            while True:
+                kind, data = self.channel.receive()
+                self._last_rx = time.monotonic()
+                if kind == secure.REC_PING:
+                    continue
+                if not self._put((kind, data)) or kind == secure.REC_BYE:
+                    return
+        except (OSError, ConnectionError, secure.SecureError) as error:
+            if not self.closed:
+                self._put((None, str(error) or type(error).__name__))
+
+    def _put(self, event) -> bool:
+        while not self.closed:
+            try:
+                self._events.put(event, timeout=0.2)
+                return True
+            except queue.Full:
+                self._last_rx = time.monotonic()   # le pair parle : c'est nous qui sommes lents
+        return False
+
+    def events(self, limit=EVENTS_PER_POLL):
+        for _ in range(limit):
+            try:
+                yield self._events.get_nowait()
+            except queue.Empty:
+                return
+
+    def send(self, kind: int, payload: bytes = b"") -> bool:
+        if self.closed:
+            return False
+        try:
+            with self._lock:
+                self.channel.send(kind, payload)
+            self._last_tx = time.monotonic()
+            if kind == secure.REC_DATA:
+                self.bytes_out += len(payload)
+            return True
+        except OSError as error:
+            self.close(f"envoi impossible ({error})")
+            return False
+
+    def tick(self) -> bool:
+        """PING si on n'a rien envoyé depuis 1 s ; False si plus rien n'est
+        reçu depuis 5 s (Wi-Fi coupé)."""
+        if self.closed:
+            return False
+        now = time.monotonic()
+        if now - self._last_rx > LOST_S:
+            self.close(f"plus de nouvelles depuis {LOST_S:.0f} s")
+            return False
+        if now - self._last_tx >= KEEPALIVE_S:
+            self.send(secure.REC_PING)
+        return not self.closed
+
+    def close(self, reason="fermée", bye=False) -> None:
+        if self.closed:
+            return
+        if bye:
+            try:
+                with self._lock:
+                    self.channel.send(secure.REC_BYE)
+            except OSError:
+                pass
+        self.closed = True
+        self.reason = reason
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
+
+# --- Pi : serveur ---
+
+class PeerServer:
+    """Écoute les pairs sans fil, fait la poignée de main dans un fil par
+    connexion ; les connexions établies attendent dans ready."""
+
+    def __init__(self, store: secure.PairStore, port=DEFAULT_PORT, host="0.0.0.0", log=print, advertise=True,
+                 allow_pairing=True):
+        self.store, self.log = store, log
+        self.guard = secure.PairingGuard()
+        self.allow_pairing = allow_pairing
+        self.codes = queue.Queue()          # (code, nom du pair) à montrer sur la calculatrice
+        self.ready = queue.Queue()
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind((host, port))
+        self._sock.listen(4)
+        self.port = self._sock.getsockname()[1]
+        self._stop = False
+        self._advertiser = Advertiser(store.name, self.port, store.ident, log) if advertise else None
+        threading.Thread(target=self._accept_loop, daemon=True, name="sans-fil : écoute").start()
+        if self._advertiser is not None:
+            self._advertiser.start()
+        how = f", annoncé en mDNS ({self._advertiser.how})" if self._advertiser and self._advertiser.how else ""
+        log(f"sans fil : « {store.name} » écoute sur le port {self.port}{how} ; "
+            f"{len(store.pairs())} pair(s) appairé(s)")
+
+    def _accept_loop(self):
+        while not self._stop:
+            try:
+                sock, address = self._sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._handshake, args=(sock, address), daemon=True,
+                             name=f"sans-fil : poignée de main {address[0]}").start()
+
+    def _show_code(self, code, name):
+        self.log(f"appairage demandé par « {name} » : code {code:04d} (affiché sur la calculatrice)")
+        self.codes.put((code, name))
+
+    def _handshake(self, sock, address):
+        sock.settimeout(secure.HANDSHAKE_TIMEOUT + 45)     # le temps de lire et taper le code
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            channel = secure.server_handshake(secure.SocketPipe(sock), self.store, self.guard,
+                                              show_code=self._show_code, allow_pairing=self.allow_pairing)
+        except (OSError, ConnectionError, secure.SecureError) as error:
+            self.log(f"sans fil : {address[0]} refusé ({error})")
+            sock.close()
+            return
+        if channel.paired_now:
+            self.log(f"sans fil : « {channel.peer_name} » appairé")
+        self.ready.put(PeerConnection(sock, channel, address))
+
+    def take_ready(self):
+        try:
+            return self.ready.get_nowait()
+        except queue.Empty:
+            return None
+
+    def close(self):
+        self._stop = True
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        if self._advertiser is not None:
+            self._advertiser.stop()
+
+
+class RelayLink:
+    """Liaison vers la calculatrice partagée entre la session locale (pi-sim
+    sur le Pi) et un pair sans fil, qui a la priorité (docs/sans-fil.md §1).
+
+    Pour la liaison enveloppée (inner : USB ou TCP), c'est la « session » :
+    feed, link_opened, link_closed, fast_ready. Pour la session locale et la
+    bibliothèque, c'est la « liaison » : send, poll, close_client, close…"""
+
+    def __init__(self, local, server: PeerServer, log=print):
+        self.local, self.server, self.log = local, server, log
+        self.inner = None
+        self.peer = None
+        self.calc_up = False
+        self._decoder = Decoder()
+        self._fast_ready = lambda: True
+        self.dropped_fast = 0
+
+    # --- Côté liaison enveloppée (elle croit parler à une session) ---
+
+    @property
+    def fast_ready(self):
+        return self._fast_ready
+
+    @fast_ready.setter
+    def fast_ready(self, function):
+        self._fast_ready = function
+        self.local.fast_ready = function
+
+    def feed(self, data: bytes) -> None:
+        if self.peer is not None:
+            self.peer.send(secure.REC_DATA, bytes(data))
+        else:
+            self.local.feed(data)
+
+    def link_opened(self) -> None:
+        self.calc_up = True
+        if self.peer is not None:
+            self.peer.send(secure.REC_CALC_UP)
+        else:
+            self.local.link_opened()
+
+    def link_closed(self) -> None:
+        self.calc_up = False
+        if self.peer is not None:
+            self.peer.send(secure.REC_CALC_DOWN)
+        else:
+            self.local.link_closed()
+
+    # --- Côté session locale (elle croit parler à la liaison) ---
+
+    def send(self, data: bytes) -> None:
+        if self.peer is None and self.inner is not None:
+            self.inner.send(data)
+
+    def close_client(self) -> None:
+        if self.peer is None:
+            self.inner.close_client()
+
+    def close(self) -> None:
+        if self.peer is not None:
+            self.peer.close("pi-sim s'arrête", bye=True)
+            self.peer = None
+        self.server.close()
+        self.inner.close()
+
+    def __getattr__(self, name):
+        # always_active, queued_frames, timeouts, stats, describe… : ceux de la liaison
+        inner = self.__dict__.get("inner")
+        if inner is None:
+            raise AttributeError(name)
+        return getattr(inner, name)
+
+    def __setattr__(self, name, value):
+        if name == "always_active":
+            setattr(self.inner, name, value)
+        else:
+            object.__setattr__(self, name, value)
+
+    def describe(self) -> str:
+        inner = getattr(self.inner, "describe", None)
+        text = inner() if inner is not None else "liaison"
+        return text + (f", relayée vers « {self.peer.name} »" if self.peer is not None else "")
+
+    # --- Boucle ---
+
+    def poll(self) -> None:
+        self.inner.poll()
+        self._service()
+
+    def _service(self) -> None:
+        while (connection := self.server.take_ready()) is not None:
+            self._attach(connection)
+        while True:
+            try:
+                code, name = self.server.codes.get_nowait()
+            except queue.Empty:
+                break
+            text = f"Code d'appairage NUM pour « {name} » : {code:04d}"
+            if self.peer is None and self.local.connected:
+                self.local.send_chat(text)
+            else:
+                self.log("calculatrice pas dans Discussion : code seulement dans ce journal")
+        peer = self.peer
+        if peer is None:
+            return
+        for kind, data in peer.events():
+            if kind == secure.REC_DATA:
+                for frame in self._decoder.feed(data):
+                    if frame.channel == Channel.FAST and not self._fast_ready():
+                        self.dropped_fast += 1      # canal 3 : la plus récente compte
+                        continue
+                    self.inner.send(encode(frame))
+            elif kind in (secure.REC_BYE, None):
+                self._detach(f"« {peer.name} » parti" if kind == secure.REC_BYE else f"« {peer.name} » : {data}")
+                return
+        if not peer.tick():
+            self._detach(f"« {peer.name} » : {peer.reason}")
+
+    def _attach(self, connection: PeerConnection) -> None:
+        if self.peer is not None:
+            self.peer.close("remplacé par un autre pair", bye=True)
+            self.log(f"sans fil : « {self.peer.name} » remplacé par « {connection.name} »")
+        elif self.local.link_open:
+            # La session locale s'efface sans BYE : un BYE ferait couper la
+            # liaison au simulateur (TCP) et vider le tampon USB à la
+            # calculatrice ; le HELLO du pair remet de toute façon sa session
+            # à zéro (docs/sans-fil.md §1)
+            self.local.link_closed()
+        self.peer = connection
+        self._decoder = Decoder()
+        self.server.store.note(connection.ident, adresse=connection.address[0] if connection.address else None)
+        self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})"
+                 f" : il a la calculatrice" + ("" if self.calc_up else " dès qu'elle ouvre une app NUM"))
+        if self.calc_up:
+            connection.send(secure.REC_CALC_UP)
+
+    def _detach(self, reason: str) -> None:
+        peer, self.peer = self.peer, None
+        if peer is not None:
+            peer.close(reason)
+        self.log(f"sans fil : {reason} ; la calculatrice revient à pi-sim")
+        if self.calc_up:
+            self.local.link_opened()        # HELLO de la session locale
+
+
+# --- Mac : client ---
+
+class WifiClientLink:
+    """Liaison d'une session pi-sim (côté hôte) vers la calculatrice, à
+    travers le Pi en Wi-Fi. Un fil se connecte et se reconnecte ; poll()
+    passe les octets et les événements à la session."""
+
+    def __init__(self, session, store: secure.PairStore, log=print, target=None, want_id: bytes = None,
+                 pair_code=None, retry_s=RETRY_S, discover_timeout=3.0):
+        self.session, self.store, self._log = session, store, log
+        self.target = target                # (hôte, port) donné par --pi, sinon mDNS
+        self.want_id = want_id
+        self._pair_code = pair_code         # appairage au premier essai seulement
+        self.retry_s, self.discover_timeout = retry_s, discover_timeout
+        self.conn = None
+        self.calc_up = False
+        self.error = None                   # appairage raté : on n'insiste pas
+        self.connections = 0
+        self._ready = queue.Queue()
+        self._stop = threading.Event()
+        self._reopen_at = None
+        self.always_active = False
+        self.queued_frames = 0
+        self.timeouts = 0
+        self.peer_name = None
+        threading.Thread(target=self._connect_loop, daemon=True, name="sans-fil : connexion").start()
+
+    # Interface de liaison
+    def send(self, data: bytes) -> None:
+        if self.conn is not None and self.calc_up:
+            self.conn.send(secure.REC_DATA, bytes(data))
+
+    def drop_queued(self) -> None:
+        pass
+
+    def close_client(self) -> None:
+        """Session perdue (3 s sans rien de la calculatrice) : nouveau HELLO
+        dans 1 s si elle est toujours là."""
+        self._reopen_at = time.monotonic() + 1.0
+
+    def describe(self) -> str:
+        if self.conn is None:
+            return "Wi-Fi, pas encore connecté"
+        return f"Wi-Fi via « {self.conn.name} » ({self.conn.address[0]})"
+
+    def close(self) -> None:
+        self._stop.set()
+        if self.conn is not None:
+            self.conn.close("fin", bye=True)
+            self.conn = None
+
+    def poll(self) -> None:
+        while True:
+            try:
+                connection = self._ready.get_nowait()
+            except queue.Empty:
+                break
+            self.conn = connection
+            self.peer_name = connection.name
+            self.connections += 1
+            self._log(f"Wi-Fi : connecté à « {connection.name} » ({connection.address[0]}:{connection.address[1]})")
+        connection = self.conn
+        if connection is None:
+            return
+        for kind, data in connection.events():
+            if kind == secure.REC_DATA:
+                if self.calc_up:
+                    self.session.feed(data)
+            elif kind == secure.REC_CALC_UP:
+                self.calc_up = True
+                self._reopen_at = None
+                self.session.link_opened()
+            elif kind == secure.REC_CALC_DOWN:
+                self._calc_gone("calculatrice débranchée du Pi")
+            elif kind in (secure.REC_BYE, None):
+                self._lost("le Pi a fermé la liaison" if kind == secure.REC_BYE else str(data))
+                return
+        if not connection.tick():
+            self._lost(connection.reason)
+            return
+        if self._reopen_at is not None and time.monotonic() >= self._reopen_at:
+            self._reopen_at = None
+            if self.calc_up:
+                self.session.link_opened()
+
+    def _calc_gone(self, reason):
+        if self.calc_up:
+            self.calc_up = False
+            self.session.link_closed()
+            self._log(reason)
+
+    def _lost(self, reason):
+        connection, self.conn = self.conn, None
+        if connection is not None:
+            connection.close(reason)
+        self._calc_gone("calculatrice injoignable")
+        self._log(f"Wi-Fi : liaison perdue ({reason}) ; reconnexion…")
+
+    # Fil de connexion
+    def _connect_loop(self):
+        warned = None
+        while not self._stop.is_set():
+            if self.conn is not None or not self._ready.empty():
+                self._stop.wait(0.2)
+                continue
+            try:
+                connection = self._connect_once()
+                self._ready.put(connection)
+                warned = None
+                continue
+            except secure.WrongCode as error:
+                self.error = str(error)
+                self._log(f"appairage : {error}")
+                return
+            except secure.SecureError as error:
+                message = str(error)
+                if self._pair_code is not None or "inconnu" in message or "clé" in message:
+                    self.error = message
+                    self._log(f"Wi-Fi : {message}")
+                    return
+            except (OSError, ConnectionError) as error:
+                message = str(error) or type(error).__name__
+            if message != warned:
+                self._log(f"Wi-Fi : {message} ; nouvel essai toutes les {self.retry_s:g} s")
+                warned = message
+            self._stop.wait(self.retry_s)
+
+    def _find(self):
+        if self.target is not None:
+            return self.target
+        known = [ident for ident, _, _ in self.store.pairs()]
+        want = self.want_id
+        for found in discover(self.discover_timeout, want):
+            if want is not None or found.ident in known or self._pair_code is not None:
+                return found.host, found.port
+        # Dernière adresse connue (réseau sans mDNS)
+        for ident, _, entry in self.store.pairs():
+            if (want is None or ident == want) and entry.get("adresse"):
+                return entry["adresse"], entry.get("port", DEFAULT_PORT)
+        raise ConnectionError("aucun Pi NUM trouvé en mDNS (même réseau Wi-Fi ? sinon --pi ADRESSE)")
+
+    def _connect_once(self) -> PeerConnection:
+        host, port = self._find()
+        sock = socket.create_connection((host, port), timeout=5.0)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(secure.HANDSHAKE_TIMEOUT + 60)
+        try:
+            channel = secure.client_handshake(secure.SocketPipe(sock), self.store, pair_code=self._pair_code,
+                                              expect_id=self.want_id)
+        except BaseException:
+            sock.close()
+            raise
+        self._pair_code = None              # appairé : les reconnexions n'en ont plus besoin
+        self.store.note(channel.peer_id, adresse=host, port=port)
+        return PeerConnection(sock, channel, (host, port))

@@ -80,9 +80,12 @@ calculatrice, Home quitte l'app et ferme la liaison proprement.
 Options communes aux commandes qui parlent à la calculatrice (sauf usb et
 tcp) :
 
-- `--link usb|ep0|bulk|tcp` : usb (défaut) prend les endpoints bulk si la
-  calculatrice les offre, sinon l'endpoint 0 ; ep0 ou bulk forcent l'un
-  ou l'autre (pour comparer) ; tcp = simulateur.
+- `--link usb|ep0|bulk|tcp|wifi` : usb (défaut) prend les endpoints bulk si
+  la calculatrice les offre, sinon l'endpoint 0 ; ep0 ou bulk forcent l'un
+  ou l'autre (pour comparer) ; tcp = simulateur ; wifi = la calculatrice
+  branchée au Pi, à travers le Pi en Wi-Fi (après `pisim pair`).
+- `--pi HÔTE[:PORT]` (avec wifi) : adresse du Pi, sinon il est cherché en
+  mDNS sur le réseau.
 - `--host 127.0.0.1` et `--port 5555` : adresse du simulateur (avec tcp).
 - `--timeout 15` (ls, send, get, rm seulement) : secondes d'attente de la
   calculatrice.
@@ -317,6 +320,43 @@ pisim pong --auto
 ```
 
 
+### Sans fil (Mac <-> Pi <-> calculatrice)
+
+La calculatrice reste branchée au Pi en USB ; le Pi relaie vers le Mac en
+Wi-Fi. Détails : docs/sans-fil.md à la racine du dépôt.
+
+**Sur le Pi** : `--sans-fil` (service num-link : déjà mis) fait de pi-sim
+un relais ; port `--port-sans-fil 5560`.
+
+**pisim pair** (Mac) : trouve le Pi, s'appaire la première fois, puis
+ouvre la console de Discussion (comme `pisim usb` : `/send`, `/get`,
+`/ls`, `/rm`, `/quit`). App : **Discussion** ouverte sur la calculatrice :
+le Pi y affiche un code à 4 chiffres, à taper sur le Mac. Ensuite, plus
+de code : les deux se reconnaissent, et seul un pair appairé peut se
+connecter.
+
+- `--pi HÔTE[:PORT]` : adresse du Pi (sinon mDNS ; sur son point
+  d'accès de secours NUM-xxxx, le Pi est en 10.42.0.1).
+- `--nouveau` : refait l'appairage.
+- `--code NNNN` : le code, sans le demander.
+
+```
+pisim pair
+pisim pair --pi num.local
+pisim pair --pi 10.42.0.1 --nouveau
+pisim bench --link wifi
+pisim send essai.py --link wifi
+```
+
+**pisim sans-fil liste** : appairages de cette machine ;
+**pisim sans-fil oublier NOM** : en retire un.
+
+```
+pisim sans-fil liste
+pisim sans-fil oublier Mac-de-Martin
+```
+
+
 ### Bench et mesures
 
 **pisim bench** : mesure la liaison. App : **Discussion**. Latence
@@ -327,8 +367,8 @@ pisim pong --auto
 - `--duration N` : durée de chaque mesure de débit, en s (10).
 - `--file-size N` : taille du fichier de test, en octets (32768 ; 0 = pas
   de mesure fichier).
-- `--link usb|ep0|bulk|tcp` (usb) : `--link ep0` puis `--link bulk` pour
-  comparer.
+- `--link usb|ep0|bulk|tcp|wifi` (usb) : `--link ep0` puis `--link bulk`
+  pour comparer ; `--link wifi` mesure à travers le Pi.
 
 ```
 pisim bench

@@ -10,7 +10,7 @@ Bibliothèque standard seulement. Le script :
 - télécharge le Python embarquable officiel de python.org (x64) et vérifie
   son empreinte SHA-256, puis règle son fichier ._pth ;
 - télécharge les roues Windows (pip download --platform win_amd64
-  --only-binary=:all:) de pyusb, libusb-package, lz4, Pillow et av, et les
+  --only-binary=:all:) de pyusb, libusb-package, lz4, Pillow, zeroconf et av, et les
   extrait dans python\\Lib\\site-packages ;
 - copie pisim\\ et samples\\, crée videos\\, les lanceurs .bat, AIDE.txt
   (tools/pi-sim/AIDE.md en texte simple) et LISEZMOI.txt ;

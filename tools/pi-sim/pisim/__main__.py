@@ -54,22 +54,59 @@ def _read_stdin(lines: "queue.Queue") -> None:
     lines.put(None)
 
 
-def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT):
-    """(liaison, session) prêtes à être servies par link.poll() et session.tick()."""
+def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
+    """(liaison, session) prêtes à être servies par link.poll() et session.tick().
+
+    kind : tcp (simulateur), usb/ep0/bulk (calculatrice), wifi (à travers un
+    Pi, args.pi ou mDNS). args.sans_fil (Pi) : la liaison est partagée avec
+    un pair sans fil (wireless.RelayLink)."""
     link = None
+    hello = None
+    if kind == "wifi":
+        from .session import Hello
+        from . import wireless
+        hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32])
     session = Session(send_bytes=lambda data: link.send(data),
-                      close_link=lambda: link.close_client(), log=_log)
+                      close_link=lambda: link.close_client(), log=_log, hello=hello)
+    if kind == "wifi":
+        link = _open_wifi(session, args)
+        return link, session
+    relay = None
+    owner = session
+    if args is not None and getattr(args, "sans_fil", False):
+        from . import wireless
+        store = wireless.open_store(wireless.PI_APP, wireless.pi_name())
+        server = wireless.PeerServer(store, port=args.port_sans_fil, log=_log)
+        relay = wireless.RelayLink(session, server, log=_log)
+        owner = relay
     if kind == "tcp":
-        link = TcpServerLink(session, host, port, log=_log)
-        _log(f"pi-sim écoute sur {link.address[0]}:{link.address[1]} "
+        inner = TcpServerLink(owner, host, port, log=_log)
+        _log(f"pi-sim écoute sur {inner.address[0]}:{inner.address[1]} "
              "(lancer le simulateur et ouvrir Discussion)")
     else:
         # usb : bulk si la calculatrice l'offre, sinon endpoint 0 ; ep0 ou bulk : forcé
         mode = {"usb": "auto", "ep0": "ep0", "bulk": "bulk"}[kind]
-        link = UsbHostLink(session, log=_log, mode=mode)
+        inner = UsbHostLink(owner, log=_log, mode=mode)
         forced = "" if mode == "auto" else f", {kind} forcé"
         _log(f"pi-sim cherche la calculatrice en USB{forced} (ouvrir l'app)")
+    if relay is not None:
+        relay.inner = inner
+        link = relay
+    else:
+        link = inner
     return link, session
+
+
+def _open_wifi(session, args, pair_code=None):
+    """Mac : liaison à travers le Pi (--pi HÔTE[:PORT], sinon mDNS)."""
+    from . import wireless
+    store = wireless.open_store(wireless.CLIENT_APP, wireless.client_name())
+    target = wireless.parse_target(args.pi) if args is not None and getattr(args, "pi", None) else None
+    if pair_code is None and not store.pairs():
+        raise SystemExit("aucun Pi appairé : lancer d'abord « python -m pisim pair »")
+    where = f"{target[0]}:{target[1]}" if target else "mDNS (_numlink._tcp)"
+    _log(f"Wi-Fi : recherche du Pi ({where})")
+    return wireless.WifiClientLink(session, store, log=_log, target=target, pair_code=pair_code)
 
 
 def split_command(text: str) -> list:
@@ -151,7 +188,7 @@ def _file_command(client: FileClient, words) -> None:
 
 
 def run_files(args) -> int:
-    link, session = _open(args.link, args.host, args.port)
+    link, session = _open(args.link, args.host, args.port, args)
 
     def pump():
         link.poll()
@@ -186,7 +223,7 @@ def run_files(args) -> int:
 
 
 def run_pong(args) -> int:
-    link, session = _open(args.link, args.host, args.port)
+    link, session = _open(args.link, args.host, args.port, args)
     try:
         return pong.run(link, session, _log, auto=args.auto, duration=args.duration)
     except KeyboardInterrupt:
@@ -209,7 +246,7 @@ def run_video(args) -> int:
         except (video.VideoError, OSError) as error:
             _log(f"échec : {error}")
             return 1
-    link, session = _open(args.link, args.host, args.port)
+    link, session = _open(args.link, args.host, args.port, args)
     try:
         if args.command == "video":
             return video.run_video(link, session, _log, tiles, delta=_delta(args, True), fps=args.fps,
@@ -250,7 +287,7 @@ def run_library(args) -> int:
         precalc = precalc_module.Precalc(books, cache, library.PlaySettings(), _log)
         precalc.start()
     try:
-        link, session = _open(args.link, args.host, args.port)
+        link, session = _open(args.link, args.host, args.port, args)
     except BaseException:
         if precalc is not None:
             precalc.stop()
@@ -286,7 +323,7 @@ def run_prepare(args) -> int:
 
 
 def run_bench(args) -> int:
-    link, session = _open(args.link, args.host, args.port)
+    link, session = _open(args.link, args.host, args.port, args)
     try:
         return bench.run(link, session, _log, pings=args.pings, duration=args.duration,
                          file_size=args.file_size)
@@ -297,11 +334,83 @@ def run_bench(args) -> int:
         link.close()
 
 
-def run(args) -> int:
-    if args.command == "tcp":
-        link, session = _open("tcp", args.host, args.port)
+def run_pair(args) -> int:
+    """Mac : appairage si besoin, puis console de discussion à travers le Pi."""
+    from . import wireless
+    store = wireless.open_store(wireless.CLIENT_APP, wireless.client_name())
+    pair_code = None
+    if args.nouveau or not store.pairs():
+        def pair_code():
+            if args.code is not None:
+                return int(args.code)
+            try:
+                text = input("Code affiché sur la calculatrice : ").strip()
+            except EOFError:
+                return None
+            return int(text) if text.isdigit() else None
+        _log("appairage : sur la calculatrice, ouvrir Labo > Liaison > Discussion ; le Pi y affiche un code")
+    args.link = "wifi"
+    link = None
+    from .session import Hello
+    session = Session(send_bytes=lambda data: link.send(data), close_link=lambda: link.close_client(), log=_log,
+                      hello=Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32]))
+    link = _open_wifi(session, args, pair_code=pair_code)
+    try:
+        # Appairage et première connexion avant de lire le clavier (le code
+        # est demandé par le fil de connexion)
+        while link.conn is None and link.error is None:
+            link.poll()
+            time.sleep(0.02)
+        if link.error is not None:
+            link.close()
+            return 1
+        if pair_code is not None:
+            _log(f"appairé avec « {link.peer_name} » ; la prochaine fois, pisim pair se connecte sans code")
+    except KeyboardInterrupt:
+        link.close()
+        return 1
+    if not args.say:
+        _log("tapez un message, ou /send FICHIER, /get NOM, /ls, /quit")
+    return run(args, opened=(link, session))
+
+
+def run_wireless_admin(args) -> int:
+    from . import wireless
+    stores = [(label, path) for label, path in (("ce Pi", wireless.config_path(wireless.PI_APP)),
+                                                ("ce poste", wireless.config_path(wireless.CLIENT_APP)))
+              if os.path.exists(path)]
+    if not stores:
+        _log("aucun appairage sur cette machine")
+        return 0 if args.action == "liste" else 1
+    from .secure import PairStore
+    removed = 0
+    for label, path in stores:
+        store = PairStore(path, "?")
+        if args.action == "liste":
+            print(f"{label} : « {store.name} » ({path})")
+            for ident, name, entry in store.pairs():
+                where = f", vu en {entry['adresse']}" if entry.get("adresse") else ""
+                print(f"  {name}  id {ident.hex()[:8]}…  appairé le {entry.get('depuis', '?')}{where}")
+            if not store.pairs():
+                print("  aucun pair")
+        elif args.nom:
+            gone = store.forget(args.nom)
+            removed += len(gone)
+            for ident in gone:
+                _log(f"{label} : {args.nom} oublié ({ident[:8]}…)")
+    if args.action == "oublier" and not removed:
+        _log("oublier NOM : nom ou identifiant inconnu (python -m pisim sans-fil liste)")
+        return 1
+    return 0
+
+
+def run(args, opened=None) -> int:
+    if opened is not None:
+        link, session = opened
+    elif args.command == "tcp":
+        link, session = _open("tcp", args.host, args.port, args)
     else:
-        link, session = _open(args.link)
+        link, session = _open(args.link, args=args)
 
     lines = queue.Queue()
     if not args.no_input:
@@ -384,14 +493,25 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--say", action="append", help="message à envoyer dès la connexion (répétable)")
     common.add_argument("--no-input", action="store_true", help="ne pas lire le clavier")
     common.add_argument("--duration", type=float, help="s'arrêter après N secondes")
+    wireless_options = argparse.ArgumentParser(add_help=False)
+    wireless_options.add_argument("--sans-fil", action="store_true",
+                                  help="Pi : accepter un pair sans fil (Mac, autre Pi) appairé, qui prend la "
+                                       "calculatrice quand il se connecte (docs/sans-fil.md)")
+    wireless_options.add_argument("--port-sans-fil", type=int, default=5560, metavar="PORT",
+                                  help="port TCP du sans-fil (5560)")
+    peer_options = argparse.ArgumentParser(add_help=False)
+    peer_options.add_argument("--pi", metavar="HÔTE[:PORT]",
+                              help="--link wifi : adresse du Pi (par défaut : trouvé en mDNS)")
     sub = parser.add_subparsers(dest="command", required=True)
-    tcp = sub.add_parser("tcp", parents=[common], help="avec le simulateur, en TCP")
+    tcp = sub.add_parser("tcp", parents=[common, wireless_options], help="avec le simulateur, en TCP")
     tcp.add_argument("--host", default=DEFAULT_HOST)
     tcp.add_argument("--port", type=int, default=DEFAULT_PORT)
     LINK_HELP = ("usb (vraie calculatrice : endpoints bulk s'ils existent, sinon endpoint 0 ; "
-                 "par défaut), ep0 ou bulk (USB, transport forcé), tcp (simulateur)")
-    usb = sub.add_parser("usb", parents=[common], help="avec la vraie calculatrice, en USB")
-    usb.add_argument("--link", choices=["usb", "ep0", "bulk"], default="usb", help=LINK_HELP)
+                 "par défaut), ep0 ou bulk (USB, transport forcé), tcp (simulateur), "
+                 "wifi (à travers un Pi appairé : pisim pair)")
+    usb = sub.add_parser("usb", parents=[common, wireless_options, peer_options],
+                         help="avec la vraie calculatrice, en USB (ou à travers le Pi : --link wifi)")
+    usb.add_argument("--link", choices=["usb", "ep0", "bulk", "wifi"], default="usb", help=LINK_HELP)
     engine_options = argparse.ArgumentParser(add_help=False)
     engine_options.add_argument("--natif", choices=("auto", "oui", "non"), default=None,
                                 help="module natif des tuiles (C, compilé au premier usage) : auto (s'il "
@@ -403,8 +523,9 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion, "
                                      "décodeur matériel si présent) ; auto (par défaut) : pi sur une machine "
                                      "de moins de 1 Go de mémoire, sinon pc")
-    measure = sub.add_parser("bench", parents=[engine_options], help="mesurer latence et débit de la liaison")
-    measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp"], default="usb", help=LINK_HELP)
+    measure = sub.add_parser("bench", parents=[engine_options, peer_options],
+                             help="mesurer latence et débit de la liaison")
+    measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi"], default="usb", help=LINK_HELP)
     measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
     measure.add_argument("--duration", type=float, default=10.0,
                          help="durée de chaque mesure de débit, en s (10)")
@@ -413,8 +534,8 @@ def build_parser() -> argparse.ArgumentParser:
     measure.add_argument("--host", default=DEFAULT_HOST)
     measure.add_argument("--port", type=int, default=DEFAULT_PORT)
 
-    link_options = argparse.ArgumentParser(add_help=False)
-    link_options.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp"], default="usb",
+    link_options = argparse.ArgumentParser(add_help=False, parents=[wireless_options, peer_options])
+    link_options.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi"], default="usb",
                               help=LINK_HELP)
     link_options.add_argument("--host", default=DEFAULT_HOST)
     link_options.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -514,6 +635,14 @@ def build_parser() -> argparse.ArgumentParser:
     streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     streaming.add_argument("--bench", action="store_true", help="chaque format pendant 10 s, puis un tableau")
     streaming.add_argument("--bench-seconds", type=float, default=10.0, help="durée par format pour --bench (10)")
+    pairing = sub.add_parser("pair", parents=[common, peer_options],
+                             help="Mac : trouver le Pi (mDNS), s'appairer avec le code affiché sur la "
+                                  "calculatrice, puis discuter et échanger des fichiers à travers lui")
+    pairing.add_argument("--nouveau", action="store_true", help="appairer de nouveau (code demandé)")
+    pairing.add_argument("--code", metavar="NNNN", help="code d'appairage (sinon demandé)")
+    admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM")
+    admin.add_argument("action", choices=["liste", "oublier"])
+    admin.add_argument("nom", nargs="?", metavar="NOM", help="oublier : nom ou identifiant du pair")
     checking = sub.add_parser("selftest", parents=[engine_options],
                               help="vérifier l'installation sans calculatrice (modules, moteurs, décodage "
                                    "matériel, conversion de chaque format, mémoire, USB)")
@@ -627,6 +756,10 @@ def _dispatch(args) -> int:
         return run_pong(args)
     if args.command == "bench":
         return run_bench(args)
+    if args.command == "pair":
+        return run_pair(args)
+    if args.command == "sans-fil":
+        return run_wireless_admin(args)
     if args.command in ("ls", "send", "get", "rm"):
         if args.command == "send" and args.name:
             args.operands = args.operands + [args.name]

@@ -58,7 +58,8 @@ ni les réglages. Il fait, dans l'ordre :
 | Module natif | les tuiles en C, compilé une fois pendant l'installation, puis les `.pyc` |
 | Vidéos | le dossier `~/videos` (option `--videos DOSSIER`) |
 | udev | `pi/99-num-link.rules` : la calculatrice (0483:c4a7) est accessible au groupe `plugdev`, sans root |
-| Service | `pi/num-link.service` dans `/etc/systemd/system/` (lance `python -m pisim library --precalc ~/videos …/samples` ; profil pi automatique) ; réglages dans `/etc/default/num-link` |
+| Sans-fil | `python3-zeroconf`, `avahi-utils` ; économie d'énergie du Wi-Fi coupée (`/etc/NetworkManager/conf.d/num-wifi-powersave.conf`) ; point d'accès de secours `num-wifi-secours` (service au boot) et son mot de passe tiré au hasard dans `/etc/num-link/point-acces` |
+| Service | `pi/num-link.service` dans `/etc/systemd/system/` (lance `python -m pisim library --sans-fil --precalc ~/videos …/samples` ; profil pi automatique) ; réglages dans `/etc/default/num-link` (`PISIM_ARGS`, et `PISIM_SANS_FIL=` pour couper le relais) |
 | Démarrage rapide | (`--demarrage-rapide`) `disable_splash=1` et `boot_delay=0` dans `config.txt`, plus d'attente du réseau au démarrage |
 | Contrôle | `pisim selftest` |
 
@@ -173,3 +174,63 @@ système : `free -m -s 2` (colonne *available*).
 
 `pisim selftest` donne ce détail sur la machine (ligne « 1080p … pic ») et
 vérifie l'objectif du profil pi : 150 Mo au plus.
+
+## 7. Sans fil : calculatrice ↔ Pi ↔ Mac
+
+Conception : docs/sans-fil.md. La calculatrice reste branchée au Pi ; le
+service num-link relaie vers le Mac quand un Mac appairé se connecte.
+
+**1. Copier et installer** (Mac, dossier NUM) :
+
+```sh
+./scripts/deploy-pi.sh num@num-pi.local --installer
+```
+
+**2. Wi-Fi du Pi** (sur le Pi ; le mot de passe n'est jamais dans git) :
+
+```sh
+sudo nmcli device wifi connect "MonRéseau" password "motdepasse"
+nmcli connection show                    # réseaux gardés
+sudo num-wifi-secours etat               # réseau connu ou point d'accès NUM-xxxx
+sudo cat /etc/num-link/point-acces       # mot de passe du point d'accès NUM-xxxx
+```
+
+**3. Appairage** : sur la calculatrice branchée au Pi, Labo > Liaison >
+Discussion. Sur le Mac (dans `tools/pi-sim`, venv avec `zeroconf` :
+`.venv/bin/pip install -r requirements.txt`) :
+
+```sh
+.venv/bin/python -m pisim pair                     # trouve le Pi en mDNS
+.venv/bin/python -m pisim pair --pi num-pi.local   # si mDNS ne passe pas
+```
+
+Le Pi affiche dans Discussion « Code d'appairage NUM pour « … » : NNNN » ;
+le taper sur le Mac. La console s'ouvre ensuite (plus de code les fois
+suivantes).
+
+**4. Essais** (calculatrice dans Discussion, puis Fichiers) :
+
+```sh
+# discussion : taper une ligne sur le Mac, répondre sur la calculatrice
+.venv/bin/python -m pisim pair
+# fichier vers l'app Fichiers (ou /send dans la console)
+.venv/bin/python -m pisim send essai.py --link wifi
+.venv/bin/python -m pisim ls --link wifi
+# latence et débit (calculatrice dans Discussion)
+.venv/bin/python -m pisim bench --link wifi
+```
+
+Coupure : pendant `pisim pair`, couper le Wi-Fi du Mac 10 s puis le
+remettre ; la console dit « liaison perdue », puis « connecté » sans rien
+faire. Côté Pi : `journalctl -u num-link -f`.
+
+**5. Contrôles sur le Pi** (pendant le banc, dans deux terminaux SSH) :
+
+```sh
+free -m -s 2
+watch -n 2 vcgencmd get_throttled        # 0x0 : ni sous-tension ni chauffe
+```
+
+Appairages : `pisim sans-fil liste`, `pisim sans-fil oublier NOM` (sur le
+Pi, avec `sudo -u num` si le service tourne sous ce compte : sa liste est
+dans `~num/.config/num-link/sans-fil.json`).

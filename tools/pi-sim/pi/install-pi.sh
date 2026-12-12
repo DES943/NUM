@@ -68,7 +68,7 @@ apt-get update
 # (pas de bin/python3) ; python3-dev : en-têtes pour un paquet pip à compiler
 apt-get install -y --no-install-recommends \
     python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4 \
-    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg
+    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg python3-zeroconf avahi-utils
 
 say "Environnement Python ($DIR/.venv)"
 # Le dossier appartient au compte du service (copié par root, il ne
@@ -115,6 +115,28 @@ usermod -a -G plugdev "$USER_NAME"
 udevadm control --reload-rules
 udevadm trigger --subsystem-match=usb || true
 
+say "Sans-fil (docs/sans-fil.md)"
+# Économie d'énergie du Wi-Fi coupée : sinon la latence monte à 100-300 ms
+if [ -d /etc/NetworkManager/conf.d ]; then
+    printf '%s\n' "# NUM : pas d'économie d'énergie Wi-Fi (latence du relais sans fil)" \
+        "[connection]" "wifi.powersave = 2" > /etc/NetworkManager/conf.d/num-wifi-powersave.conf
+    # Point d'accès de secours NUM-xxxx : mot de passe tiré au hasard, gardé
+    # sur le Pi seulement (jamais dans git)
+    install -d -m 755 /etc/num-link
+    if [ ! -s /etc/num-link/point-acces ]; then
+        ( umask 077; tr -dc 'a-z0-9' < /dev/urandom | head -c 12 > /etc/num-link/point-acces )
+    fi
+    chmod 600 /etc/num-link/point-acces
+    install -m 755 "$DIR/pi/num-wifi-secours.sh" /usr/local/sbin/num-wifi-secours
+    install -m 644 "$DIR/pi/num-wifi-secours.service" /etc/systemd/system/num-wifi-secours.service
+    systemctl daemon-reload
+    systemctl enable num-wifi-secours.service
+    echo "point d'accès de secours : $(sh /usr/local/sbin/num-wifi-secours etat 2>/dev/null || true)"
+    echo "mot de passe du réseau NUM-xxxx : sudo cat /etc/num-link/point-acces"
+else
+    echo "NetworkManager absent : pas de point d'accès de secours (docs/sans-fil.md §6)"
+fi
+
 if [ "$FAST_BOOT" = 1 ]; then
     say "Démarrage rapide"
     CONFIG=/boot/firmware/config.txt
@@ -140,7 +162,8 @@ if [ "$SERVICE" = 1 ]; then
         cat > /etc/default/num-link <<EOF
 # Options de « python -m pisim library » pour le service num-link
 # (puis : sudo systemctl restart num-link). Le profil pi est automatique
-# (moins de 1 Go de mémoire). Sans-fil : voir docs/sans-fil.md.
+# (moins de 1 Go de mémoire). Relais sans fil : actif par défaut ;
+# PISIM_SANS_FIL= pour le couper (docs/sans-fil.md).
 PISIM_ARGS=--precalc $VIDEOS $DIR/samples
 EOF
     fi

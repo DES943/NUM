@@ -1,0 +1,15 @@
+# Point d'accès de secours (docs/sans-fil.md §6) : au boot, si le Pi ne
+# rejoint aucun réseau Wi-Fi connu en 45 s, il crée le réseau NUM-xxxx.
+# Installé par install-pi.sh. Désactiver : sudo systemctl disable num-wifi-secours
+[Unit]
+Description=NUM : point d'accès Wi-Fi de secours
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/num-wifi-secours auto
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -138,7 +138,10 @@ class Bench:
         self.session.on_fast = self._on_fast
         remote = self.session.remote_hello
         describe = getattr(self.link, "describe", None)
-        via = f", USB par {describe()}" if describe is not None else ""
+        via = ""
+        if describe is not None:
+            text = describe()
+            via = f", {text}" if text.startswith("Wi-Fi") else f", USB par {text}"
         self._log(f"connecté à « {remote.name} », MTU {self.session.mtu} octets{via}")
 
     def latency(self, count: int) -> dict:

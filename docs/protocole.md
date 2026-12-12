@@ -749,6 +749,22 @@ temps est mesuré au cycle près (compteur DWT).
   rejouées tant que la liaison est ouverte (pi-sim peut encore le faire
   avancer) : on l'arrête de l'extérieur.
 
+### 7.1 Relais sans fil (Pi ↔ Mac, docs/sans-fil.md)
+
+- La calculatrice ne voit aucune différence : le Pi relaie ses trames,
+  telles quelles, vers un pair distant (Mac, plus tard un autre Pi) par
+  TCP, port 5560, dans un canal chiffré et authentifié (appairage par un
+  code à 4 chiffres). La session NUM Link est alors entre la calculatrice
+  et le pair : HELLO, ACK, canaux et ports sont les siens.
+- Passation : quand un pair appairé se connecte, la session locale du Pi
+  s'efface **sans BYE** (un BYE ferait fermer la socket au simulateur et
+  vider le tampon USB à la calculatrice) ; le HELLO du pair remet la
+  session de la calculatrice à zéro. Quand le pair part, le Pi renvoie
+  son propre HELLO.
+- Le Pi redécoupe les trames venant du pair et jette celles du canal 3
+  quand l'USB ne suit pas (dernière valeur). Format du lien chiffré :
+  docs/sans-fil.md §2.
+
 ---
 
 ## 8. Ports et services
@@ -760,6 +776,7 @@ temps est mesuré au cycle près (compteur DWT).
 | 2 | fichiers | 1 |
 | 3 | console / commandes (`ping`, version, infos) | 2 |
 | 4 | banc de mesure (§8.5) | 2 (commandes) et 3 (données) |
+| 5 | requête Internet (prévu, non codé : docs/sans-fil.md §7) | 1 |
 | 16–31 | jeux et flux (choisis par l'application) : 16 Pong (§8.4), 17 Vidéo (§8.6), 18 catalogue vidéo (§8.7) | 3 (et 2 pour les messages de contrôle de la Vidéo et le catalogue) |
 | 32–63 | scripts Python (module `link`, plus tard) | 1, 2 ou 3 |
 | 64–255 | libres pour la suite | — |

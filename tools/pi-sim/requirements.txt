@@ -11,3 +11,5 @@ libusb-package>=1.0
 # sinon GIF, PNG animés et fichiers .numv (python -m pisim prepare).
 pillow>=10
 lz4>=4
+# Sans-fil (python -m pisim pair, --sans-fil) : découverte du Pi en mDNS
+zeroconf>=0.130

@@ -39,7 +39,7 @@ connaître chaque service, et un service ajouté plus tard (requête Internet,
 | Situation | La calculatrice parle à |
 |---|---|
 | aucun pair connecté | Pi (session locale : vidéo, précalcul) |
-| un pair authentifié se connecte | le pair : le Pi envoie BYE au nom de sa session locale, puis le pair envoie son HELLO |
+| un pair authentifié se connecte | le pair : la session locale du Pi s’efface sans BYE (un BYE fait couper la socket au simulateur et vider le tampon USB à la calculatrice), puis le HELLO du pair remet la session de la calculatrice à zéro |
 | le pair part ou le Wi-Fi coupe (5 s sans nouvelles) | Pi : sa session locale renvoie un HELLO |
 | la calculatrice est débranchée ou rebranchée | le pair l'apprend (événement « calculatrice présente / absente ») et renvoie lui-même son HELLO |
 
@@ -64,6 +64,13 @@ reste sur le Pi.
   3 rapide), puisque les trames passent telles quelles. Le canal 3 garde sa
   règle « dernière valeur » : le Pi jette une trame du canal 3 quand 4
   attendent déjà l'USB.
+- **Contre-pression** : chaque bout garde au plus 64 enregistrements reçus
+  et pas encore traités ; au-delà, son fil de lecture attend et ne lit plus
+  la socket, et TCP freine l'émetteur. Le Pi traite au plus 32
+  enregistrements par tour de boucle, puis relit la calculatrice. Sans
+  cela, un Mac qui envoie plus vite que l'USB remplissait la mémoire du Pi
+  et la session expirait (banc, débit vers la calculatrice). Un envoi
+  bloqué plus de 5 s (`SO_SNDTIMEO`) compte comme une coupure.
 - **Wi-Fi du Pi** : économie d'énergie coupée (`wifi.powersave 2`), sinon
   le pilote `brcmfmac` ajoute jusqu'à 100 ms de latence par paquet.
 
@@ -153,15 +160,24 @@ git.
   seul ; `nmcli connection show` les liste, `sudo nmcli connection modify
   "MonRéseau" connection.autoconnect-priority 10` choisit l'ordre. Le mot
   de passe n'est jamais dans le dépôt.
-- **Point d'accès de secours** : 45 s après le démarrage, si le Pi n'est
-  connecté à aucun réseau connu, `num-wifi-secours.service` crée le point
-  d'accès `NUM-xxxx` (WPA2, mot de passe de `/etc/num-link/point-acces`) :
+- **Point d'accès de secours** (`pi/num-wifi-secours.sh`, installé en
+  `/usr/local/sbin/num-wifi-secours` avec `num-wifi-secours.service`) : au
+  démarrage, si le Pi n'a rejoint aucun réseau connu en 45 s, il crée la
+  connexion NetworkManager `NUM-secours` : réseau `NUM-xxxx` (4 derniers
+  chiffres hexadécimaux de l'adresse MAC du Wi-Fi), WPA2, mode `shared`
+  (le Pi donne les adresses). Le mot de passe est tiré au hasard par
+  `install-pi.sh` dans `/etc/num-link/point-acces` (12 caractères, lisible
+  par root seulement, jamais dans git) : `sudo cat
+  /etc/num-link/point-acces`. Le Mac (ou un autre Pi) rejoint `NUM-xxxx` ;
+  le Pi est en 10.42.0.1 et mDNS marche sur ce réseau.
   ```sh
-  nmcli device wifi hotspot ifname wlan0 con-name NUM-secours ssid NUM-xxxx password …
+  sudo num-wifi-secours etat      # ce qui est actif
+  sudo num-wifi-secours marche    # point d'accès tout de suite
+  sudo num-wifi-secours arret     # retour aux réseaux connus
+  sudo systemctl disable num-wifi-secours   # plus de point d'accès au boot
   ```
-  Le Mac (ou un autre Pi) le rejoint ; le Pi est en 10.42.0.1 et mDNS
-  marche sur ce réseau. Pour revenir à un réseau connu : `sudo nmcli
-  connection down NUM-secours`, ou redémarrer le Pi à portée du réseau.
+  Le choix ne se fait qu'au démarrage : un réseau connu qui revient
+  ensuite n'arrête pas le point d'accès (`arret`, ou redémarrer le Pi).
 
 ## 6. Pi à Pi (plus tard)
 
@@ -192,8 +208,40 @@ peuvent pas être de bout en bout : chacune des deux calculatrices est un
 
 ## 8. État
 
-Voir TODO.md (P13) pour le détail. Mesures : §9.
+| | État |
+|---|---|
+| Canal sécurisé, appairage à 4 chiffres (`pisim/secure.py`) | fait, testé (`tests/test_secure.py`) |
+| Relais du Pi (`--sans-fil` sur `usb`, `tcp`, `library` ; service num-link) | fait, testé en local (`tests/test_wireless.py`, et trois processus sur le Mac) |
+| `pisim pair` (console : discussion, `/send`, `/get`, `/ls`, `/rm`), `--link wifi` pour `send`, `get`, `ls`, `rm`, `bench`… | fait |
+| mDNS `_numlink._tcp` (avahi-publish ou zeroconf), `--pi` sinon | fait (vu sur le réseau local du Mac) |
+| Reconnexion automatique | faite : coupure vue en 3 à 5 s, reprise dès que le Pi répond |
+| Point d'accès de secours `NUM-xxxx` | écrit (`num-wifi-secours`), à essayer sur le vrai Pi |
+| Essais sur le vrai Pi | à faire (commandes dans docs/pi.md §7) |
+| Bluetooth (BLE) | conçu (§3), pas codé (TODO.md P13) |
+| Calculatrice | aucun changement : pas de reflash |
 
 ## 9. Mesures
 
-À compléter après les essais (Mac seul, puis le vrai Pi).
+**Mac seul, 12 décembre 2026** : simulateur (Discussion) ↔ `pisim tcp
+--sans-fil` (le « Pi ») ↔ `pisim bench --link wifi --pi 127.0.0.1:5560`,
+trois processus sur le Mac, en local (pas de radio). Comparé au
+même banc sans relais (`bench --link tcp`).
+
+| Mesure | Direct (TCP) | Par le relais chiffré |
+|---|---|---|
+| Aller-retour PING/PONG | 8,6 ms (max 19,9) | 8,6 ms (min 4,9, max 14,0) |
+| Débit Mac → calculatrice (canal 3) | 110 Mo/s | 4,5 Mo/s, 0 perte |
+| Débit calculatrice → Mac (canal 3) | — | 30 Mo/s |
+| Fichier 32 Ko (canal 1), envoi / lecture | — | 208 / 152 Ko/s |
+| Canal 3 en écho, 100 trames/s | — | 8,5 ms, 0 perte ; pendant des transferts : 8,3 ms, 0 perte |
+| CPU / mémoire du Mac | — | 21 % en moyenne, 18 Mo |
+
+L'aller-retour est celui du simulateur (il traite la liaison toutes les
+8 ms) : le relais n'y ajoute presque rien. Le débit Mac → calculatrice
+est borné par le chiffrement en Python et la contre-pression, bien
+au-dessus de l'USB réel (608 Ko/s). Coupure (Pi suspendu) : session perdue
+au bout de 3 s, liaison au bout de 5 s ; reconnexion dès la reprise.
+
+**Vrai Pi** : à mesurer (docs/pi.md §7). Attendu : 5 à 20 ms d'aller-retour
+en plus du Wi-Fi (économie d'énergie coupée), débit borné par l'USB
+(environ 600 Ko/s) ou par le Wi-Fi 2,4 GHz du Pi Zero 2 W (1 à 3 Mo/s).

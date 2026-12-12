@@ -1,0 +1,468 @@
+"""Canal sûr entre le Pi et un pair sans fil (docs/sans-fil.md, §2 et §4).
+
+Bibliothèque standard seulement (rien à compiler sur le Pi ni dans la
+version portable) :
+- Diffie-Hellman MODP 2048 bits (RFC 3526, groupe 14) par pow() ;
+- appairage par code à 4 chiffres : 14 tours d'engagements HMAC-SHA256
+  croisés, bit par bit (comme l'appairage Bluetooth par code) : un attaquant
+  au milieu doit deviner chaque bit avant de le voir ;
+- connexions suivantes : chaque côté prouve qu'il a la clé d'appairage ;
+- enregistrements : flux BLAKE2b en mode compteur, puis étiquette BLAKE2b
+  avec clé sur (numéro d'ordre, en-tête, données chiffrées).
+
+Tout passe par une « prise » qui a sendall(bytes) et recv_exact(n) (voir
+SocketPipe), pour que les tests puissent la remplacer.
+"""
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import socket
+import struct
+import time
+
+MAGIC = b"NUMW"
+VERSION = 1
+
+MODE_CONNECT = 0
+MODE_PAIR = 1
+
+STATUS_OK = 0
+STATUS_UNKNOWN = 1          # pair inconnu (pas appairé)
+STATUS_REFUSED = 2          # appairage refusé (fenêtre fermée)
+STATUS_LOCKED = 3           # trop de codes faux : attendre
+
+STATUS_TEXT = {
+    STATUS_UNKNOWN: "pair inconnu : appairer d'abord (pisim pair)",
+    STATUS_REFUSED: "appairage refusé par le Pi",
+    STATUS_LOCKED: "trop de codes faux : appairage bloqué quelques minutes",
+}
+
+# Types d'enregistrement (après la poignée de main)
+REC_DATA = 0                # octets NUM Link
+REC_PING = 1
+REC_CALC_UP = 2             # calculatrice présente (le pair envoie son HELLO)
+REC_CALC_DOWN = 3           # calculatrice absente
+REC_BYE = 4
+
+MAX_RECORD = 16384
+TAG_SIZE = 16
+CODE_BITS = 14              # 0000 à 9999 < 2^14
+ID_SIZE = 16
+NONCE_SIZE = 16
+HANDSHAKE_TIMEOUT = 15.0    # s (appairage : le temps de taper le code)
+
+# RFC 3526, groupe 14 (2048 bits), générateur 2
+P = int(
+    "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD"
+    "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+    "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"
+    "83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
+    "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA0510"
+    "15728E5A8AACAA68FFFFFFFFFFFFFFFF", 16)
+G = 2
+DH_SIZE = 256
+
+
+class SecureError(Exception):
+    """Poignée de main ratée, code faux, enregistrement altéré, pair refusé."""
+
+
+class WrongCode(SecureError):
+    pass
+
+
+# --- Primitives ---
+
+def hkdf(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
+    """HKDF-SHA256 (RFC 5869)."""
+    prk = hmac.new(salt or bytes(32), ikm, hashlib.sha256).digest()
+    out, block, counter = b"", b"", 1
+    while len(out) < length:
+        block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha256).digest()
+        out += block
+        counter += 1
+    return out[:length]
+
+
+def dh_keypair():
+    private = secrets.randbits(320) | (1 << 319)
+    return private, pow(G, private, P).to_bytes(DH_SIZE, "big")
+
+
+def dh_shared(private: int, peer_public: bytes) -> bytes:
+    value = int.from_bytes(peer_public, "big")
+    if not 2 <= value <= P - 2:
+        raise SecureError("clé Diffie-Hellman invalide")
+    return pow(value, private, P).to_bytes(DH_SIZE, "big")
+
+
+def _mac(key: bytes, *parts: bytes) -> bytes:
+    return hmac.new(key, b"".join(parts), hashlib.sha256).digest()
+
+
+class RecordCipher:
+    """Chiffre et authentifie les enregistrements d'un sens (numéro d'ordre
+    implicite : rejouer, retirer ou déplacer un enregistrement le rend
+    invalide)."""
+
+    def __init__(self, enc_key: bytes, mac_key: bytes):
+        self.enc_key, self.mac_key = enc_key, mac_key
+        self.seq = 0
+
+    def _stream(self, length: int) -> bytes:
+        prefix = self.seq.to_bytes(8, "little")
+        blocks = [hashlib.blake2b(prefix + i.to_bytes(4, "little"), key=self.enc_key, digest_size=64).digest()
+                  for i in range((length + 63) // 64)]
+        return b"".join(blocks)[:length]
+
+    def _xor(self, data: bytes) -> bytes:
+        if not data:
+            return b""
+        stream = self._stream(len(data))
+        return (int.from_bytes(data, "little") ^ int.from_bytes(stream, "little")).to_bytes(len(data), "little")
+
+    def _tag(self, header: bytes, body: bytes) -> bytes:
+        return hashlib.blake2b(self.seq.to_bytes(8, "little") + header + body, key=self.mac_key,
+                               digest_size=TAG_SIZE).digest()
+
+    def seal(self, kind: int, payload: bytes) -> bytes:
+        if len(payload) > MAX_RECORD:
+            raise ValueError("enregistrement trop gros")
+        header = struct.pack("<BH", kind, len(payload))
+        body = self._xor(payload)
+        record = header + body + self._tag(header, body)
+        self.seq += 1
+        return record
+
+    def open(self, header: bytes, body: bytes, tag: bytes):
+        if not hmac.compare_digest(self._tag(header, body), tag):
+            raise SecureError("enregistrement altéré ou hors d'ordre")
+        payload = self._xor(body)
+        self.seq += 1
+        return header[0], payload
+
+
+# --- Prise ---
+
+class SocketPipe:
+    """sendall / recv_exact sur une socket bloquante (avec délai)."""
+
+    def __init__(self, sock: socket.socket):
+        self.sock = sock
+
+    def sendall(self, data: bytes) -> None:
+        self.sock.sendall(data)
+
+    def recv_exact(self, count: int) -> bytes:
+        chunks = []
+        while count:
+            chunk = self.sock.recv(count)
+            if not chunk:
+                raise ConnectionError("liaison fermée")
+            chunks.append(chunk)
+            count -= len(chunk)
+        return b"".join(chunks)
+
+
+def _send_message(pipe, data: bytes) -> None:
+    pipe.sendall(struct.pack("<H", len(data)) + data)
+
+
+def _recv_message(pipe) -> bytes:
+    (length,) = struct.unpack("<H", pipe.recv_exact(2))
+    return pipe.recv_exact(length)
+
+
+# --- Poignée de main ---
+
+class Hello:
+    def __init__(self, mode_or_status, ident: bytes, public: bytes, nonce: bytes, name: str):
+        self.code, self.ident, self.public, self.nonce, self.name = mode_or_status, ident, public, nonce, name
+
+    def encode(self) -> bytes:
+        name = self.name.encode("utf-8")[:32]
+        return MAGIC + bytes([VERSION, self.code]) + self.ident + self.public + self.nonce + name
+
+    @staticmethod
+    def decode(data: bytes) -> "Hello":
+        fixed = 6 + ID_SIZE + DH_SIZE + NONCE_SIZE
+        if len(data) < fixed or data[:4] != MAGIC:
+            raise SecureError("pas un pair NUM Link sans fil")
+        if data[4] != VERSION:
+            raise SecureError(f"version {data[4]} non gérée")
+        o = 6
+        ident = data[o:o + ID_SIZE]
+        public = data[o + ID_SIZE:o + ID_SIZE + DH_SIZE]
+        nonce = data[o + ID_SIZE + DH_SIZE:fixed]
+        return Hello(data[5], ident, public, nonce, data[fixed:].decode("utf-8", errors="replace"))
+
+
+class Channel:
+    """Liaison établie : enregistrements chiffrés dans les deux sens."""
+
+    def __init__(self, pipe, send: RecordCipher, receive: RecordCipher, peer_id: bytes, peer_name: str,
+                 paired_now=False):
+        self.pipe, self._send, self._receive = pipe, send, receive
+        self.peer_id, self.peer_name = peer_id, peer_name
+        self.paired_now = paired_now
+
+    def send(self, kind: int, payload: bytes = b"") -> None:
+        for start in range(0, max(1, len(payload)), MAX_RECORD):
+            self.pipe.sendall(self._send.seal(kind, payload[start:start + MAX_RECORD]))
+
+    def receive(self):
+        """(type, données) ; bloque jusqu'au prochain enregistrement."""
+        header = self.pipe.recv_exact(3)
+        length = struct.unpack("<H", header[1:3])[0]
+        if length > MAX_RECORD:
+            raise SecureError("enregistrement trop long")
+        body = self.pipe.recv_exact(length)
+        tag = self.pipe.recv_exact(TAG_SIZE)
+        return self._receive.open(header, body, tag)
+
+
+def _transcript(client: Hello, server: Hello) -> bytes:
+    return hashlib.sha256(client.encode() + server.encode()).digest()
+
+
+def _session(shared: bytes, key: bytes, transcript: bytes, is_client: bool):
+    keys = hkdf(shared + key, transcript, b"numw cles de session", 128)
+    c2s = RecordCipher(keys[0:32], keys[32:64])
+    s2c = RecordCipher(keys[64:96], keys[96:128])
+    return (c2s, s2c) if is_client else (s2c, c2s)
+
+
+def _prove(pipe, shared, key, transcript, mine: bytes, theirs: bytes) -> None:
+    """Chaque côté prouve qu'il a la clé d'appairage (le client d'abord)."""
+    auth = hkdf(shared + key, transcript, b"numw authentification")
+    if mine == b"client":
+        _send_message(pipe, _mac(auth, mine))
+        try:
+            proof = _recv_message(pipe)
+        except (ConnectionError, OSError) as error:
+            raise SecureError("le Pi a refusé la clé d'appairage (appairage oublié de son côté ?)") from error
+        if not hmac.compare_digest(proof, _mac(auth, theirs)):
+            raise SecureError("le Pi n'a pas la clé d'appairage (autre Pi, ou appairage oublié)")
+    else:
+        if not hmac.compare_digest(_recv_message(pipe), _mac(auth, theirs)):
+            raise SecureError("le pair n'a pas la clé d'appairage")
+        _send_message(pipe, _mac(auth, mine))
+
+
+def _pair_rounds(pipe, base: bytes, code: int, is_client: bool) -> bytes:
+    """14 tours : dans chaque tour, le client s'engage, le Pi s'engage, le
+    client révèle, le Pi vérifie puis révèle, le client vérifie. Rend le
+    hachage de tous les aléas (entre dans la clé d'appairage)."""
+    me, them = (b"c", b"s") if is_client else (b"s", b"c")
+    history = hashlib.sha256()
+    for i in range(CODE_BITS):
+        bit = bytes([(code >> i) & 1])
+        index = bytes([i])
+        nonce = secrets.token_bytes(NONCE_SIZE)
+        commit = _mac(base, me, index, nonce, bit)
+        if is_client:
+            _send_message(pipe, commit)
+            their_commit = _recv_message(pipe)
+            _send_message(pipe, nonce)
+            their_nonce = _recv_message(pipe)
+        else:
+            their_commit = _recv_message(pipe)
+            _send_message(pipe, commit)
+            their_nonce = _recv_message(pipe)
+            if not hmac.compare_digest(_mac(base, them, index, their_nonce, bit), their_commit):
+                raise WrongCode("code faux")
+            _send_message(pipe, nonce)
+        if is_client and not hmac.compare_digest(_mac(base, them, index, their_nonce, bit), their_commit):
+            raise WrongCode("code faux")
+        history.update(nonce + their_nonce if is_client else their_nonce + nonce)
+    return history.digest()
+
+
+def client_handshake(pipe, store: "PairStore", pair_code=None, expect_id: bytes = None) -> Channel:
+    """Côté Mac (ou autre Pi). pair_code : None pour une connexion normale
+    (clé d'appairage déjà connue), sinon une fonction qui rend le code tapé
+    (appelée quand le Pi l'a affiché)."""
+    private, public = dh_keypair()
+    mode = MODE_PAIR if pair_code is not None else MODE_CONNECT
+    mine = Hello(mode, store.ident, public, secrets.token_bytes(NONCE_SIZE), store.name)
+    _send_message(pipe, mine.encode())
+    theirs = Hello.decode(_recv_message(pipe))
+    if theirs.code != STATUS_OK:
+        raise SecureError(STATUS_TEXT.get(theirs.code, f"refusé ({theirs.code})"))
+    if expect_id is not None and theirs.ident != expect_id:
+        raise SecureError("ce n'est pas le Pi attendu")
+    shared = dh_shared(private, theirs.public)
+    transcript = _transcript(mine, theirs)
+    if mode == MODE_PAIR:
+        code = pair_code()
+        if code is None or not 0 <= int(code) <= 9999:
+            raise SecureError("code à 4 chiffres attendu")
+        base = hkdf(shared, transcript, b"numw appairage")
+        try:
+            history = _pair_rounds(pipe, base, int(code), True)
+        except (ConnectionError, OSError) as error:
+            # Le Pi coupe sans révéler son aléa quand le code ne va pas
+            raise WrongCode("code refusé par le Pi") from error
+        key = hkdf(shared, transcript + history, b"numw cle d'appairage")
+        store.remember(theirs.ident, theirs.name, key)
+    else:
+        key = store.key_for(theirs.ident)
+        if key is None:
+            raise SecureError(f"{theirs.name} n'est pas appairé : pisim pair")
+    _prove(pipe, shared, key, transcript, b"client", b"server")
+    send, receive = _session(shared, key, transcript, True)
+    return Channel(pipe, send, receive, theirs.ident, theirs.name, paired_now=mode == MODE_PAIR)
+
+
+class PairingGuard:
+    """Côté Pi : code à usage unique, 3 codes faux à la suite = appairage
+    refusé pendant LOCK_S."""
+
+    MAX_FAILURES = 3
+    LOCK_S = 300.0
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.failures = 0
+        self.locked_until = 0.0
+
+    @property
+    def locked(self) -> bool:
+        return self.clock() < self.locked_until
+
+    def new_code(self) -> int:
+        return secrets.randbelow(10000)
+
+    def failed(self) -> None:
+        self.failures += 1
+        if self.failures >= self.MAX_FAILURES:
+            self.failures = 0
+            self.locked_until = self.clock() + self.LOCK_S
+
+    def succeeded(self) -> None:
+        self.failures = 0
+
+
+def server_handshake(pipe, store: "PairStore", guard: PairingGuard, show_code=None, allow_pairing=True) -> Channel:
+    """Côté Pi. show_code(code) affiche le code (calculatrice, journal)."""
+    theirs = Hello.decode(_recv_message(pipe))
+    private, public = dh_keypair()
+    status = STATUS_OK
+    key = None
+    if theirs.code == MODE_PAIR:
+        if guard.locked:
+            status = STATUS_LOCKED
+        elif not allow_pairing:
+            status = STATUS_REFUSED
+    else:
+        key = store.key_for(theirs.ident)
+        if key is None:
+            status = STATUS_UNKNOWN
+    mine = Hello(status, store.ident, public, secrets.token_bytes(NONCE_SIZE), store.name)
+    _send_message(pipe, mine.encode())
+    if status != STATUS_OK:
+        raise SecureError(f"{theirs.name or 'pair'} : {STATUS_TEXT[status]}")
+    shared = dh_shared(private, theirs.public)
+    transcript = _transcript(theirs, mine)
+    if theirs.code == MODE_PAIR:
+        code = guard.new_code()
+        if show_code is not None:
+            show_code(code, theirs.name)
+        base = hkdf(shared, transcript, b"numw appairage")
+        try:
+            history = _pair_rounds(pipe, base, code, False)
+        except WrongCode:
+            guard.failed()
+            raise
+        guard.succeeded()
+        key = hkdf(shared, transcript + history, b"numw cle d'appairage")
+        store.remember(theirs.ident, theirs.name, key)
+    _prove(pipe, shared, key, transcript, b"server", b"client")
+    send, receive = _session(shared, key, transcript, False)
+    return Channel(pipe, send, receive, theirs.ident, theirs.name, paired_now=theirs.code == MODE_PAIR)
+
+
+# --- Clés d'appairage, hors git ---
+
+def default_config_path(app: str) -> str:
+    """~/.config/<app>/sans-fil.json (PISIM_SANS_FIL pour les essais)."""
+    override = os.environ.get("PISIM_SANS_FIL")
+    if override:
+        return override
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, app, "sans-fil.json")
+
+
+class PairStore:
+    """Identité de cette machine et clés d'appairage de ses pairs, dans un
+    fichier JSON en mode 600 (dossier 700), hors du dépôt."""
+
+    def __init__(self, path: str, default_name: str):
+        self.path = path
+        self.data = {"moi": None, "pairs": {}}
+        try:
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                self.data.update(loaded)
+        except (OSError, ValueError):
+            pass
+        if not self.data.get("moi"):
+            self.data["moi"] = {"id": secrets.token_hex(ID_SIZE), "nom": default_name}
+            self._save()
+
+    @property
+    def ident(self) -> bytes:
+        return bytes.fromhex(self.data["moi"]["id"])
+
+    @property
+    def name(self) -> str:
+        return self.data["moi"].get("nom") or "NUM"
+
+    def key_for(self, ident: bytes):
+        entry = self.data["pairs"].get(ident.hex())
+        return bytes.fromhex(entry["cle"]) if entry else None
+
+    def remember(self, ident: bytes, name: str, key: bytes, **extra) -> None:
+        entry = self.data["pairs"].get(ident.hex(), {})
+        entry.update({"nom": name, "cle": key.hex(), "depuis": entry.get("depuis") or time.strftime("%Y-%m-%d %H:%M")})
+        entry.update(extra)
+        self.data["pairs"][ident.hex()] = entry
+        self._save()
+
+    def note(self, ident: bytes, **extra) -> None:
+        """Garde une information non secrète (dernière adresse vue)."""
+        entry = self.data["pairs"].get(ident.hex())
+        if entry is not None and any(entry.get(k) != v for k, v in extra.items()):
+            entry.update(extra)
+            self._save()
+
+    def forget(self, name_or_id: str) -> list:
+        gone = [ident for ident, entry in self.data["pairs"].items()
+                if ident == name_or_id or entry.get("nom") == name_or_id]
+        for ident in gone:
+            del self.data["pairs"][ident]
+        if gone:
+            self._save()
+        return gone
+
+    def pairs(self):
+        """[(identifiant, nom, entrée)]"""
+        return [(bytes.fromhex(i), e.get("nom", "?"), e) for i, e in self.data["pairs"].items()]
+
+    def _save(self) -> None:
+        folder = os.path.dirname(self.path)
+        if folder:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=1)
+        os.replace(tmp, self.path)
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass

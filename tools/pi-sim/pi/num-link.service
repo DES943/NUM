@@ -1,4 +1,4 @@
-# Service pi-sim (bibliothèque vidéo ; profil pi automatique sous 1 Go) : démarre au boot, sans
+# Service pi-sim (bibliothèque vidéo et relais sans fil ; profil pi automatique sous 1 Go) : démarre au boot, sans
 # attendre le réseau, et redémarre s'il s'arrête. Installé par
 # install-pi.sh, qui remplace @UTILISATEUR@ et @DOSSIER@.
 # Réglages : /etc/default/num-link (PISIM_ARGS).
@@ -14,8 +14,11 @@ Group=plugdev
 WorkingDirectory=@DOSSIER@
 Environment=PYTHONUNBUFFERED=1
 Environment=PISIM_ARGS=--precalc
+# Relais sans fil (docs/sans-fil.md) : PISIM_SANS_FIL= dans
+# /etc/default/num-link pour le couper
+Environment=PISIM_SANS_FIL=--sans-fil
 EnvironmentFile=-/etc/default/num-link
-ExecStart=@DOSSIER@/.venv/bin/python -m pisim library $PISIM_ARGS
+ExecStart=@DOSSIER@/.venv/bin/python -m pisim library $PISIM_SANS_FIL $PISIM_ARGS
 Restart=always
 RestartSec=2
 # L'envoi USB passe avant le reste du système ; les processus de
