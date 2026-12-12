@@ -1,4 +1,4 @@
-# Service pi-sim (bibliothèque vidéo, profil pi) : démarre au boot, sans
+# Service pi-sim (bibliothèque vidéo ; profil pi automatique sous 1 Go) : démarre au boot, sans
 # attendre le réseau, et redémarre s'il s'arrête. Installé par
 # install-pi.sh, qui remplace @UTILISATEUR@ et @DOSSIER@.
 # Réglages : /etc/default/num-link (PISIM_ARGS).
@@ -13,7 +13,7 @@ User=@UTILISATEUR@
 Group=plugdev
 WorkingDirectory=@DOSSIER@
 Environment=PYTHONUNBUFFERED=1
-Environment=PISIM_ARGS=--profil pi --precalc
+Environment=PISIM_ARGS=--precalc
 EnvironmentFile=-/etc/default/num-link
 ExecStart=@DOSSIER@/.venv/bin/python -m pisim library $PISIM_ARGS
 Restart=always

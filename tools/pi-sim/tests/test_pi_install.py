@@ -19,13 +19,13 @@ def test_service_arguments_parse():
     default = [line.split("=", 2)[2] for line in service.splitlines() if line.startswith("Environment=PISIM_ARGS=")]
     assert default
     args = build_parser().parse_args(["library"] + shlex.split(default[0]) + ["/videos"])
-    assert args.profil == "pi" and args.precalc and args.folders == ["/videos"]
+    assert args.profil == "auto" and args.precalc and args.folders == ["/videos"]
     # Celui écrit par install-pi.sh dans /etc/default/num-link
     script = _read("install-pi.sh")
     line = next(l for l in script.splitlines() if l.startswith("PISIM_ARGS="))
     words = shlex.split(line.split("=", 1)[1].replace("$VIDEOS", "/v").replace("$DIR", "/d"))
     args = build_parser().parse_args(["library"] + words)
-    assert args.profil == "pi" and args.precalc and args.folders == ["/v", "/d/samples"]
+    assert args.profil == "auto" and args.precalc and args.folders == ["/v", "/d/samples"]
 
 
 def test_udev_rule_matches_link_ids():

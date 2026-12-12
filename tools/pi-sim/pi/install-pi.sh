@@ -3,7 +3,10 @@
 # Bookworm ou plus récent, 64 bits conseillé) : paquets, venv, module natif
 # compilé d'avance, règle udev, service systemd lancé au boot.
 #
-#   cd NUM/tools/pi-sim && sudo sh pi/install-pi.sh [options]
+#   sudo sh NUM/tools/pi-sim/pi/install-pi.sh [options]
+#
+# depuis n'importe quel dossier (le script trouve tools/pi-sim tout seul),
+# ou depuis le Mac : ./scripts/deploy-pi.sh UTILISATEUR@NOM.local --installer
 #
 # Options :
 #   --utilisateur NOM   compte qui fait tourner le service (par défaut : celui
@@ -20,7 +23,13 @@
 
 set -eu
 
-DIR=$(cd "$(dirname "$0")/.." && pwd)            # tools/pi-sim
+# tools/pi-sim, quel que soit le dossier courant (lien symbolique compris)
+SCRIPT=$(readlink -f "$0" 2>/dev/null || echo "$0")
+DIR=$(cd "$(dirname "$SCRIPT")/.." && pwd)
+if [ ! -f "$DIR/pisim/__main__.py" ]; then
+    echo "pisim introuvable dans $DIR : lancer pi/install-pi.sh depuis sa place dans tools/pi-sim" >&2
+    exit 1
+fi
 USER_NAME=${SUDO_USER:-}
 VIDEOS=""
 FAST_BOOT=0
@@ -55,22 +64,47 @@ say "Paquets (apt)"
 # h264_v4l2m2m (les roues pip embarquent un ffmpeg sans lui) ; gcc : module
 # natif des tuiles ; libusb : liaison USB
 apt-get update
+# python3-venv : sans lui, « python3 -m venv » laisse un .venv à moitié fait
+# (pas de bin/python3) ; python3-dev : en-têtes pour un paquet pip à compiler
 apt-get install -y --no-install-recommends \
-    python3 python3-venv python3-av python3-pil python3-numpy python3-lz4 python3-usb \
-    libusb-1.0-0 gcc libc6-dev ffmpeg
+    python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4 \
+    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg
 
 say "Environnement Python ($DIR/.venv)"
+# Le dossier appartient au compte du service (copié par root, il ne
+# pourrait pas y écrire le venv ni le module natif)
+chown -R "$USER_NAME": "$DIR"
+# Un .venv cassé est refait : créé sans python3-venv (pas de bin/python3),
+# copié d'une autre machine (liens vers le Python du Mac), Python du
+# système changé depuis, ou sans les paquets du système
+VENV_OK=0
+if [ -x "$DIR/.venv/bin/python3" ] && "$DIR/.venv/bin/python3" -c "import sys" 2>/dev/null \
+        && grep -qi "include-system-site-packages *= *true" "$DIR/.venv/pyvenv.cfg" 2>/dev/null \
+        && [ "$("$DIR/.venv/bin/python3" -c 'import sys; print(sys.version_info[:2])')" = \
+             "$(python3 -c 'import sys; print(sys.version_info[:2])')" ]; then
+    VENV_OK=1
+fi
+if [ "$VENV_OK" = 0 ] && [ -e "$DIR/.venv" ]; then
+    echo ".venv inutilisable : refait"
+    rm -rf "$DIR/.venv"
+fi
 # Paquets du système visibles dans le venv (pas de compilation sur le Pi)
-sudo -u "$USER_NAME" python3 -m venv --system-site-packages "$DIR/.venv"
+[ -d "$DIR/.venv" ] || sudo -u "$USER_NAME" python3 -m venv --system-site-packages "$DIR/.venv"
+if [ ! -x "$DIR/.venv/bin/python3" ]; then
+    echo "le venv n'a pas pu être créé ($DIR/.venv/bin/python3 absent)" >&2
+    exit 1
+fi
 # Ce qui manquerait encore (versions trop anciennes) ; sans pytest
-grep -v '^pytest' "$DIR/requirements.txt" | grep -v '^libusb-package' > /tmp/num-link-req.txt
-sudo -u "$USER_NAME" "$DIR/.venv/bin/python" -m pip install --quiet -r /tmp/num-link-req.txt || \
+REQ=$(mktemp)
+grep -v '^pytest' "$DIR/requirements.txt" | grep -v '^libusb-package' > "$REQ"
+chmod 644 "$REQ"
+sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet -r "$REQ" || \
     echo "pip : certains paquets non mis à jour (ceux d'apt servent)"
-rm -f /tmp/num-link-req.txt
+rm -f "$REQ"
 
 say "Module natif des tuiles (compilé une fois ici, pas au premier boot)"
-sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python -c 'from pisim import native; print(native.describe())'"
-sudo -u "$USER_NAME" "$DIR/.venv/bin/python" -m compileall -q "$DIR/pisim" || true
+sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -c 'from pisim import native; print(native.describe())'"
+sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m compileall -q "$DIR/pisim" || true
 
 say "Dossier de vidéos : $VIDEOS"
 sudo -u "$USER_NAME" mkdir -p "$VIDEOS"
@@ -105,8 +139,9 @@ if [ "$SERVICE" = 1 ]; then
     if [ ! -f /etc/default/num-link ]; then
         cat > /etc/default/num-link <<EOF
 # Options de « python -m pisim library » pour le service num-link
-# (puis : sudo systemctl restart num-link)
-PISIM_ARGS=--profil pi --precalc $VIDEOS $DIR/samples
+# (puis : sudo systemctl restart num-link). Le profil pi est automatique
+# (moins de 1 Go de mémoire). Sans-fil : voir docs/sans-fil.md.
+PISIM_ARGS=--precalc $VIDEOS $DIR/samples
 EOF
     fi
     systemctl daemon-reload
@@ -115,7 +150,7 @@ EOF
 fi
 
 say "Vérification (pisim selftest)"
-sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python -m pisim selftest --profil pi" || true
+sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -m pisim selftest" || true
 
 cat <<EOF
 

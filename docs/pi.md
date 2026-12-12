@@ -1,9 +1,10 @@
 # Installer pi-sim sur le Raspberry Pi Zero 2 W
 
 Le Pi branché à la calculatrice sert la bibliothèque vidéo (app Vidéo),
-les fichiers et la discussion, comme pi-sim sur un PC. Ce document décrit
-l'installation et ce qui reste à vérifier sur le vrai Pi : le script n'a
-pas encore été lancé sur un Pi.
+les fichiers et la discussion, comme pi-sim sur un PC, et relaie la
+liaison sans fil (docs/sans-fil.md). Ce document décrit l'installation et
+ce qui reste à vérifier sur le vrai Pi (premiers tests : Raspberry Pi OS
+Lite 64 bits, Python 3.13).
 
 ## 1. Préparer la carte SD
 
@@ -20,27 +21,46 @@ pas encore été lancé sur un Pi.
 
 ## 2. Installer
 
+Depuis le Mac, dans le dossier NUM (rsync n'est pas sur le Pi : la copie
+passe par tar et ssh) :
+
 ```sh
-ssh num@<adresse-du-pi>
-sudo apt install -y git
-git clone <dépôt NUM> NUM        # ou copier le dossier tools/pi-sim
-cd NUM/tools/pi-sim
-sudo sh pi/install-pi.sh --demarrage-rapide
+./scripts/deploy-pi.sh num@num-pi.local --installer -- --demarrage-rapide
 ```
+
+Le script copie `tools/pi-sim` dans `~/NUM/tools/pi-sim` sur le Pi, sans
+caches, venv du Mac, vidéos ni version portable Windows, puis lance
+`sudo sh pi/install-pi.sh` (mot de passe sudo demandé dans le terminal).
+Sans `--installer`, il copie seulement : le service garde son venv.
+`--essai DOSSIER` montre ce qui partirait, sans se connecter.
+
+Sur le Pi, à la main, depuis n'importe quel dossier :
+
+```sh
+sudo sh ~/NUM/tools/pi-sim/pi/install-pi.sh --demarrage-rapide
+```
+
+Premier lancement sur le vrai Pi : « No such file or directory:
+…/pi-sim/.venv/bin/python3 ». Le `.venv` était inutilisable, soit
+commencé sans `python3-venv`, soit copié depuis le Mac (liens vers le
+Python de Homebrew). Le script installe maintenant `python3-venv` et
+`python3-dev`, refait un `.venv` qui ne marche pas (pas de `python3`,
+autre version de Python, sans les paquets du système), et rend le dossier
+au compte du service.
 
 Le script peut être relancé pour mettre à jour : il ne perd ni les vidéos
 ni les réglages. Il fait, dans l'ordre :
 
 | Étape | Détail |
 |---|---|
-| Paquets apt | `python3-av` (PyAV lié au ffmpeg du système, qui a le décodeur matériel `h264_v4l2m2m`), Pillow, numpy, lz4, pyusb, libusb, gcc, ffmpeg |
+| Paquets apt | `python3-venv`, `python3-dev`, `python3-av` (PyAV lié au ffmpeg du système, qui a le décodeur matériel `h264_v4l2m2m`), Pillow, numpy, lz4, pyusb, libusb, gcc, ffmpeg |
 | venv | `tools/pi-sim/.venv`, créé avec `--system-site-packages` : les paquets apt y sont visibles et rien n'est compilé sur le Pi |
 | Module natif | les tuiles en C, compilé une fois pendant l'installation, puis les `.pyc` |
 | Vidéos | le dossier `~/videos` (option `--videos DOSSIER`) |
 | udev | `pi/99-num-link.rules` : la calculatrice (0483:c4a7) est accessible au groupe `plugdev`, sans root |
-| Service | `pi/num-link.service` dans `/etc/systemd/system/` (lance `python -m pisim library --profil pi --precalc ~/videos …/samples`) ; réglages dans `/etc/default/num-link` |
+| Service | `pi/num-link.service` dans `/etc/systemd/system/` (lance `python -m pisim library --precalc ~/videos …/samples` ; profil pi automatique) ; réglages dans `/etc/default/num-link` |
 | Démarrage rapide | (`--demarrage-rapide`) `disable_splash=1` et `boot_delay=0` dans `config.txt`, plus d'attente du réseau au démarrage |
-| Contrôle | `pisim selftest --profil pi` |
+| Contrôle | `pisim selftest` |
 
 Autres options : `--utilisateur NOM` (par défaut, celui qui a lancé sudo)
 et `--sans-service` (tout sauf le service).
