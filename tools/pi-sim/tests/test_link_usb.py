@@ -457,3 +457,22 @@ def test_streamer_queue_limit_follows_bytes_and_wireless_window():
     assert streamer.queue_limit(512) == video.LINK_QUEUE_BYTES // 512
     streamer.link.flow_window = 48                 # Wi-Fi : crédits du Pi
     assert streamer.queue_limit(512) == 48
+
+
+def test_bulk_batches_shrink_while_small_fast_frames_flow():
+    """Pong ou écho pendant un transfert : lots de 4 Ko au plus, pour qu'une
+    petite trame du canal 3 n'attende pas derrière 128 Ko."""
+    rig = Rig(bcd=BCD_LINK_V2)
+    try:
+        rig.run(0.3)
+        rig.calc.bulk_writes.clear()
+        assert rig.pi.send_fast(16, b"pong")
+        for i in range(40):
+            assert rig.pi.send_fast(17, bytes([i]) * 500)
+        deadline = time.monotonic() + 5
+        while rig.link.queued_frames and time.monotonic() < deadline:
+            rig.run(0.01)
+        data_writes = [n for n in rig.calc.bulk_writes if n]
+        assert data_writes and max(data_writes) <= link_usb.BULK_BATCH_URGENT
+    finally:
+        rig.close()

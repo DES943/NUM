@@ -41,6 +41,7 @@ EVENT_QUEUE = 64
 EVENTS_PER_POLL = 32
 SEND_TIMEOUT_S = 5.0
 FAST_WAITING = 4            # canal 3 : trames au plus en attente de l'USB (sinon jetée)
+DATAGRAM_QUEUE = 16         # canal 3 reçu en UDP, pas encore traité (au-delà : la plus ancienne part)
 # Contrôle de flux du canal 3 de bout en bout (P2) : le pair n'a jamais plus
 # de FAST_WINDOW trames en route ; le Pi les garde jusqu'à ce que l'USB les
 # prenne et rend un crédit par trame partie. Avant, il jetait ce que l'USB ne
@@ -282,6 +283,9 @@ class PeerConnection:
         self.name = channel.peer_name
         self.ident = channel.peer_id
         self._events = queue.Queue(maxsize=EVENT_QUEUE)
+        # Canal 3 reçu en UDP : à part, servi avant les enregistrements TCP
+        # (une trame de Pong n'attend pas derrière 64 enregistrements de fichier)
+        self._datagrams = deque(maxlen=DATAGRAM_QUEUE)
         self._lock = threading.Lock()
         self.closed = False
         self.reason = None
@@ -331,6 +335,11 @@ class PeerConnection:
         return False
 
     def events(self, limit=EVENTS_PER_POLL):
+        while self._datagrams:
+            try:
+                yield (KIND_DATAGRAM, self._datagrams.popleft())
+            except IndexError:
+                break
         for _ in range(limit):
             try:
                 yield self._events.get_nowait()
@@ -386,10 +395,7 @@ class PeerConnection:
                 self.udp_target = source        # Pi : on répond d'où vient la sonde
             self.datagram(D_ACK)
         elif kind == D_FRAME:
-            try:
-                self._events.put_nowait((KIND_DATAGRAM, payload[1:]))
-            except queue.Full:
-                pass                            # canal 3 : la suivante la remplace
+            self._datagrams.append(payload[1:])     # file pleine : la plus ancienne part (canal 3)
 
     def start_udp_client(self) -> bool:
         """Mac : le Pi sait faire UDP, sur le port de la liaison TCP."""
@@ -631,6 +637,9 @@ class RelayLink:
         self._fast_ready = lambda: True
         self.dropped_fast = 0
         self._fast_hold = deque()           # trames du canal 3 du pair, en attente de l'USB
+        # Petites trames du canal 3 (Pong, écho du banc) : passent avant les
+        # grosses (débit, vidéo) qui attendent l'USB
+        self._fast_urgent = deque()
         self._credits = 0                   # trames du canal 3 parties, pas encore rendues au pair
         self._credit_at = 0.0
         self.relayed_fast = 0
@@ -816,7 +825,16 @@ class RelayLink:
 
     def _hold_fast(self, frame, credit=True) -> None:
         """credit : trame venue en TCP (le pair attend son crédit) ; celles
-        venues en UDP n'en consomment pas (un datagramme peut se perdre)."""
+        venues en UDP n'en consomment pas (un datagramme peut se perdre).
+        Les petites trames passent devant les grosses."""
+        if len(frame.payload) <= UDP_FAST_MAX:
+            self._fast_urgent.append((frame, credit))
+            while len(self._fast_urgent) > FAST_WAITING * 2:
+                _, counted = self._fast_urgent.popleft()
+                self.dropped_fast += 1
+                self._credits += counted
+            self._push_fast()
+            return
         self._fast_hold.append((frame, credit))
         # Un pair d'avant (sans crédits) peut en envoyer plus : on garde les
         # plus récentes, comme la file courte du canal 3
@@ -827,8 +845,8 @@ class RelayLink:
         self._push_fast()
 
     def _push_fast(self) -> None:
-        while self._fast_hold and self._fast_ready():
-            frame, counted = self._fast_hold.popleft()
+        while (self._fast_urgent or self._fast_hold) and self._fast_ready():
+            frame, counted = (self._fast_urgent or self._fast_hold).popleft()
             self.inner.send(encode(frame))
             self.relayed_fast += 1
             self._credits += counted
@@ -843,9 +861,10 @@ class RelayLink:
             self._credit_at = now
 
     def _drop_fast_hold(self) -> None:
-        self._credits += sum(counted for _, counted in self._fast_hold)
-        self.dropped_fast += len(self._fast_hold)
-        self._fast_hold.clear()
+        for held in (self._fast_urgent, self._fast_hold):
+            self._credits += sum(counted for _, counted in held)
+            self.dropped_fast += len(held)
+            held.clear()
 
     def _collect_pairings(self) -> None:
         while True:
@@ -913,6 +932,7 @@ class RelayLink:
             self.log(f"sans fil : « {self.peer.name} » remplacé par « {connection.name} »")
         self.peer = connection
         self._fast_hold.clear()
+        self._fast_urgent.clear()
         self._credits = 0
         # Ce pair n'envoie pas plus de FAST_WINDOW trames du canal 3 d'avance
         connection.send(secure.REC_FLOW, FAST_WINDOW.to_bytes(2, "little"))

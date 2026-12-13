@@ -53,6 +53,12 @@ BULK_IN = 0x81
 BULK_BATCH = 65536
 BULK_DEPTH = 2             # lots confiés au fil d'écriture : le suivant part dès la fin du précédent
 SWITCH_INTERVAL = 0.001    # s : les fils USB reprennent le GIL vite (Python : 5 ms par défaut)
+# Trafic sensible à la latence (petites trames du canal 3 : Pong, écho du
+# banc) vu depuis moins d'URGENT_FOR s : lots de BULK_BATCH_URGENT octets, pour
+# qu'une trame urgente n'attende pas derrière 128 Ko de fichier ou de vidéo
+BULK_BATCH_URGENT = 4096
+URGENT_PAYLOAD = 256
+URGENT_FOR = 1.0
 BULK_READ_SIZE = 16384     # une lecture rend un transfert de la calculatrice (8191 au plus)
 BULK_READ_TIMEOUT_MS = 100
 BULK_WRITE_TIMEOUT_MS = 3000
@@ -529,6 +535,7 @@ class UsbHostLink:
         self.timeouts = 0          # requêtes expirées (calculatrice occupée)
         self.stats = UsbStats()
         self.batch_bytes = BULK_BATCH   # banc : --lots
+        self._urgent_until = 0.0
         _fine_timer()
         if sys.getswitchinterval() > SWITCH_INTERVAL:
             # Les fils de lecture et d'écriture rendent vite la main au bus
@@ -540,6 +547,8 @@ class UsbHostLink:
     def send(self, data: bytes) -> None:
         # La session appelle send une fois par trame : on garde les frontières
         if self._device is not None:
+            if len(data) > 10 and data[3] == 3 and int.from_bytes(data[8:10], "little") <= URGENT_PAYLOAD:
+                self._urgent_until = self._clock() + URGENT_FOR
             self._frames.append(bytes(data))
 
     def close_client(self) -> None:
@@ -682,7 +691,8 @@ class UsbHostLink:
             self.timeouts += bulk.write_timeouts
             bulk.write_timeouts = 0
         while not bulk.busy and self._frames:
-            taken = self._frames.take(self.batch_bytes)
+            budget = BULK_BATCH_URGENT if now < self._urgent_until else self.batch_bytes
+            taken = self._frames.take(min(budget, self.batch_bytes))
             if not taken:
                 break
             batch = b"".join(frame for _, frame in taken)

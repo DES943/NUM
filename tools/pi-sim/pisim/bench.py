@@ -309,6 +309,8 @@ class Bench:
             "replaced_pi": self.session.fast.stats.replaced - replaced_before,
             "mean": statistics.mean(rtts) if rtts else None,
             "max": max(rtts) if rtts else None,
+            "p50": _percentile(rtts, 50), "p95": _percentile(rtts, 95), "p99": _percentile(rtts, 99),
+            "peaks": sum(1 for rtt in rtts if rtt > PEAK_MS),
         })
         return result
 
@@ -400,6 +402,15 @@ def usb_report(result: dict, log) -> None:
 
 
 BATCH_SIZES = (4096, 16384, 65536)
+PEAK_MS = 50.0          # canal 3 : aller-retour compté comme un pic
+
+
+def _percentile(values, percent):
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, round(percent / 100 * (len(ordered) - 1))))
+    return ordered[index]
 
 
 def batch_sweep(bench, link, log, duration: float) -> list:
@@ -487,7 +498,9 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
             log(f"  {echoed / result['seconds']:.0f} trames/s revenues, "
                 f"pertes {lost}/{sent} ({100 * lost / max(sent, 1):.1f} %)")
             if result["mean"] is not None:
-                log(f"  aller-retour moyen {result['mean']:.1f} ms, max {result['max']:.1f} ms")
+                log(f"  aller-retour moyen {result['mean']:.1f} ms, max {result['max']:.1f} ms ; "
+                    f"médiane {result['p50']:.1f}, 95 % sous {result['p95']:.1f}, 99 % sous {result['p99']:.1f} ; "
+                    f"{result['peaks']} pic(s) au-delà de {PEAK_MS:.0f} ms")
             if result["replaced_calc"] is not None:
                 log(f"  trames écrasées dans les files : calculatrice {result['replaced_calc']}, "
                     f"pi-sim {result['replaced_pi']}")

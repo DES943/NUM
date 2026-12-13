@@ -402,9 +402,30 @@ def test_old_peer_without_credits_keeps_latest_fast_frames(setup):
     setup.mac_link.flow_window = None                      # comme avant P2 : pas de limite
     setup.relay.fast_ready = lambda: False
     for n in range(wireless.FAST_WINDOW + wireless.FAST_WAITING + 10):
-        assert setup.mac_session.send_fast(4, bytes([n]))
+        assert setup.mac_session.send_fast(4, bytes([n]) * 300)     # grosses trames (débit)
     setup.until(lambda: setup.relay.dropped_fast == 10)
     assert len(setup.relay._fast_hold) == wireless.FAST_WINDOW + wireless.FAST_WAITING
+
+
+def test_small_fast_frames_pass_ahead_of_big_ones(setup):
+    """Pong pendant un débit : une petite trame du canal 3 passe devant les
+    grosses qui attendent l'USB du Pi (pics de latence)."""
+    _pair(setup)
+    setup.until(lambda: setup.mac_link.flow_window is not None)
+    ready = [False]
+    setup.relay.fast_ready = lambda: ready[0]
+    for n in range(10):
+        assert setup.mac_session.send_fast(4, bytes([n]) * 400)
+    setup.until(lambda: len(setup.relay._fast_hold) == 10)
+    assert setup.mac_session.send_fast(16, b"pong")
+    setup.until(lambda: len(setup.relay._fast_urgent) == 1)
+    sent = []
+    inner_send = setup.relay.inner.send
+    setup.relay.inner.send = lambda data: (sent.append(bytes(data)), inner_send(data))
+    ready[0] = True
+    setup.relay._push_fast()
+    assert b"pong" in sent[0] and all(b"pong" not in frame for frame in sent[1:])
+    assert len(sent) == 11
 
 
 def test_idle_peer_leaves_the_calculator_to_the_pi(setup):
