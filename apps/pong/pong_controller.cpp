@@ -10,7 +10,7 @@ PongController::PongController(Responder * parentResponder, Link::Session * sess
   ViewController(parentResponder),
   Timer(1),                    // 300 ms : filet de sécurité, LinkData suffit
   m_game(),
-  m_status{false, 0, -1, 0, 0},
+  m_status{false, 0, -1, 0, 0, false},
   m_view(&m_game, &m_status),
   m_session(session),
   m_lastFrame(0),
@@ -24,7 +24,10 @@ PongController::PongController(Responder * parentResponder, Link::Session * sess
   m_lastPiTimeAt(0),
   m_rightTrack(),
   m_rttCount(0),
-  m_rttNext(0)
+  m_rttNext(0),
+  m_lastHostTime(0),
+  m_lastHostTimeAt(0),
+  m_lastHostState(0)
 {
   // Seule la dernière position compte, dans les deux sens (§5.4)
   m_session->setFastLatestOnly(k_port, true);
@@ -58,7 +61,7 @@ bool PongController::handleEvent(Ion::Events::Event event) {
   if (event == Ion::Events::Up || event == Ion::Events::Down) {
     return true;               // lues directement sur le clavier
   }
-  if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+  if ((event == Ion::Events::OK || event == Ion::Events::EXE) && !m_status.guest) {
     m_game.reset();            // nouvelle partie (la raquette du Pi reste où il l'a mise)
     m_view.reloadAll();
     return true;
@@ -71,7 +74,15 @@ void PongController::receive(uint64_t now) {
   uint8_t message[Link::Session::k_fastMaxPayload];
   size_t length;
   while (m_session->receiveFast(&port, message, sizeof(message), &length)) {
-    if (port != k_port || length < k_paddleSize || message[0] != k_paddle) {
+    if (port != k_port) {
+      continue;
+    }
+    if (length >= k_stateSize && message[0] == k_state) {
+      // Une autre calculatrice mène la partie (deux modules reliés, §8.4)
+      receiveState(message, now);
+      continue;
+    }
+    if (length < k_paddleSize || message[0] != k_paddle || m_status.guest) {
       continue;
     }
     m_piMessagesSince++;
@@ -89,6 +100,40 @@ void PongController::receive(uint64_t now) {
       if (m_rttCount < k_rttSamples) { m_rttCount++; }
     }
   }
+}
+
+void PongController::receiveState(const uint8_t * message, uint64_t now) {
+  if (!m_status.guest) {
+    m_status.guest = true;
+    m_rttCount = m_rttNext = 0;
+    m_view.reloadAll();
+  }
+  m_piMessagesSince++;
+  m_lastHostState = now;
+  m_lastHostTime = get32(message + 3);
+  m_lastHostTimeAt = now;
+  m_game.applyRemote(get16(message + 13), get16(message + 15), get16(message + 17), message[21], message[22]);
+  uint32_t echo = get32(message + 7);
+  uint32_t held = static_cast<uint16_t>(message[11] | (message[12] << 8));
+  uint32_t rtt = static_cast<uint32_t>(now) - echo;
+  if (echo != 0 && rtt < 10000) {
+    rtt = rtt > held ? rtt - held : 0;
+    m_rtt[m_rttNext] = static_cast<int>(rtt);
+    m_rttNext = (m_rttNext + 1) % k_rttSamples;
+    if (m_rttCount < k_rttSamples) { m_rttCount++; }
+  }
+}
+
+// Invité : notre raquette (à droite), comme pi-sim (RAQUETTE, §8.4)
+void PongController::sendPaddle(uint64_t now) {
+  uint8_t paddle[k_paddleSize];
+  paddle[0] = k_paddle;
+  put16(paddle + 1, m_game.rightPaddle());
+  put32(paddle + 3, static_cast<uint32_t>(now) | 1);   // jamais 0 : 0 = pas d'écho
+  put32(paddle + 7, m_lastHostTime);
+  uint64_t held = m_lastHostTime != 0 ? now - m_lastHostTimeAt : 0;
+  put16(paddle + 11, static_cast<int>(held > 0xFFFF ? 0xFFFF : held));
+  m_session->sendFast(k_port, paddle, sizeof(paddle));
 }
 
 void PongController::interpolateRightPaddle(uint64_t now) {
@@ -121,6 +166,12 @@ void PongController::frame() {
   m_session->update(now);      // non bloquant : lit et écrit ce qui peut l'être
   bool connected = m_session->isConnected();
   bool statusChanged = connected != m_status.connected;
+  if (connected != m_status.connected || (m_status.guest && now - m_lastHostState > 3000)) {
+    // Plus d'hôte depuis 3 s (ou nouvelle session) : on mène de nouveau la partie
+    m_status.guest = false;
+    m_lastHostTime = 0;
+    statusChanged = true;
+  }
   if (connected && !m_status.connected) {
     m_game.reset();            // un nouvel adversaire : nouvelle partie
     m_rightTrack.reset(m_game.rightPaddle());
@@ -142,17 +193,25 @@ void PongController::frame() {
     int direction = (keys.keyDown(Ion::Keyboard::Key::Down) ? 1 : 0) - (keys.keyDown(Ion::Keyboard::Key::Up) ? 1 : 0);
     while (m_pendingMs >= k_tickMs) {
       m_pendingMs -= k_tickMs;
-      interpolateRightPaddle(now - m_pendingMs);
-      m_game.step(k_tickMs, direction);
+      if (m_status.guest) {
+        m_game.moveRight(k_tickMs, direction);
+      } else {
+        interpolateRightPaddle(now - m_pendingMs);
+        m_game.step(k_tickMs, direction);
+      }
       ticks++;
     }
     if (ticks > 0) {
       m_framesSince++;
     }
-    // ÉTAT à 30 Hz, à cadence régulière
+    // ÉTAT (hôte) ou RAQUETTE (invité) à 30 Hz, à cadence régulière
     if (now - m_lastState >= k_stateIntervalMs) {
       m_lastState = now - m_lastState >= 2 * k_stateIntervalMs ? now : m_lastState + k_stateIntervalMs;
-      sendState(now);
+      if (m_status.guest) {
+        sendPaddle(now);
+      } else {
+        sendState(now);
+      }
     }
   } else {
     m_pendingMs = 0;

@@ -68,6 +68,9 @@ void PongView::statusText(char * buffer, int size) const {
     appendText(p, end, "En attente de pi-sim...");
     return;
   }
+  if (m_status->guest) {
+    p = appendText(p, end, "Invite\xcc\x81" "e (droite)  ");   // NFKD : Invitée
+  }
   p = appendNumber(p, end, m_status->fps);
   p = appendText(p, end, " i/s  RTT ");
   if (m_status->roundTripMs < 0) {

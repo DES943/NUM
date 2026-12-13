@@ -67,3 +67,20 @@ QUIZ_CASE(pong_big_pause_does_not_tunnel) {
   game.step(5000, 0);
   CHECK(game.ballX() - x <= Game::k_ballMaxSpeed / 10 + 1);
 }
+
+// Invitée (deux calculatrices) : l'état vient de l'hôte, seule la raquette de droite bouge
+QUIZ_CASE(pong_guest_applies_host_state) {
+  Pong::Game game;
+  game.applyRemote(100, 50, 20, 3, 120);
+  quiz_assert(game.ballX() == 100 && game.ballY() == 50 && game.leftPaddle() == 20);
+  quiz_assert(game.leftScore() == 3 && game.rightScore() == Pong::Game::k_maxScore);
+  quiz_assert(!game.serving());
+  int right = game.rightPaddle();
+  game.moveRight(100, 1);
+  quiz_assert(game.rightPaddle() == right + 22);
+  game.moveRight(5000, -1);    // borné à 100 ms par pas, et au terrain
+  quiz_assert(game.rightPaddle() == right);
+  for (int i = 0; i < 20; i++) { game.moveRight(100, -1); }
+  quiz_assert(game.rightPaddle() == 0);
+  quiz_assert(game.ballX() == 100);   // la balle ne bouge pas toute seule
+}

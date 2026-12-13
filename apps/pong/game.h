@@ -28,6 +28,11 @@ public:
   // Avance de dtMs ; leftDirection : -1 monte, 0, +1 descend
   void step(int dtMs, int leftDirection);
   void setRightPaddle(int top);
+  /* Invité (deux calculatrices, §8.4) : la balle, la raquette de gauche et
+   * le score viennent de l'ÉTAT de la calculatrice hôte ; on ne joue que la
+   * raquette de droite. */
+  void applyRemote(int ballX, int ballY, int leftTop, int leftScore, int rightScore);
+  void moveRight(int dtMs, int direction);
 
   int ballX() const { return static_cast<int>(m_ballX); }
   int ballY() const { return static_cast<int>(m_ballY); }

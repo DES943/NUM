@@ -24,6 +24,23 @@ void Game::setRightPaddle(int top) {
   m_rightY = clampPaddle(top);
 }
 
+void Game::applyRemote(int ballX, int ballY, int leftTop, int leftScore, int rightScore) {
+  m_ballX = ballX;
+  m_ballY = ballY;
+  m_ballVX = m_ballVY = 0;
+  m_serveInMs = 0;
+  m_leftY = clampPaddle(leftTop);
+  m_leftScore = leftScore > k_maxScore ? k_maxScore : leftScore;
+  m_rightScore = rightScore > k_maxScore ? k_maxScore : rightScore;
+}
+
+void Game::moveRight(int dtMs, int direction) {
+  if (dtMs > 100) {
+    dtMs = 100;
+  }
+  m_rightY = clampPaddle(m_rightY + direction * k_paddleSpeed * (dtMs / 1000.0f));
+}
+
 // Balle au centre ; elle part vers direction (+1 droite) après un délai
 void Game::serve(int direction) {
   m_ballX = (k_width - k_ballSize) / 2.0f;

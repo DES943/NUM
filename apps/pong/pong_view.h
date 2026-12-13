@@ -13,6 +13,7 @@ struct Status {
   int roundTripMs;       // aller-retour moyen mesuré par l'écho (-1 : pas encore)
   int piRate;            // messages du Pi reçus par seconde
   uint32_t lost;         // trames du canal 3 perdues (trous de numérotation)
+  bool guest;            // invité : la calculatrice d'en face mène la partie, on joue à droite
 };
 
 /* Terrain sous une barre d'infos. Seuls les rectangles qui bougent sont

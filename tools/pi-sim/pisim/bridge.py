@@ -1,0 +1,300 @@
+"""Deux modules NUM reliés : calculatrice A ↔ Pi A ↔ Pi B ↔ calculatrice B
+(docs/sans-fil.md §8).
+
+Le Pi qui propose la session (B, « invité ») se connecte au Pi A comme le
+ferait le Mac (WifiClientLink, même appairage par code) : quand la
+calculatrice A ouvre Discussion, Fichiers ou Pong, le relais de A la lui
+confie. B confie de la même façon sa propre calculatrice à un pair local
+(LocalPeer, sans réseau) au lieu d'un Mac. Le pont tient donc deux sessions
+NUM Link côté Pi, une par calculatrice, et fait passer :
+
+- la Discussion (canal 2, port 1) d'une calculatrice à l'autre ;
+- les fichiers : « /envoyer NOM.py » tapé dans Discussion copie le script
+  de cette calculatrice vers l'autre (service fichiers, canal 1) ;
+- Pong (canal 3, port 16) : la première calculatrice qui envoie un ÉTAT
+  mène la partie, l'autre le reçoit, passe en invitée et répond par sa
+  RAQUETTE, comme pi-sim (§8.4).
+
+La vidéo reste locale à chaque Pi (la bibliothèque n'est pas relayée).
+Le Pi A n'a rien de nouveau à faire : c'est son relais habituel.
+"""
+
+import time
+from collections import deque
+
+from . import files, secure
+from .pong import PADDLE, PORT_GAME, STATE, STATE_SIZE
+from .session import (CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW, Hello, Session)
+
+HOST_TIMEOUT = 3.0         # s sans ÉTAT de l'hôte de Pong : l'autre peut mener
+SEND_COMMAND = "/envoyer"
+HELP_COMMAND = "/aide"
+CHAT_MAX = 255
+
+
+class LocalPeer:
+    """Pair « sans réseau » : ce que RelayLink attend d'une PeerConnection,
+    branché sur des files en mémoire. L'autre bout est LocalClientLink."""
+
+    transport = "local"
+    address = None
+
+    def __init__(self, name: str, ident: bytes):
+        self.name, self.ident = name, ident
+        self.closed = False
+        self.reason = None
+        self.bytes_in = self.bytes_out = 0
+        self.to_relay = deque()      # (genre, données) vers RelayLink
+        self.to_client = deque()     # (genre, données) vers LocalClientLink
+
+    # Côté RelayLink
+    def events(self, limit=64):
+        for _ in range(limit):
+            if not self.to_relay:
+                return
+            yield self.to_relay.popleft()
+
+    def send(self, kind: int, payload: bytes = b"") -> bool:
+        if self.closed:
+            return False
+        self.to_client.append((kind, bytes(payload)))
+        return True
+
+    def tick(self) -> bool:
+        return not self.closed
+
+    def close(self, reason="fermée", bye=False) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self.reason = reason
+        self.to_client.append((None, reason))
+
+
+class LocalClientLink:
+    """Liaison d'une session pi-sim vers la calculatrice de ce Pi, à travers
+    son relais (LocalPeer) : la même chose que WifiClientLink, sans réseau."""
+
+    def __init__(self, session: Session, peer: LocalPeer, log=print):
+        self.session, self.peer, self._log = session, peer, log
+        self.calc_up = False
+        self.flow_window = None
+        self.fast_outstanding = 0
+        self.always_active = False
+        session.fast_ready = self.fast_ready
+
+    def send(self, data: bytes) -> None:
+        if self.calc_up and not self.peer.closed:
+            if self.flow_window is not None and data[:2] == b"NM" and len(data) > 3 and data[3] == 3:
+                self.fast_outstanding += 1
+            self.peer.to_relay.append((secure.REC_DATA, bytes(data)))
+
+    def fast_ready(self) -> bool:
+        return self.flow_window is None or self.fast_outstanding < self.flow_window
+
+    @property
+    def queued_frames(self) -> int:
+        return self.fast_outstanding
+
+    def close_client(self) -> None:
+        pass                    # la calculatrice reste là : nouveau HELLO à sa prochaine app
+
+    def close(self) -> None:
+        if not self.peer.closed:
+            self.peer.to_relay.append((secure.REC_BYE, b""))
+            self.peer.close("pont fermé")
+
+    def describe(self) -> str:
+        return "calculatrice locale (relais)"
+
+    def poll(self) -> None:
+        while self.peer.to_client:
+            kind, data = self.peer.to_client.popleft()
+            if kind == secure.REC_DATA:
+                if self.calc_up:
+                    self.session.feed(data)
+            elif kind == secure.REC_CALC_UP:
+                self.calc_up = True
+                self.session.link_opened()
+            elif kind == secure.REC_CALC_DOWN:
+                if self.calc_up:
+                    self.calc_up = False
+                    self.session.link_closed()
+            elif kind == secure.REC_FLOW and len(data) >= 2:
+                self.flow_window = max(1, int.from_bytes(data[:2], "little"))
+            elif kind == secure.REC_CREDIT and len(data) >= 2:
+                self.fast_outstanding = max(0, self.fast_outstanding - int.from_bytes(data[:2], "little"))
+            elif kind is None:
+                if self.calc_up:
+                    self.calc_up = False
+                    self.session.link_closed()
+
+
+class Side:
+    """Une des deux calculatrices du pont."""
+
+    def __init__(self, label: str, session: Session, link):
+        self.label, self.session, self.link = label, session, link
+        self.last_state = 0.0       # dernier ÉTAT de Pong envoyé par cette calculatrice
+        session.set_fast_latest_only(PORT_GAME)
+
+    @property
+    def ready(self) -> bool:
+        return self.session.connected
+
+
+class Bridge:
+    """Pont entre la calculatrice de ce Pi (via relay, son RelayLink) et
+    celle d'un autre module (target, want_id ; pair_code : fonction qui rend
+    le code à 4 chiffres affiché chez l'autre, pour un premier appairage)."""
+
+    def __init__(self, relay, store: secure.PairStore, target=None, want_id: bytes = None, pair_code=None,
+                 transport="wifi", log=print, ble_connect=None, discover_timeout=3.0, retry_s=None,
+                 clock=time.monotonic):
+        from . import wireless
+        self.relay, self.store, self._log, self._clock = relay, store, log, clock
+        self.closed = False
+        self.transfers = 0
+        self.forwarded = {"chat": 0, "pong": 0}
+        self._busy = False
+        # Tests (tout dans un fil) : fait aussi avancer l'autre Pi pendant un transfert
+        self.extra_pump = None
+        hello = Hello(name=f"{store.name} (module)"[:32], window=WIRELESS_WINDOW,
+                      capabilities=CAP_CHAT | CAP_FILES | CAP_RELAY)
+        remote_session = Session(send_bytes=lambda data: self.remote_link.send(data),
+                                 close_link=lambda: self.remote_link.close_client(), log=self._log_remote,
+                                 hello=hello, clock=clock)
+        options = {} if retry_s is None else {"retry_s": retry_s}
+        self.remote_link = wireless.WifiClientLink(
+            remote_session, store, log=self._log_remote, target=target, want_id=want_id, pair_code=pair_code,
+            discover_timeout=discover_timeout, transport=transport, ble_connect=ble_connect, **options)
+        self.peer = LocalPeer(f"pont vers {store.name}", store.ident)
+        local_session = Session(send_bytes=lambda data: self.local_link.send(data),
+                                close_link=lambda: None, log=self._log_local,
+                                hello=Hello(name=f"{store.name} (module)"[:32], window=WIRELESS_WINDOW,
+                                            capabilities=CAP_CHAT | CAP_FILES | CAP_RELAY), clock=clock)
+        self.local_link = LocalClientLink(local_session, self.peer, log=log)
+        self.remote = Side("l'autre calculatrice", remote_session, self.remote_link)
+        self.local = Side("cette calculatrice", local_session, self.local_link)
+        self.pong_host = None
+        relay.server.ready.put(self.peer)       # le relais confie la calculatrice au pont
+        self._log("pont : en route vers l'autre module")
+
+    def _log_remote(self, message):
+        self._log(f"pont, autre module : {message}")
+
+    def _log_local(self, message):
+        self._log(f"pont, calculatrice locale : {message}")
+
+    # --- État ---
+
+    @property
+    def peer_name(self):
+        return self.remote_link.peer_name
+
+    @property
+    def connected(self) -> bool:
+        return self.remote_link.conn is not None
+
+    @property
+    def error(self):
+        return self.remote_link.error
+
+    def describe(self) -> str:
+        if self.error:
+            return f"pont : {self.error}"
+        if not self.connected:
+            return "pont : connexion à l'autre module…"
+        sides = ", ".join(f"{side.label} {'prête' if side.ready else 'absente'}" for side in (self.local, self.remote))
+        return f"pont avec « {self.peer_name} » ({sides})"
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self.remote_link.close()
+        self.local_link.close()
+        self._log("pont fermé")
+
+    # --- Boucle ---
+
+    def _pump_links(self) -> None:
+        self.remote_link.poll()
+        self.local_link.poll()
+        self.remote.session.tick()
+        self.local.session.tick()
+
+    def poll(self) -> None:
+        if self.closed or self._busy:
+            return
+        self._pump_links()
+        for side, other in ((self.local, self.remote), (self.remote, self.local)):
+            self._forward_normal(side, other)
+            self._forward_fast(side, other)
+
+    def _forward_normal(self, side: Side, other: Side) -> None:
+        while (message := side.session.receive_normal()) is not None:
+            port, data = message
+            if port != PORT_CHAT:
+                continue
+            text = data.decode("utf-8", errors="replace").strip()
+            if text.lower().startswith(SEND_COMMAND):
+                self._send_file(side, other, text[len(SEND_COMMAND):].strip())
+            elif text.lower() == HELP_COMMAND:
+                side.session.send_chat("[module] /envoyer NOM.py : copie ce script vers l'autre calculatrice")
+            elif other.ready:
+                other.session.send_normal(PORT_CHAT, data)
+                self.forwarded["chat"] += 1
+            else:
+                side.session.send_chat("[module] l'autre calculatrice n'a pas Discussion ouverte")
+
+    def _forward_fast(self, side: Side, other: Side) -> None:
+        now = self._clock()
+        while (message := side.session.receive_fast()) is not None:
+            port, data = message
+            if port != PORT_GAME or not data:
+                continue
+            if data[0] == STATE and len(data) >= STATE_SIZE:
+                host = self.pong_host
+                if host is None or (host is not side and now - host.last_state > HOST_TIMEOUT):
+                    self.pong_host = side
+                    self._log(f"Pong : {side.label} mène la partie")
+                if self.pong_host is side:
+                    side.last_state = now
+                    if other.ready:
+                        other.session.queue_fast(PORT_GAME, data)
+                        self.forwarded["pong"] += 1
+            elif data[0] == PADDLE and side is not self.pong_host and other.ready:
+                other.session.queue_fast(PORT_GAME, data)
+                self.forwarded["pong"] += 1
+
+    # --- Fichiers ---
+
+    def _send_file(self, source: Side, target: Side, name: str) -> None:
+        def say(side, text):
+            side.session.send_chat(("[module] " + text)[:CHAT_MAX])
+
+        if not files.script_name_ok(name):
+            say(source, "usage : /envoyer NOM.py (un script Python de cette calculatrice)")
+            return
+        if not target.ready:
+            say(source, "l'autre calculatrice doit avoir Discussion ou Fichiers ouvert")
+            return
+        self._busy = True
+        try:
+            def pump():
+                self.relay.poll()           # la calculatrice locale passe par le relais
+                self._pump_links()
+                if self.extra_pump is not None:
+                    self.extra_pump()
+
+            data = files.FileClient(source.session, pump).get(name)
+            files.FileClient(target.session, pump).send(name, data)
+            self.transfers += 1
+            say(source, f"{name} envoyé ({len(data)} octets)")
+            say(target, f"{name} reçu de l'autre calculatrice ({len(data)} octets)")
+            self._log(f"pont : {name} copié ({len(data)} octets)")
+        except files.FileError as error:
+            say(source, f"envoi de {name} impossible : {error}")
+        finally:
+            self._busy = False

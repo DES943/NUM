@@ -33,6 +33,8 @@ private:
   void frame();
   void receive(uint64_t now);
   void sendState(uint64_t now);
+  void sendPaddle(uint64_t now);
+  void receiveState(const uint8_t * message, uint64_t now);
   void interpolateRightPaddle(uint64_t now);
 
   Game m_game;
@@ -52,6 +54,9 @@ private:
   int m_rtt[k_rttSamples];
   int m_rttCount;
   int m_rttNext;
+  uint32_t m_lastHostTime;     // invité : heure de l'hôte, renvoyée en écho
+  uint64_t m_lastHostTimeAt;
+  uint64_t m_lastHostState;    // invité : dernier ÉTAT reçu (redevient hôte après 3 s)
 };
 
 }
