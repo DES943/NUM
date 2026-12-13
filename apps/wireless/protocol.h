@@ -27,6 +27,9 @@ constexpr uint8_t k_reqUnlink = 0x0A;
 constexpr uint8_t k_reqBluetooth = 0x0B;   // u8 : 1 marche, 0 arrêt
 constexpr uint8_t k_reqCode = 0x0C;        // 4 chiffres ASCII
 constexpr uint8_t k_reqPiState = 0x0D;     // état du Pi (température, CPU, mémoire…)
+constexpr uint8_t k_reqRestartWifi = 0x0E; // Wi-Fi du Pi bloqué : radio, interface, pilote, puce
+constexpr uint8_t k_reqReboot = 0x0F;      // calculatrice reliée au Pi en USB seulement
+constexpr uint8_t k_reqPowerOff = 0x10;    // idem : RÉSULTAT OK, puis le Pi s'éteint
 
 // Réponses
 constexpr uint8_t k_repStatus = 0x81;
@@ -50,6 +53,9 @@ constexpr uint8_t k_statusWifiControl = 1;
 constexpr uint8_t k_statusBluetooth = 2;
 constexpr uint8_t k_statusLinked = 4;
 constexpr uint8_t k_statusPeer = 8;
+constexpr uint8_t k_statusPower = 0x10;          // REDÉMARRER et ÉTEINDRE acceptés (liaison USB)
+constexpr uint8_t k_statusWifiStuck = 0x20;      // le gardien du Pi voit son Wi-Fi bloqué
+constexpr uint8_t k_statusRebootAdvised = 0x40;  // réparations épuisées : redémarrer le Pi
 constexpr uint8_t k_unknownByte = 255;
 
 constexpr size_t k_maxMessage = 255;

@@ -1650,10 +1650,13 @@ renvoie. Messages ≤ 255 octets.
 | BLUETOOTH | `0x0B` | u8 : 1 activer, 0 couper |
 | CODE | `0x0C` | 4 chiffres ASCII (appairage demandé par RELIER) |
 | ÉTAT DU PI ? | `0x0D` | — (réponse : ÉTAT DU PI ; redemandé toutes les 2 s par l'écran) |
+| REDÉMARRER LE WI-FI | `0x0E` | — (RÉSULTAT en cours, puis fait ou erreur, puis ÉTAT ; jusqu'à 4 étapes, `docs/sans-fil.md` §5.1) |
+| REDÉMARRER LE PI | `0x0F` | — (calculatrice reliée au Pi en USB seulement) |
+| ÉTEINDRE LE PI | `0x10` | — (idem ; RÉSULTAT fait, puis le Pi s'éteint) |
 
 | Réponse | Code | Contenu |
 |---|---|---|
-| ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
+| ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté, 4 arrêt et redémarrage du Pi acceptés, 5 Wi-Fi du Pi bloqué, 6 redémarrage du Pi conseillé), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
 | ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth), nom |
 | FIN DE LISTE | `0x83` | genre u8, nombre u8, erreur u8 (0 ou 1), texte de l'erreur |
 | RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu, 4 mot de passe demandé), texte |
@@ -1683,6 +1686,21 @@ renvoie. Messages ≤ 255 octets.
   après 15 s (80 s pour connecter, créer, relier).
 - Une demande faite avant que la session soit établie attend la
   connexion, puis part.
+- Les erreurs du Wi-Fi ne contiennent jamais le texte de nmcli (gardé dans
+  le journal de pi-sim) ; trois causes : mot de passe refusé, réseau
+  introuvable, Wi-Fi du Pi indisponible (`docs/sans-fil.md` §5.1).
+- REDÉMARRER et ÉTEINDRE LE PI : acceptés seulement par la session locale
+  du Pi quand sa calculatrice est branchée en USB (pi-sim lancé en `usb`,
+  `num-wifi` présent) et qu'aucun pair sans fil ne tient la session
+  (drapeau 4 de l'ÉTAT ; sinon RÉSULTAT erreur). Un pair sans fil (Mac,
+  autre module) ne parle jamais à ce service. pi-sim répond RÉSULTAT fait,
+  attend que la réponse parte (1 s), puis lance `sudo num-wifi
+  eteindre|redemarrer-pi` (`systemctl --no-block poweroff|reboot`) ;
+  systemd arrête num-link, qui envoie son BYE. La calculatrice affiche
+  « Pi en cours d'arrêt… », puis, une fois la session perdue, « Vous
+  pouvez débrancher le Pi » en conseillant d'attendre que la LED verte du
+  Pi soit éteinte. `PISIM_ARRET=simule` : essais avec le simulateur (la
+  session se ferme, rien ne s'éteint).
 
 ---
 

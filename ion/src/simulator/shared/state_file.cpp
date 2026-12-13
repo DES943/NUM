@@ -41,7 +41,8 @@ static inline bool load(FILE * f) {
   int c = 0;
   while ((c = getc(f)) != EOF) {
     Ion::Events::Event e = Ion::Events::Event(c);
-    if (e.isDefined() && e.isKeyboardEvent()) {
+    // NUM : 254 = pause du rejeu (scripts/sim-capture.py, events_keyboard.cpp)
+    if ((e.isDefined() && e.isKeyboardEvent()) || c == 254) {
       // Avoid pushing invalid events - useful when fuzzing
       journal->pushEvent(e);
     }

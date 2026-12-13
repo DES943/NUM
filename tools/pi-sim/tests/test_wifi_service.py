@@ -20,9 +20,13 @@ class FakeSession:
         self.sent.append(bytes(data))
         return True
 
+    def close(self):
+        self.connected = False
+
 
 class FakeRelay:
     peer = None
+    lent_to = None
 
 
 class FakeBridge:
@@ -99,7 +103,7 @@ def test_status_scan_connect_create(tmp_path):
     session.sent.clear()
     out = _ask(session, service, bytes([ws.REQ_CONNECT]) + "Voisin 5G".encode() + b"\0faux1234\0",
                lambda m: m[0] == ws.REP_RESULT and m[2] == ws.RESULT_ERROR)
-    assert b"mot de passe" in out[-1]
+    assert ws.display("Mot de passe refusé").encode() in out[-1]
     session.sent.clear()
     out = _ask(session, service, bytes([ws.REQ_CONNECT]) + "Voisin 5G".encode() + b"\0bonmotdepasse\0",
                lambda m: m[0] == ws.REP_STATUS)
@@ -244,3 +248,75 @@ def test_system_wifi_maps_password_needed(monkeypatch):
     with pytest.raises(ws.WifiError) as caught:
         ws.SystemWifi("/bin/true").connect("X", "")
     assert caught.value.need_password
+
+
+def _wait(service, condition, timeout=3):
+    end = time.monotonic() + timeout
+    while not condition():
+        service.poll()
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+def test_power_off_only_from_the_usb_calculator(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, "POWER_DELAY_S", 0.0)
+    # Pas de mode d'arrêt (Mac, Pi virtuel en TCP) : refusé, et pas proposé
+    session, service, _ = _service(tmp_path)
+    out = _ask(session, service, bytes([ws.REQ_STATUS]), lambda m: m[0] == ws.REP_STATUS)
+    assert not out[-1][4] & ws.STATUS_FLAG_POWER
+    out = _ask(session, service, bytes([ws.REQ_POWEROFF]), lambda m: m[0] == ws.REP_RESULT)
+    assert out[-1][2] == ws.RESULT_ERROR and service.wifi.powered == []
+    # Calculatrice en USB : accepté, réponse d'abord, arrêt ensuite
+    session, service, _ = _service(tmp_path / "usb", power="systeme")
+    out = _ask(session, service, bytes([ws.REQ_STATUS]), lambda m: m[0] == ws.REP_STATUS)
+    assert out[-1][4] & ws.STATUS_FLAG_POWER
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_POWEROFF]), lambda m: m[0] == ws.REP_RESULT)
+    assert out[-1][1:3] == bytes([ws.REQ_POWEROFF, ws.RESULT_OK])
+    assert ws.display("le Pi s'éteint").encode() in out[-1]
+    _wait(service, lambda: service.wifi.powered == ["eteindre"])
+    # Un pair sans fil tient la session : refusé
+    session, service, _ = _service(tmp_path / "pair", power="systeme")
+    service.relay.lent_to = "MacBook"
+    out = _ask(session, service, bytes([ws.REQ_REBOOT]), lambda m: m[0] == ws.REP_RESULT)
+    assert out[-1][2] == ws.RESULT_ERROR and b"USB" in out[-1] and service.wifi.powered == []
+
+
+def test_simulated_power_off_closes_the_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, "POWER_DELAY_S", 0.0)
+    session, service, _ = _service(tmp_path, power="simule")
+    out = _ask(session, service, bytes([ws.REQ_POWEROFF]), lambda m: m[0] == ws.REP_RESULT)
+    assert out[-1][2] == ws.RESULT_OK
+    _wait(service, lambda: not session.connected)
+    assert service.halted == "eteindre" and not service.power_allowed()
+
+
+def test_restart_wifi_and_stuck_flags(tmp_path):
+    session, service, _ = _service(tmp_path)
+    service.wifi.stuck = True
+    out = _ask(session, service, bytes([ws.REQ_STATUS]), lambda m: m[0] == ws.REP_STATUS)
+    assert out[-1][4] & ws.STATUS_FLAG_WIFI_STUCK and out[-1][1] == ws.MODE_NONE
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_CONNECT]) + b"Box-maison\0\0",
+               lambda m: m[0] == ws.REP_RESULT and m[2] == ws.RESULT_ERROR)
+    assert b"indisponible" in out[-1] and b"Hint" not in out[-1]
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_RESTART_WIFI]), lambda m: m[0] == ws.REP_STATUS)
+    assert any(m[0] == ws.REP_RESULT and m[2] == ws.RESULT_PENDING for m in out)
+    assert any(m[0] == ws.REP_RESULT and m[2] == ws.RESULT_OK and ws.display("revenu").encode() in m for m in out)
+    assert out[-1][1] == ws.MODE_CLIENT and not out[-1][4] & ws.STATUS_FLAG_WIFI_STUCK
+
+
+def test_system_wifi_keeps_nmcli_text_out_of_the_screen(monkeypatch):
+    import json
+    import subprocess as sp
+    answer = {"erreur": "Wi-Fi du Pi indisponible : essayez « Redémarrer le Wi-Fi du Pi »",
+              "cause": "indisponible", "detail": "nmcli connection up : Error: … Hint: use journalctl -xe"}
+    monkeypatch.setattr(ws.subprocess, "run", lambda argv, **kw: sp.CompletedProcess(argv, 1, json.dumps(answer), ""))
+    with pytest.raises(ws.WifiError) as caught:
+        ws.SystemWifi("/bin/true").connect("Livebox", "")
+    assert caught.value.cause == "indisponible" and "Hint" not in str(caught.value) and "Hint" in caught.value.detail
+    monkeypatch.setattr(ws.subprocess, "run", lambda argv, **kw: sp.CompletedProcess(argv, 1, "Traceback …", "x"))
+    with pytest.raises(ws.WifiError) as caught:
+        ws.SystemWifi("/bin/true").scan()
+    assert "Traceback" not in str(caught.value) and "indisponible" in str(caught.value)

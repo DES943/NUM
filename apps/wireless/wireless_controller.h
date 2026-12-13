@@ -44,16 +44,18 @@ public:
   void viewDidDisappear() override;
 
 private:
-  enum class Mode : uint8_t { Home, List, Password, Code, Message, Busy, PiState };
-  enum class Item : uint8_t { Connect, Create, Stop, Forget, Modules, Unlink, Bluetooth, PiState, Refresh };
+  enum class Mode : uint8_t { Home, List, Password, Code, Message, Busy, PiState, Confirm, Shutdown };
+  enum class Item : uint8_t { Connect, Create, Stop, Forget, Modules, Unlink, Bluetooth, PiState,
+                              RestartWifi, RebootPi, PowerOffPi, Refresh };
   static constexpr int k_maxEntries = 24;
-  static constexpr int k_maxItems = 9;
+  static constexpr int k_maxItems = 12;
   static constexpr uint64_t k_piStatePeriodMs = 2000;   // état du Pi redemandé
   static constexpr int k_listRows = 8;
   static constexpr int k_messageLines = 8;
   static constexpr uint64_t k_shortTimeoutMs = 15000;
   static constexpr uint64_t k_longTimeoutMs = 80000;
   static constexpr uint64_t k_codeTimeoutMs = 130000;
+  static constexpr uint64_t k_restartTimeoutMs = 250000;   // quatre étapes de réparation au plus
 
   bool fire() override;
   bool pairingNoticeReceived(const uint8_t * data, size_t length) override;
@@ -78,6 +80,9 @@ private:
   void renderInput();
   void renderMessage();
   void renderPiState();
+  void renderConfirm();
+  void renderShutdown();
+  void confirm();
   void askPiState();
   int wrap(const char * text, int firstLine, int maxLines, LinesView::Style style);
 
@@ -111,6 +116,8 @@ private:
   StartScreen m_start;
   PiState m_piState;
   uint64_t m_piStateAskedAt;
+  Item m_confirmItem;                // action à confirmer (Wi-Fi, redémarrage, arrêt du Pi)
+  bool m_shutdownLost;               // arrêt du Pi : liaison perdue, on peut débrancher
 };
 
 }

@@ -221,13 +221,28 @@ static Journal * sDestinationJournal = nullptr;
 void replayFrom(Journal * l) { sSourceJournal = l; }
 void logTo(Journal * l) { sDestinationJournal = l; }
 
+/* NUM : pseudo-touche « Pause » des captures (scripts/sim-capture.py) :
+ * pendant le rejeu, 500 ms d'événements normaux (liaison, minuteurs) avant
+ * la touche suivante, le temps qu'une réponse de pi-sim arrive. Code 254 :
+ * aucune touche ne le produit. */
+constexpr int k_replayPauseId = 254;
+constexpr uint64_t k_replayPauseMs = 500;
+static uint64_t sReplayPausedUntil = 0;
+
 Event getEvent(int * timeout) {
-  if (sSourceJournal != nullptr) {
+  if (sSourceJournal != nullptr && Timing::millis() >= sReplayPausedUntil) {
     if (sSourceJournal->isEmpty()) {
       sSourceJournal = nullptr;
     } else {
-      return sSourceJournal->popEvent();
+      Event replayed = sSourceJournal->popEvent();
+      if (replayed != Event(k_replayPauseId)) {
+        return replayed;
+      }
+      sReplayPausedUntil = Timing::millis() + k_replayPauseMs;
     }
+  }
+  if (sSourceJournal != nullptr && *timeout > static_cast<int>(k_replayPauseMs)) {
+    *timeout = k_replayPauseMs;    // revenir au rejeu à la fin de la pause
   }
   Event e = innerGetEvent(timeout);
   if (sDestinationJournal != nullptr) {

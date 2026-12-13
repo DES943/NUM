@@ -177,8 +177,16 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
                             return
                         time.sleep(BLUETOOTH_RETRY_S)   # bluetoothd pas encore prêt au démarrage
             threading.Thread(target=start_bluetooth, daemon=True, name="Bluetooth : démarrage").start()
-        service = WirelessService(session, relay, store, wifi=default_wifi(store.name), log=_log,
-                                  bluetooth=bluetooth)
+        wifi = default_wifi(store.name)
+        # Arrêt et redémarrage du Pi (Labo > Sans-fil) : seulement par la
+        # calculatrice branchée en USB sur ce Pi ; PISIM_ARRET=simule pour
+        # les essais avec le simulateur (la session se ferme, rien ne s'éteint)
+        power = None
+        if os.environ.get("PISIM_ARRET") == "simule":
+            power = "simule"
+        elif kind in ("usb", "ep0", "bulk") and wifi is not None and type(wifi).__name__ == "SystemWifi":
+            power = "systeme"
+        service = WirelessService(session, relay, store, wifi=wifi, log=_log, bluetooth=bluetooth, power=power)
         relay.services.append(service)
         if getattr(args, "relier", None):
             _start_bridge(service, args)

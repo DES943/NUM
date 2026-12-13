@@ -43,6 +43,9 @@ REQ_UNLINK = 0x0A
 REQ_BLUETOOTH = 0x0B     # u8 : 1 marche, 0 arrêt
 REQ_CODE = 0x0C          # 4 chiffres ASCII (appairage avec un module)
 REQ_PI_STATE = 0x0D      # réponse : pi_status.REP_PI_STATE (0x86)
+REQ_RESTART_WIFI = 0x0E  # Wi-Fi bloqué : radio, interface, pilote, puce (num-wifi redemarrer-wifi)
+REQ_REBOOT = 0x0F        # calculatrice en USB seulement
+REQ_POWEROFF = 0x10      # calculatrice en USB seulement : RÉSULTAT OK, puis arrêt du Pi
 
 # Réponses (Pi -> calculatrice)
 REP_STATUS = 0x81
@@ -55,6 +58,9 @@ MODE_NONE, MODE_CLIENT, MODE_AP, MODE_UNAVAILABLE = 0, 1, 2, 3
 LIST_NETWORKS, LIST_KNOWN, LIST_MODULES = 0, 1, 2
 ENTRY_SECURED, ENTRY_ACTIVE, ENTRY_KNOWN, ENTRY_BLUETOOTH = 1, 2, 4, 8
 STATUS_FLAG_WIFI_CONTROL, STATUS_FLAG_BLUETOOTH, STATUS_FLAG_LINKED, STATUS_FLAG_PEER = 1, 2, 4, 8
+STATUS_FLAG_POWER = 0x10            # REDÉMARRER et ÉTEINDRE acceptés (calculatrice en USB sur ce Pi)
+STATUS_FLAG_WIFI_STUCK = 0x20       # le gardien voit le Wi-Fi bloqué (docs/sans-fil.md §5.1)
+STATUS_FLAG_REBOOT_ADVISED = 0x40   # réparations épuisées : redémarrer le Pi
 RESULT_OK, RESULT_ERROR, RESULT_PENDING, RESULT_CODE = 0, 1, 2, 3
 RESULT_PASSWORD = 4      # CONNECTER : réseau protégé sans profil utilisable, demander le mot de passe
 
@@ -62,6 +68,9 @@ MAX_ENTRIES = 24
 TEXT_MAX = 200
 CODE_TIMEOUT = 120.0
 NUM_WIFI = "/usr/local/sbin/num-wifi"
+POWER_DELAY_S = 1.0      # la réponse part avant l'arrêt
+POWER_REFUSED = "Arrêt et redémarrage du Pi : seulement depuis la calculatrice reliée au Pi en USB"
+UNAVAILABLE_TEXT = "Wi-Fi du Pi indisponible : essayez « Redémarrer le Wi-Fi du Pi »"
 
 
 def display(text: str) -> str:
@@ -107,9 +116,15 @@ def encode_created(name, password, address) -> bytes:
 # --- Wi-Fi : le vrai (num-wifi) ou simulé ---
 
 class WifiError(Exception):
-    def __init__(self, message="", need_password=False):
+    """message : pour la calculatrice ; detail : pour le journal seulement
+    (texte de nmcli, sortie illisible…) ; cause : mot_de_passe, introuvable,
+    indisponible (num-wifi)."""
+
+    def __init__(self, message="", need_password=False, cause=None, detail=None):
         super().__init__(message)
         self.need_password = need_password
+        self.cause = cause
+        self.detail = detail
 
 
 class SystemWifi:
@@ -129,15 +144,18 @@ class SystemWifi:
         try:
             out = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise WifiError(f"num-wifi : {error}")
+            raise WifiError(UNAVAILABLE_TEXT, cause="indisponible", detail=f"num-wifi {args[0]} : {error}")
         try:
             result = json.loads(out.stdout or "{}")
         except ValueError:
-            raise WifiError((out.stderr or out.stdout or "num-wifi : réponse illisible").strip()[-TEXT_MAX:])
+            raise WifiError(UNAVAILABLE_TEXT, cause="indisponible",
+                            detail=(out.stderr or out.stdout or "réponse illisible").strip()[-TEXT_MAX:])
         if isinstance(result, dict) and result.get("erreur"):
-            raise WifiError(result["erreur"], need_password=bool(result.get("mot_de_passe_requis")))
+            raise WifiError(result["erreur"], need_password=bool(result.get("mot_de_passe_requis")),
+                            cause=result.get("cause"), detail=result.get("detail"))
         if out.returncode != 0:
-            raise WifiError((out.stderr or "num-wifi : erreur").strip()[-TEXT_MAX:])
+            raise WifiError(UNAVAILABLE_TEXT, cause="indisponible",
+                            detail=(out.stderr or "num-wifi : erreur").strip()[-TEXT_MAX:])
         return result
 
     def status(self):
@@ -161,6 +179,13 @@ class SystemWifi:
     def stop(self):
         return self._run("arreter", timeout=30)
 
+    def restart(self):
+        return self._run("redemarrer-wifi", timeout=240)
+
+    def power(self, action):
+        """redemarrer-pi ou eteindre (systemctl --no-block : rend la main)."""
+        return self._run(action, timeout=20)
+
 
 class SimulatedWifi:
     """Wi-Fi imaginaire (Mac, simulateur, tests) : quelques réseaux ; un
@@ -174,8 +199,12 @@ class SimulatedWifi:
         self.changed = set()        # réseaux dont le mot de passe a changé depuis (essais)
         self.password = None
         self.delay = 0.3
+        self.stuck = False          # essais : puce bloquée (réparée par restart)
+        self.powered = []           # essais : redemarrer-pi, eteindre demandés
 
     def status(self):
+        if self.stuck:
+            return {"mode": "aucun", "nom": self.name, "garde": {"etat": "bloque", "cause": "simulé"}}
         if self.mode == "point d'accès":
             return {"mode": self.mode, "nom": self.name, "reseau": self.name, "adresse": "10.42.0.1", "clients": 0}
         if self.mode == "client":
@@ -195,6 +224,8 @@ class SimulatedWifi:
 
     def connect(self, ssid, password):
         time.sleep(self.delay)
+        if self.stuck:
+            raise WifiError(UNAVAILABLE_TEXT, cause="indisponible", detail="simulé : puce bloquée")
         secured = {"Café du coin": False}.get(ssid, True)
         if not password and secured:
             if ssid not in self.known_networks:
@@ -203,7 +234,7 @@ class SimulatedWifi:
                 raise WifiError(f"« {ssid} » : le mot de passe enregistré sur le Pi ne marche plus, le retaper",
                                 need_password=True)
         elif password and (len(password) < 8 or password.startswith("faux")):
-            raise WifiError("connexion impossible : mot de passe, ou réseau hors de portée")
+            raise WifiError(f"Mot de passe refusé par « {ssid} »", cause="mot_de_passe")
         if password:
             self.changed.discard(ssid)      # nouveau profil (le simulé ne garde pas le mot de passe)
         self.mode, self.network = "client", ssid
@@ -230,6 +261,17 @@ class SimulatedWifi:
         self.network = self.known_networks[0] if self.known_networks else ""
         return {"arrete": was}
 
+    def restart(self):
+        time.sleep(self.delay)
+        self.stuck = False
+        result = self.status()
+        result["etape"] = "pilote brcmfmac rechargé (simulé)"
+        return result
+
+    def power(self, action):
+        self.powered.append(action)
+        return {"action": action}
+
 
 def default_wifi(name: str):
     """num-wifi sur le Pi ; PISIM_WIFI=simule (ou hors Linux) : simulé ;
@@ -253,8 +295,14 @@ class WirelessService:
     vers un autre module (tests : remplaçable)."""
 
     def __init__(self, session, relay, store, wifi=None, log=print, discover=None, make_bridge=None,
-                 bluetooth=None, ble_scan=None):
+                 bluetooth=None, ble_scan=None, power=None):
+        """power : None (arrêt refusé), "systeme" (Pi relié à la calculatrice
+        en USB : num-wifi redemarrer-pi / eteindre) ou "simule" (essais,
+        simulateur : la session se ferme comme à l'arrêt)."""
         self.session, self.relay, self.store, self.wifi, self._log = session, relay, store, wifi, log
+        self.power = power
+        self.halting = None                 # (action, quand) : arrêt demandé, réponse en route
+        self.halted = None                  # action lancée
         self._discover = discover
         self._ble_scan = ble_scan           # tests : remplace ble.scan
         self.ble_modules = set()            # noms vus en Bluetooth seulement
@@ -286,6 +334,9 @@ class WirelessService:
             elif self.bridge.connected and not getattr(self.bridge, "reported", False):
                 self.bridge.reported = True
                 self._reply(encode_result(REQ_LINK, RESULT_OK, f"relié à « {self.bridge.peer_name} »"))
+        if self.halting is not None and self._outbox.empty() and not self._pending \
+                and time.monotonic() >= self.halting[1]:
+            self._halt(self.halting[0])
         # Le canal 2 garde 4 messages en file : le reste attend ici
         while self._pending or not self._outbox.empty():
             if not self._pending:
@@ -309,6 +360,7 @@ class WirelessService:
             REQ_STATUS: self._status, REQ_SCAN: self._scan, REQ_CONNECT: self._connect, REQ_FORGET: self._forget,
             REQ_CREATE: self._create, REQ_STOP: self._stop, REQ_KNOWN: self._known, REQ_MODULES: self._modules,
             REQ_LINK: self._link, REQ_UNLINK: self._unlink, REQ_BLUETOOTH: self._bluetooth, REQ_CODE: self._code_typed,
+            REQ_RESTART_WIFI: self._restart_wifi, REQ_REBOOT: self._power_request, REQ_POWEROFF: self._power_request,
         }
         if request == REQ_PI_STATE:
             # vcgencmd prend quelques ms : hors de la boucle, sans bloquer les autres demandes
@@ -317,6 +369,9 @@ class WirelessService:
         handler = handlers.get(request)
         if handler is None:
             self._reply(encode_result(request, RESULT_ERROR, "demande inconnue (pi-sim trop ancien ?)"))
+            return
+        if request in (REQ_REBOOT, REQ_POWEROFF):
+            self._power_request(request)
             return
         if request in (REQ_STATUS, REQ_LINK, REQ_UNLINK, REQ_BLUETOOTH, REQ_CODE):
             handler(body)                   # rapide (ou lance son propre fil)
@@ -331,6 +386,8 @@ class WirelessService:
         try:
             handler(body)
         except WifiError as error:
+            if error.detail:                # texte de nmcli : journal seulement, jamais l'écran
+                self._log(f"sans-fil : {request:#x} : {error} ({error.detail})")
             kind = {REQ_SCAN: LIST_NETWORKS, REQ_KNOWN: LIST_KNOWN, REQ_MODULES: LIST_MODULES}.get(request)
             if kind is not None:
                 self._reply(encode_end(kind, 0, str(error)))
@@ -340,7 +397,7 @@ class WirelessService:
                 self._reply(encode_result(request, RESULT_ERROR, str(error)))
         except Exception as error:          # jamais de fil mort sans réponse
             self._log(f"sans-fil : {request:#x} : {error!r}")
-            self._reply(encode_result(request, RESULT_ERROR, f"erreur : {error}"))
+            self._reply(encode_result(request, RESULT_ERROR, "erreur inattendue sur le Pi (num journal)"))
         finally:
             self._busy.release()
 
@@ -378,6 +435,13 @@ class WirelessService:
         if self.wifi is None:
             mode = MODE_UNAVAILABLE
         flags = STATUS_FLAG_WIFI_CONTROL if self.wifi is not None else 0
+        if self.power_allowed():
+            flags |= STATUS_FLAG_POWER
+        guard = state.get("garde") or {}
+        if guard.get("etat") == "bloque":
+            flags |= STATUS_FLAG_WIFI_STUCK
+            if guard.get("conseil") == "redemarrer-pi":
+                flags |= STATUS_FLAG_REBOOT_ADVISED
         if self.bluetooth is not None and self.bluetooth.active:
             flags |= STATUS_FLAG_BLUETOOTH
         peer = ""
@@ -446,6 +510,58 @@ class WirelessService:
         self._reply(encode_result(REQ_STOP, RESULT_OK, "réseau du Pi coupé" if result.get("arrete")
                                   else "pas de réseau du Pi actif"))
         self._reply(self.status_payload())
+
+    def _restart_wifi(self, body):
+        self._reply(encode_result(REQ_RESTART_WIFI, RESULT_PENDING,
+                                  "redémarrage du Wi-Fi du Pi (jusqu'à 3 minutes)…"))
+        result = self._need_wifi().restart()
+        step = result.get("etape") or "Wi-Fi redémarré"
+        self._log(f"sans-fil : Wi-Fi du Pi redémarré depuis la calculatrice ({step})")
+        where = f", connecté à « {result['reseau']} »" if result.get("mode") == "client" and result.get("reseau") else ""
+        self._reply(encode_result(REQ_RESTART_WIFI, RESULT_OK, f"Wi-Fi du Pi revenu ({step}){where}"))
+        self._reply(self.status_payload())
+
+    # --- Arrêt du Pi : calculatrice reliée en USB seulement ---
+
+    def power_allowed(self) -> bool:
+        """Seule la calculatrice branchée en USB sur ce Pi peut l'arrêter :
+        jamais un pair sans fil (Mac, autre module), ni pendant qu'un pair
+        tient la session de la calculatrice."""
+        if self.power not in ("systeme", "simule") or self.halted is not None:
+            return False
+        if self.power == "systeme" and not hasattr(self.wifi, "power"):
+            return False
+        return self.relay is None or self.relay.lent_to is None
+
+    def _power_request(self, request):
+        action = "eteindre" if request == REQ_POWEROFF else "redemarrer-pi"
+        if not self.power_allowed():
+            self._reply(encode_result(request, RESULT_ERROR, POWER_REFUSED))
+            return
+        if self.halting is not None:
+            return                          # déjà en route (OK pressé deux fois)
+        text = ("le Pi s'éteint" if action == "eteindre"
+                else "le Pi redémarre : Labo > Sans-fil le retrouvera dans 30 s environ")
+        self._log(f"sans-fil : {text} (demandé par la calculatrice)")
+        self._reply(encode_result(request, RESULT_OK, text))
+        self.halting = (action, time.monotonic() + POWER_DELAY_S)
+
+    def _halt(self, action):
+        self.halting = None
+        self.halted = action
+        if self.power == "simule":
+            self._log(f"sans-fil : {action} simulé : session fermée comme à l'arrêt")
+            if self.wifi is not None and hasattr(self.wifi, "power"):
+                self.wifi.power(action)
+            self.session.close()
+            return
+        try:
+            self.wifi.power(action)         # systemd arrête num-link : BYE, puis arrêt
+        except WifiError as error:
+            self.halted = None
+            self._log(f"sans-fil : {action} impossible ({error}; {error.detail or ''})")
+            self._reply(encode_result(REQ_POWEROFF if action == "eteindre" else REQ_REBOOT, RESULT_ERROR,
+                                      "Le Pi a refusé de s'arrêter (num journal)"))
 
     # --- Modules NUM voisins (docs/sans-fil.md §8) ---
 

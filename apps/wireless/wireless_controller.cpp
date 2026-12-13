@@ -139,7 +139,9 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_wasConnected(false),
   m_noAnswer(false),
   m_start(StartScreen::Home),
-  m_piStateAskedAt(0)
+  m_piStateAskedAt(0),
+  m_confirmItem(Item::Refresh),
+  m_shutdownLost(false)
 {
   m_status.valid = false;
   m_piState.valid = false;
@@ -264,6 +266,14 @@ int WirelessController::items(Item * out) const {
   }
   out[n++] = Item::Bluetooth;
   out[n++] = Item::PiState;
+  if (m_status.valid && (m_status.flags & k_statusWifiControl)) {
+    out[n++] = Item::RestartWifi;
+  }
+  if (m_status.valid && (m_status.flags & k_statusPower)) {
+    // Proposés seulement à la calculatrice reliée au Pi en USB
+    out[n++] = Item::RebootPi;
+    out[n++] = Item::PowerOffPi;
+  }
   out[n++] = Item::Refresh;
   return n;
 }
@@ -297,9 +307,32 @@ void WirelessController::choose() {
       setMode(Mode::PiState);
       askPiState();
       return;
+    case Item::RestartWifi:
+    case Item::RebootPi:
+    case Item::PowerOffPi:
+      m_confirmItem = list[m_selection];
+      setMode(Mode::Confirm);
+      return;
     case Item::Refresh:
       sendSimple(k_reqStatus);
       render();
+      return;
+  }
+}
+
+void WirelessController::confirm() {
+  switch (m_confirmItem) {
+    case Item::RestartWifi:
+      if (sendSimple(k_reqRestartWifi, k_restartTimeoutMs)) { setMode(Mode::Busy); }
+      return;
+    case Item::RebootPi:
+      if (sendSimple(k_reqReboot)) { setMode(Mode::Busy); }
+      return;
+    case Item::PowerOffPi:
+      if (sendSimple(k_reqPowerOff)) { setMode(Mode::Busy); }
+      return;
+    default:
+      setMode(Mode::Home);
       return;
   }
 }
@@ -489,6 +522,19 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
         return true;
       }
       return false;
+    case Mode::Confirm:
+      if (ok) {
+        confirm();
+        return true;
+      }
+      if (event == Ion::Events::Back) {
+        setMode(Mode::Home);
+        return true;
+      }
+      return false;
+    case Mode::Shutdown:
+      // Rien à faire ici : Retour ramène au Labo, Home à l'accueil
+      return !(event == Ion::Events::Back || event == Ion::Events::Home || event == Ion::Events::OnOff);
   }
   return false;
 }
@@ -612,6 +658,13 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
         strlcat(text, "\n", sizeof(text));
         strlcat(text, I18n::translate(I18n::Message::WirelessLinkedHint2), sizeof(text));
       }
+      if (request == k_reqPowerOff && status == ResultStatus::Ok) {
+        // Le Pi s'éteint : « débranchez » une fois la liaison perdue
+        m_waitingFor = 0;
+        m_shutdownLost = false;
+        setMode(Mode::Shutdown);
+        break;
+      }
       if (request == k_reqBluetooth && status == ResultStatus::Ok) {
         m_waitingFor = 0;
         setMode(Mode::Home);     // l'ÉTAT qui suit dit le nouvel état
@@ -666,7 +719,9 @@ void WirelessController::update() {
     m_status.valid = false;
     m_waitingFor = 0;
     wipeDeferred();
-    if (m_mode != Mode::Message) {
+    if (m_mode == Mode::Shutdown) {
+      m_shutdownLost = true;       // pi-sim s'est arrêté (BYE) : le Pi finit de s'éteindre
+    } else if (m_mode != Mode::Message) {
       setMode(Mode::Home);
     }
   }
@@ -676,7 +731,7 @@ void WirelessController::update() {
     askPiState();
   }
   if (m_waitingFor != 0 && now - m_waitingSince > m_timeoutMs) {
-    bool statusOnly = m_waitingFor == k_reqStatus;
+    bool statusOnly = m_waitingFor == k_reqStatus || m_mode == Mode::Shutdown;
     m_waitingFor = 0;
     m_noAnswer = true;
     if (!statusOnly) {
@@ -738,6 +793,8 @@ void WirelessController::render() {
     case Mode::Message:
     case Mode::Busy: renderMessage(); break;
     case Mode::PiState: renderPiState(); break;
+    case Mode::Confirm: renderConfirm(); break;
+    case Mode::Shutdown: renderShutdown(); break;
   }
 }
 
@@ -791,11 +848,18 @@ void WirelessController::renderHome() {
     }
     m_view.setLine(1, line);
     line[0] = 0;
-    if (m_status.address[0] != 0) {
-      strlcpy(line, I18n::translate(I18n::Message::WirelessAddress), k_size);
-      strlcat(line, m_status.address, k_size);
+    if (m_status.flags & k_statusWifiStuck) {
+      // Le gardien du Pi répare ; s'il a tout essayé, redémarrer le Pi
+      m_view.setLine(2, I18n::translate((m_status.flags & k_statusRebootAdvised) ? I18n::Message::WirelessWifiStuckReboot
+                                                                                 : I18n::Message::WirelessWifiStuck),
+                     LinesView::Style::Error);
+    } else {
+      if (m_status.address[0] != 0) {
+        strlcpy(line, I18n::translate(I18n::Message::WirelessAddress), k_size);
+        strlcat(line, m_status.address, k_size);
+      }
+      m_view.setLine(2, line, LinesView::Style::Dim);
     }
-    m_view.setLine(2, line, LinesView::Style::Dim);
     if (m_status.flags & k_statusLinked) {
       strlcpy(line, I18n::translate(I18n::Message::WirelessLinked), k_size);
       strlcat(line, m_status.peer, k_size);
@@ -842,6 +906,9 @@ void WirelessController::renderHome() {
                                                      : I18n::Message::WirelessBluetoothEnable;
         break;
       case Item::PiState: label = I18n::Message::WirelessPiState; break;
+      case Item::RestartWifi: label = I18n::Message::WirelessRestartWifi; break;
+      case Item::RebootPi: label = I18n::Message::WirelessRebootPi; break;
+      case Item::PowerOffPi: label = I18n::Message::WirelessPowerOffPi; break;
       case Item::Refresh: label = I18n::Message::WirelessRefresh; break;
     }
     m_view.setLine(k_firstItemLine + i, I18n::translate(label),
@@ -957,6 +1024,43 @@ void WirelessController::renderInput() {
   }
   m_view.setLine(11, I18n::translate(password ? I18n::Message::WirelessPasswordKeys : I18n::Message::WirelessCodeKeys),
                  LinesView::Style::Dim);
+}
+
+void WirelessController::renderConfirm() {
+  I18n::Message title = I18n::Message::WirelessConfirmRestartWifi;
+  I18n::Message text = I18n::Message::WirelessConfirmRestartWifiText;
+  if (m_confirmItem == Item::RebootPi) {
+    title = I18n::Message::WirelessConfirmReboot;
+    text = I18n::Message::WirelessConfirmRebootText;
+  } else if (m_confirmItem == Item::PowerOffPi) {
+    title = I18n::Message::WirelessConfirmPowerOff;
+    text = I18n::Message::WirelessConfirmPowerOffText;
+  }
+  m_view.setLine(0, I18n::translate(title), LinesView::Style::Title);
+  int next = wrap(I18n::translate(text), 2, 9, LinesView::Style::Text);
+  m_view.setLine(1, "");
+  while (next < 11) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessConfirmKeys), LinesView::Style::Dim);
+}
+
+void WirelessController::renderShutdown() {
+  m_view.setLine(0, I18n::translate(I18n::Message::WirelessShutdownTitle), LinesView::Style::Title);
+  m_view.setLine(1, "");
+  int next;
+  if (!m_shutdownLost) {
+    m_view.setLine(2, I18n::translate(I18n::Message::WirelessShutdownRunning));
+    next = wrap(I18n::translate(I18n::Message::WirelessShutdownWait), 4, 9, LinesView::Style::Dim);
+  } else {
+    m_view.setLine(2, I18n::translate(I18n::Message::WirelessShutdownDone));
+    next = wrap(I18n::translate(I18n::Message::WirelessShutdownLed), 4, 9, LinesView::Style::Text);
+  }
+  m_view.setLine(3, "");
+  while (next < 11) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessShutdownKeys), LinesView::Style::Dim);
 }
 
 void WirelessController::renderMessage() {

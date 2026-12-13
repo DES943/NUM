@@ -30,6 +30,9 @@ KEYS = {
     "Four": 36, "Five": 37, "Six": 38, "Multiplication": 39, "Division": 40,
     "One": 42, "Two": 43, "Three": 44, "Plus": 45, "Minus": 46,
     "Zero": 48, "Dot": 49, "EE": 50, "Ans": 51, "EXE": 52,
+    # Pas une touche : 500 ms d'attente pendant le rejeu (réponse de pi-sim),
+    # ion/src/shared/events_keyboard.cpp
+    "Pause": 254,
 }
 DIGITS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
 
