@@ -99,9 +99,10 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [ ] **App YouTube** — à étudier, en particulier les conditions d'utilisation de YouTube.
 
 ### Idées (après les essais réels)
-- [ ] Écran d'état du Pi dans le Labo (température, CPU, mémoire, throttling, version de pi-sim).
-- [ ] Heure du Pi envoyée à la calculatrice ; nom NUM-xxxx dans À propos.
-- [ ] Démarrage < 10 s mesuré (`systemd-analyze`), système en lecture seule.
+- [x] **État du Pi** (partie F) — fait, testé sur le simulateur : Labo > Sans-fil > État du Pi (température, CPU, charge, mémoire, pi-sim, alimentation et chauffe, allumé depuis, version, modèle), redemandé toutes les 2 s (port 6, `0x0D`/`0x86`). À voir sur le vrai Pi.
+- [x] **Heure et nom du Pi** (partie F) — fait : message de contrôle MODULE (`0x19`) à chaque session ; la calculatrice règle son horloge et affiche `NUM-xxxx` dans À propos > Module NUM et le Diagnostic du Labo.
+- [x] **Démarrage rapide** (partie F) — fait, à mesurer sur le Pi (`num demarrage`) : sondages des vidéos gardés sur le disque (plus aucune vidéo décodée avant l'USB), `--demarrage-rapide` coupe cloud-init, les services inutiles et apt automatique, noyau en `quiet`.
+- [x] **Lecture seule** (partie F) — étudié (`docs/pi.md` §9) : overlayfs seul déconseillé (appairages et réseaux perdus, mémoire) ; racine en lecture seule + partition `/data` si besoin. `num lecture-seule` donne l'état.
 - [ ] `/envoyer` entre calculatrices sans bloquer le pont ; liste des pairs dans le Labo.
 
 ### P8 — Plus tard
