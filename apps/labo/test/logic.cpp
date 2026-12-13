@@ -121,7 +121,8 @@ QUIZ_CASE(labo_menu_tabs) {
   quiz_assert(menu.selected() == Entry::WirelessNetworks);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::WirelessModules);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::WirelessBluetooth);
-  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Wireless)) == 3);
+  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::WirelessPiState);
+  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Wireless)) == 4);
   menu.nextTab(1);
   quiz_assert(menu.selected() == Entry::Diagnostic);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Flash);

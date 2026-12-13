@@ -20,6 +20,7 @@ static I18n::Message EntryName(Entry entry) {
     case Entry::WirelessNetworks: return I18n::Message::LaboWirelessNetworks;
     case Entry::WirelessModules: return I18n::Message::LaboWirelessModules;
     case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetooth;
+    case Entry::WirelessPiState: return I18n::Message::LaboWirelessPiState;
   }
   return I18n::Message::LaboDiagnostic;
 }
@@ -37,6 +38,7 @@ static I18n::Message EntryHelp(Entry entry) {
     case Entry::WirelessNetworks: return I18n::Message::LaboWirelessNetworksHelp;
     case Entry::WirelessModules: return I18n::Message::LaboWirelessModulesHelp;
     case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetoothHelp;
+    case Entry::WirelessPiState: return I18n::Message::LaboWirelessPiStateHelp;
     case Entry::ChatGPT: return I18n::Message::LaboChatGPTHelp;
     case Entry::YouTube: return I18n::Message::LaboYouTubeHelp;
   }

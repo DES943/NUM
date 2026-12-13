@@ -62,3 +62,39 @@ QUIZ_CASE(wireless_requests) {
   quiz_assert(PasswordLooksValid("", false));
   quiz_assert(!PasswordLooksValid("mot\x01passe", true));
 }
+
+QUIZ_CASE(wireless_pi_state) {
+  // Mêmes valeurs que tools/pi-sim/tests/test_pi_status.py
+  const uint8_t message[] = {k_repPiState, 0xE3, 0x01, 20, 0x9F, 0x01, 0xAA, 0x00, 95, 0,
+                             0x00, 0x00, 0x05, 0x00, 0x58, 0x1D, 0x00, 0x00, 41, 0,
+                             'a', 'b', 'c', 0, 'P', 'i', 0, 'N', 'U', 'M', '-', '2', '4', '2', '3', 0};
+  PiState state;
+  quiz_assert(ParsePiState(message, sizeof(message), &state));
+  quiz_assert(state.temperatureTenths == 483 && state.cpu == 20);
+  quiz_assert(state.memoryTotal == 415 && state.memoryAvailable == 170 && state.pisimMemory == 95);
+  quiz_assert(state.throttled == 0x50000 && state.uptime == 7512 && state.loadHundredths == 41);
+  quiz_assert((state.throttled & k_underVoltagePast) && (state.throttled & k_slowedPast));
+  quiz_assert(!(state.throttled & (k_underVoltageNow | k_slowedNow)));
+  quiz_assert(strcmp(state.version, "abc") == 0 && strcmp(state.model, "Pi") == 0);
+  quiz_assert(strcmp(state.name, "NUM-2423") == 0);
+  quiz_assert(!ParsePiState(message, 19, &state));
+
+  char text[32] = "";
+  AppendDecimal(text, sizeof(text), 483, 1);
+  quiz_assert(strcmp(text, "48,3") == 0);
+  text[0] = 0;
+  AppendDecimal(text, sizeof(text), -25, 1);
+  quiz_assert(strcmp(text, "-2,5") == 0);
+  text[0] = 0;
+  AppendDecimal(text, sizeof(text), 41, 2);
+  quiz_assert(strcmp(text, "0,41") == 0);
+  text[0] = 0;
+  AppendDuration(text, sizeof(text), 7512);
+  quiz_assert(strcmp(text, "2 h 05") == 0);
+  text[0] = 0;
+  AppendDuration(text, sizeof(text), 3 * 86400 + 4 * 3600 + 59);
+  quiz_assert(strcmp(text, "3 j 4 h") == 0);
+  text[0] = 0;
+  AppendDuration(text, sizeof(text), 720);
+  quiz_assert(strcmp(text, "12 min") == 0);
+}

@@ -26,6 +26,7 @@ constexpr uint8_t k_reqLink = 0x09;        // drapeaux u8 (bit 0 Bluetooth), nom
 constexpr uint8_t k_reqUnlink = 0x0A;
 constexpr uint8_t k_reqBluetooth = 0x0B;   // u8 : 1 marche, 0 arrêt
 constexpr uint8_t k_reqCode = 0x0C;        // 4 chiffres ASCII
+constexpr uint8_t k_reqPiState = 0x0D;     // état du Pi (température, CPU, mémoire…)
 
 // Réponses
 constexpr uint8_t k_repStatus = 0x81;
@@ -33,6 +34,7 @@ constexpr uint8_t k_repEntry = 0x82;
 constexpr uint8_t k_repEnd = 0x83;
 constexpr uint8_t k_repResult = 0x84;
 constexpr uint8_t k_repCreated = 0x85;
+constexpr uint8_t k_repPiState = 0x86;
 
 enum class WifiMode : uint8_t { None = 0, Client = 1, AccessPoint = 2, Unavailable = 3 };
 enum class ListKind : uint8_t { Networks = 0, Known = 1, Modules = 2 };
@@ -167,6 +169,123 @@ inline bool ParseCreated(const uint8_t * data, size_t length, char * name, size_
   ReadString(data, length, &offset, password, passwordSize);
   ReadString(data, length, &offset, address, addressSize);
   return true;
+}
+
+/* ÉTAT DU PI (0x86, pisim/pi_status.py) : température i16 (dixièmes de °C),
+ * CPU u8 (%), mémoire totale, disponible et de pi-sim u16 (Mo), throttling
+ * u32 (vcgencmd get_throttled), allumé depuis u32 (s), charge u16
+ * (centièmes), puis version\0, modèle\0, nom\0. */
+constexpr int16_t k_unknownTemperature = 0x7FFF;
+constexpr uint16_t k_unknownU16 = 0xFFFF;
+constexpr uint32_t k_unknownU32 = 0xFFFFFFFF;
+// Bits du throttling : maintenant (0-3), depuis le démarrage (16-19)
+constexpr uint32_t k_underVoltageNow = 1u << 0;
+constexpr uint32_t k_slowedNow = (1u << 1) | (1u << 2) | (1u << 3);
+constexpr uint32_t k_underVoltagePast = 1u << 16;
+constexpr uint32_t k_slowedPast = (1u << 17) | (1u << 18) | (1u << 19);
+
+struct PiState {
+  bool valid;
+  int16_t temperatureTenths;
+  uint8_t cpu;
+  uint16_t memoryTotal;
+  uint16_t memoryAvailable;
+  uint16_t pisimMemory;
+  uint32_t throttled;
+  uint32_t uptime;
+  uint16_t loadHundredths;
+  char version[49];
+  char model[49];
+  char name[17];
+};
+
+inline uint16_t ReadU16(const uint8_t * p) { return p[0] | (p[1] << 8); }
+inline uint32_t ReadU32(const uint8_t * p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+inline bool ParsePiState(const uint8_t * data, size_t length, PiState * state) {
+  if (length < 20 || data[0] != k_repPiState) {
+    return false;
+  }
+  state->valid = true;
+  state->temperatureTenths = static_cast<int16_t>(ReadU16(data + 1));
+  state->cpu = data[3];
+  state->memoryTotal = ReadU16(data + 4);
+  state->memoryAvailable = ReadU16(data + 6);
+  state->pisimMemory = ReadU16(data + 8);
+  state->throttled = ReadU32(data + 10);
+  state->uptime = ReadU32(data + 14);
+  state->loadHundredths = ReadU16(data + 18);
+  size_t offset = 20;
+  ReadString(data, length, &offset, state->version, sizeof(state->version));
+  ReadString(data, length, &offset, state->model, sizeof(state->model));
+  ReadString(data, length, &offset, state->name, sizeof(state->name));
+  return true;
+}
+
+// Ajoute un entier positif en décimal
+inline void AppendUnsigned(char * buffer, size_t size, uint32_t value) {
+  char digits[11];
+  int n = 0;
+  do {
+    digits[n++] = '0' + value % 10;
+    value /= 10;
+  } while (value > 0 && n < 10);
+  size_t length = strlen(buffer);
+  while (n > 0 && length + 1 < size) {
+    buffer[length++] = digits[--n];
+  }
+  buffer[length] = 0;
+}
+
+// « 48,3 », « -2,5 » : valeur en dixièmes (ou centièmes avec decimals = 2)
+inline void AppendDecimal(char * buffer, size_t size, int32_t value, int decimals) {
+  if (value < 0) {
+    strlcat(buffer, "-", size);
+    value = -value;
+  }
+  uint32_t scale = decimals == 2 ? 100 : 10;
+  AppendUnsigned(buffer, size, static_cast<uint32_t>(value) / scale);
+  strlcat(buffer, ",", size);
+  uint32_t rest = static_cast<uint32_t>(value) % scale;
+  if (decimals == 2 && rest < 10) {
+    strlcat(buffer, "0", size);
+  }
+  AppendUnsigned(buffer, size, rest);
+}
+
+// Durée : « 45 s », « 12 min », « 2 h 05 », « 3 j 4 h »
+inline void AppendDuration(char * buffer, size_t size, uint32_t seconds) {
+  if (seconds < 60) {
+    AppendUnsigned(buffer, size, seconds);
+    strlcat(buffer, " s", size);
+  } else if (seconds < 3600) {
+    AppendUnsigned(buffer, size, seconds / 60);
+    strlcat(buffer, " min", size);
+  } else if (seconds < 86400) {
+    AppendUnsigned(buffer, size, seconds / 3600);
+    strlcat(buffer, " h ", size);
+    uint32_t minutes = (seconds % 3600) / 60;
+    if (minutes < 10) {
+      strlcat(buffer, "0", size);
+    }
+    AppendUnsigned(buffer, size, minutes);
+  } else {
+    AppendUnsigned(buffer, size, seconds / 86400);
+    strlcat(buffer, " j ", size);
+    AppendUnsigned(buffer, size, (seconds % 86400) / 3600);
+    strlcat(buffer, " h", size);
+  }
+}
+
+// « 09:05 » : deux chiffres
+inline void AppendTwoDigits(char * buffer, size_t size, int value) {
+  if (value < 10) {
+    strlcat(buffer, "0", size);
+  }
+  AppendUnsigned(buffer, size, value < 0 ? 0 : static_cast<uint32_t>(value));
 }
 
 /* CONNECTER : réseau\0 mot de passe\0. Le mot de passe ne fait que passer :

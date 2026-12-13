@@ -1,4 +1,5 @@
 #include "session.h"
+#include "module_info.h"
 #include <string.h>
 
 namespace Link {
@@ -269,6 +270,12 @@ void Session::handleControl(const Frame & frame) {
         sendControl(Type::PairingNoticeAck, frame.payload, k_pairingNoticeIdSize);
       }
       return;
+    case Type::Module:
+      // Heure et nom du Pi : horloge réglée, nom gardé pour À propos
+      if (m_connected && ApplyModuleMessage(frame.payload, frame.length)) {
+        sendControl(Type::ModuleAck);
+      }
+      return;
     case Type::Reset:
       if (frame.length >= 1 && frame.payload[0] == static_cast<uint8_t>(Channel::Reliable)) {
         resetReliable();
@@ -337,7 +344,7 @@ uint16_t Session::helloPayload(uint8_t * buffer) const {
   buffer[1] = k_roleCalculator;
   buffer[2] = k_mtu & 0xFF;
   buffer[3] = k_mtu >> 8;
-  uint16_t capabilities = k_capabilityFiles | k_capabilityChat;
+  uint16_t capabilities = k_capabilityFiles | k_capabilityChat | k_capabilityModule;
   if (m_pairingHandler != nullptr) {
     capabilities |= k_capabilityPairingNotice;
   }

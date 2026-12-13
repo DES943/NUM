@@ -42,7 +42,9 @@ enum class Type : uint8_t {
   Error = 0x15,
   Bye = 0x16,
   PairingNotice = 0x17,
-  PairingNoticeAck = 0x18
+  PairingNoticeAck = 0x18,
+  Module = 0x19,          // NUM : heure et nom du module (Pi → calculatrice)
+  ModuleAck = 0x1A
 };
 
 struct Frame {

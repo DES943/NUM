@@ -68,6 +68,7 @@ public:
   static constexpr uint16_t k_capabilityChat = 1 << 1;
   static constexpr uint16_t k_capabilityRelay = 1 << 4;
   static constexpr uint16_t k_capabilityPairingNotice = 1 << 5;
+  static constexpr uint16_t k_capabilityModule = 1 << 6;     // MODULE (0x19) compris
   static constexpr size_t k_pairingNoticeIdSize = 4;
   static constexpr uint64_t k_pingAfterMs = 1000;
   static constexpr uint64_t k_lostAfterMs = 3000;

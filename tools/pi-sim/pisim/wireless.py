@@ -615,10 +615,10 @@ class RelayLink:
                     continue
                 for frame in self._decoder.feed(data):
                     if frame.channel == Channel.CONTROL and frame.type in (
-                        Type.BYE, Type.PAIRING_NOTICE, Type.PAIRING_NOTICE_ACK
+                        Type.BYE, Type.PAIRING_NOTICE, Type.PAIRING_NOTICE_ACK, Type.MODULE
                     ):
                         # Le pair peut fermer sa session sans fermer le port USB.
-                        # Seul le Pi envoie les notifications d'appairage.
+                        # Seul le Pi envoie les notifications d'appairage et MODULE.
                         continue
                     if frame.channel == Channel.FAST:
                         self._hold_fast(frame)

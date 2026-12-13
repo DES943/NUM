@@ -1,4 +1,6 @@
 #include "labo_controller.h"
+#include <apps/shared/link/module_info.h>
+#include <ion/rtc.h>
 #include "session.h"
 #include "../apps_container.h"
 #include "../wireless/wireless_controller.h"
@@ -195,9 +197,11 @@ void LaboController::open(Entry entry) {
     case Entry::WirelessNetworks:
     case Entry::WirelessModules:
     case Entry::WirelessBluetooth:
+    case Entry::WirelessPiState:
       Wireless::SetStartScreen(entry == Entry::WirelessModules ? Wireless::StartScreen::Modules
                                : (entry == Entry::WirelessBluetooth ? Wireless::StartScreen::Bluetooth
-                                                                    : Wireless::StartScreen::Home));
+                               : (entry == Entry::WirelessPiState ? Wireless::StartScreen::PiState
+                                                                  : Wireless::StartScreen::Home)));
       app = I18n::Message::WirelessApp;
       break;
     case Entry::Diagnostic:
@@ -300,6 +304,20 @@ void LaboController::updateDiagnostic(bool redraw) {
       AppendNumber(lines[4], bench.lost);
       Append(lines[4], I18n::translate(I18n::Message::LaboBenchLost));
     }
+  }
+  // Module NUM (nom et heure donnés par le Pi, message MODULE)
+  Append(lines[5], I18n::translate(I18n::Message::LaboModuleLabel));
+  if (Link::ModuleName()[0] == 0) {
+    Append(lines[5], I18n::translate(I18n::Message::LaboModuleNone));
+  } else {
+    Append(lines[5], Link::ModuleName());
+  }
+  if (Link::ModuleClockReceived()) {
+    Ion::RTC::DateTime now = Ion::RTC::dateTime();
+    Append(lines[5], I18n::translate(I18n::Message::LaboModuleTime));
+    char clock[6] = {static_cast<char>('0' + now.tm_hour / 10), static_cast<char>('0' + now.tm_hour % 10), ':',
+                     static_cast<char>('0' + now.tm_min / 10), static_cast<char>('0' + now.tm_min % 10), 0};
+    Append(lines[5], clock);
   }
   for (int i = 0; i < Screen::k_diagnosticLines; i++) {
     if (strcmp(lines[i], m_screen.diagnostic[i]) != 0) {

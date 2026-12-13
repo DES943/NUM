@@ -3,6 +3,8 @@
 #include "apps/i18n.h"
 #include <escher/palette.h>
 #include <ion/timing.h>
+#include <ion/rtc.h>
+#include <apps/shared/link/module_info.h>
 #include <string.h>
 
 namespace Wireless {
@@ -136,9 +138,11 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_connectedSince(0),
   m_wasConnected(false),
   m_noAnswer(false),
-  m_start(StartScreen::Home)
+  m_start(StartScreen::Home),
+  m_piStateAskedAt(0)
 {
   m_status.valid = false;
+  m_piState.valid = false;
   m_listError[0] = 0;
   m_target[0] = 0;
   m_input[0] = 0;
@@ -259,6 +263,7 @@ int WirelessController::items(Item * out) const {
     out[n++] = Item::Unlink;
   }
   out[n++] = Item::Bluetooth;
+  out[n++] = Item::PiState;
   out[n++] = Item::Refresh;
   return n;
 }
@@ -287,10 +292,24 @@ void WirelessController::choose() {
       if (send(request, sizeof(request), k_shortTimeoutMs)) { setMode(Mode::Busy); }
       return;
     }
+    case Item::PiState:
+      m_piState.valid = false;
+      setMode(Mode::PiState);
+      askPiState();
+      return;
     case Item::Refresh:
       sendSimple(k_reqStatus);
       render();
       return;
+  }
+}
+
+void WirelessController::askPiState() {
+  // Sans réponse ou Pi trop ancien : l'écran le dit, sans message bloquant
+  m_piStateAskedAt = Ion::Timing::millis();
+  if (m_session->isConnected()) {
+    uint8_t request = k_reqPiState;
+    m_session->sendNormal(k_port, &request, 1);
   }
 }
 
@@ -458,6 +477,16 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
         return true;
       }
       return false;
+    case Mode::PiState:
+      if (ok) {
+        askPiState();
+        return true;
+      }
+      if (event == Ion::Events::Back) {
+        setMode(Mode::Home);
+        return true;
+      }
+      return false;
   }
   return false;
 }
@@ -518,6 +547,9 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
       }
       break;
     }
+    case k_repPiState:
+      ParsePiState(data, length, &m_piState);
+      break;
     case k_repCreated: {
       char name[k_nameSize];
       char password[k_passwordSize];
@@ -560,8 +592,8 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
         setMode(Mode::Code);
         break;
       }
-      if (request == k_reqStatus || request == k_reqCode) {
-        break;
+      if (request == k_reqStatus || request == k_reqCode || request == k_reqPiState) {
+        break;                   // pi-sim trop ancien pour l'état du Pi : l'écran le dit
       }
       if (status == ResultStatus::Ok && request == k_reqLink) {
         strlcat(text, "\n\n", sizeof(text));
@@ -603,7 +635,11 @@ void WirelessController::update() {
       m_waitingSince = now;
       m_timeoutMs = k_shortTimeoutMs;
     }
-    if (m_start == StartScreen::Modules) {
+    if (m_start == StartScreen::PiState) {
+      m_piState.valid = false;
+      setMode(Mode::PiState);
+      askPiState();
+    } else if (m_start == StartScreen::Modules) {
       startList(ListKind::Modules);
     } else if (m_start == StartScreen::Bluetooth) {
       Item list[k_maxItems];
@@ -625,6 +661,9 @@ void WirelessController::update() {
   }
   m_wasConnected = connected;
   receive();
+  if (m_mode == Mode::PiState && connected && now - m_piStateAskedAt >= k_piStatePeriodMs) {
+    askPiState();
+  }
   if (m_waitingFor != 0 && now - m_waitingSince > m_timeoutMs) {
     bool statusOnly = m_waitingFor == k_reqStatus;
     m_waitingFor = 0;
@@ -687,6 +726,7 @@ void WirelessController::render() {
     case Mode::Code: renderInput(); break;
     case Mode::Message:
     case Mode::Busy: renderMessage(); break;
+    case Mode::PiState: renderPiState(); break;
   }
 }
 
@@ -790,6 +830,7 @@ void WirelessController::renderHome() {
         label = (m_status.flags & k_statusBluetooth) ? I18n::Message::WirelessBluetoothDisable
                                                      : I18n::Message::WirelessBluetoothEnable;
         break;
+      case Item::PiState: label = I18n::Message::WirelessPiState; break;
       case Item::Refresh: label = I18n::Message::WirelessRefresh; break;
     }
     m_view.setLine(k_firstItemLine + i, I18n::translate(label),
@@ -910,6 +951,118 @@ void WirelessController::renderMessage() {
   }
   m_view.setLine(11, I18n::translate(busy ? I18n::Message::WirelessBusyKeys : I18n::Message::WirelessMessageKeys),
                  LinesView::Style::Dim);
+}
+
+void WirelessController::renderPiState() {
+  constexpr size_t k_size = LinesView::k_lineLength;
+  char line[k_size];
+  const PiState & s = m_piState;
+  strlcpy(line, I18n::translate(I18n::Message::WirelessPiState), k_size);
+  const char * name = s.valid && s.name[0] != 0 ? s.name : Link::ModuleName();
+  if (name[0] != 0) {
+    strlcat(line, "  ", k_size);
+    strlcat(line, name, k_size);
+  }
+  m_view.setLine(0, line, LinesView::Style::Title);
+  int next = 1;
+  if (!m_session->isConnected() || !s.valid) {
+    bool late = m_session->isConnected() && Ion::Timing::millis() - m_piStateAskedAt > k_shortTimeoutMs / 3;
+    m_view.setLine(next++, I18n::translate(!m_session->isConnected() ? I18n::Message::WirelessWaiting
+                                            : (late ? I18n::Message::WirelessPiNoAnswer : I18n::Message::WirelessAsking)),
+                   late ? LinesView::Style::Error : LinesView::Style::Dim);
+  } else {
+    m_view.setLine(next++, s.model[0] != 0 ? s.model : I18n::translate(I18n::Message::WirelessPiUnknownModel),
+                   LinesView::Style::Dim);
+    strlcpy(line, I18n::translate(I18n::Message::WirelessPiVersion), k_size);
+    strlcat(line, s.version, k_size);
+    m_view.setLine(next++, line, LinesView::Style::Dim);
+    // Température
+    strlcpy(line, I18n::translate(I18n::Message::WirelessPiTemperature), k_size);
+    if (s.temperatureTenths == k_unknownTemperature) {
+      strlcat(line, "?", k_size);
+    } else {
+      AppendDecimal(line, k_size, s.temperatureTenths, 1);
+      strlcat(line, " \xC2\xB0" "C", k_size);
+    }
+    m_view.setLine(next++, line);
+    // CPU et charge
+    strlcpy(line, I18n::translate(I18n::Message::WirelessPiCpu), k_size);
+    if (s.cpu == k_unknownByte) {
+      strlcat(line, "?", k_size);
+    } else {
+      AppendUnsigned(line, k_size, s.cpu);
+      strlcat(line, " %", k_size);
+    }
+    if (s.loadHundredths != k_unknownU16) {
+      strlcat(line, I18n::translate(I18n::Message::WirelessPiLoad), k_size);
+      AppendDecimal(line, k_size, s.loadHundredths, 2);
+    }
+    m_view.setLine(next++, line);
+    // Mémoire
+    strlcpy(line, I18n::translate(I18n::Message::WirelessPiMemory), k_size);
+    if (s.memoryAvailable == k_unknownU16 || s.memoryTotal == k_unknownU16) {
+      strlcat(line, "?", k_size);
+    } else {
+      AppendUnsigned(line, k_size, s.memoryAvailable);
+      strlcat(line, I18n::translate(I18n::Message::WirelessPiMemoryFree), k_size);
+      AppendUnsigned(line, k_size, s.memoryTotal);
+      strlcat(line, " Mo", k_size);
+    }
+    m_view.setLine(next++, line);
+    line[0] = 0;
+    if (s.pisimMemory != k_unknownU16) {
+      strlcpy(line, I18n::translate(I18n::Message::WirelessPiProcess), k_size);
+      AppendUnsigned(line, k_size, s.pisimMemory);
+      strlcat(line, " Mo", k_size);
+    }
+    m_view.setLine(next++, line, LinesView::Style::Dim);
+    // Alimentation et chauffe (vcgencmd get_throttled)
+    if (s.throttled == k_unknownU32) {
+      m_view.setLine(next++, I18n::translate(I18n::Message::WirelessPiPowerUnknown), LinesView::Style::Dim);
+      m_view.setLine(next++, "");
+    } else {
+      I18n::Message now = (s.throttled & k_underVoltageNow) ? I18n::Message::WirelessPiUnderVoltage
+                        : ((s.throttled & k_slowedNow) ? I18n::Message::WirelessPiSlowed : I18n::Message::WirelessPiPowerOk);
+      m_view.setLine(next++, I18n::translate(now),
+                     now == I18n::Message::WirelessPiPowerOk ? LinesView::Style::Text : LinesView::Style::Error);
+      line[0] = 0;
+      if (s.throttled & (k_underVoltagePast | k_slowedPast)) {
+        strlcpy(line, I18n::translate(I18n::Message::WirelessPiPast), k_size);
+        if (s.throttled & k_underVoltagePast) {
+          strlcat(line, I18n::translate(I18n::Message::WirelessPiPastUnderVoltage), k_size);
+        }
+        if (s.throttled & k_slowedPast) {
+          strlcat(line, I18n::translate(I18n::Message::WirelessPiPastSlowed), k_size);
+        }
+      }
+      m_view.setLine(next++, line, LinesView::Style::Dim);
+    }
+    // Allumé depuis
+    line[0] = 0;
+    if (s.uptime != k_unknownU32) {
+      strlcpy(line, I18n::translate(I18n::Message::WirelessPiUptime), k_size);
+      AppendDuration(line, k_size, s.uptime);
+    }
+    m_view.setLine(next++, line);
+  }
+  // Heure de la calculatrice, réglée par le Pi (MODULE)
+  if (next <= 10) {
+    if (Link::ModuleClockReceived()) {
+      Ion::RTC::DateTime now = Ion::RTC::dateTime();
+      strlcpy(line, I18n::translate(I18n::Message::WirelessPiTime), k_size);
+      AppendTwoDigits(line, k_size, now.tm_hour);
+      strlcat(line, ":", k_size);
+      AppendTwoDigits(line, k_size, now.tm_min);
+      strlcat(line, I18n::translate(I18n::Message::WirelessPiTimeFromPi), k_size);
+      m_view.setLine(10, line, LinesView::Style::Dim);
+    } else {
+      m_view.setLine(10, I18n::translate(I18n::Message::WirelessPiTimeUnknown), LinesView::Style::Dim);
+    }
+  }
+  while (next < 10) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessPiKeys), LinesView::Style::Dim);
 }
 
 }

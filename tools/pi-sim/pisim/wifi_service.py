@@ -25,6 +25,8 @@ import time
 import unicodedata
 from collections import deque
 
+from . import pi_status
+
 PORT_WIRELESS = 6
 
 # Demandes (calculatrice -> Pi)
@@ -40,6 +42,7 @@ REQ_LINK = 0x09          # drapeaux u8 (bit 0 Bluetooth), nom\0
 REQ_UNLINK = 0x0A
 REQ_BLUETOOTH = 0x0B     # u8 : 1 marche, 0 arrêt
 REQ_CODE = 0x0C          # 4 chiffres ASCII (appairage avec un module)
+REQ_PI_STATE = 0x0D      # réponse : pi_status.REP_PI_STATE (0x86)
 
 # Réponses (Pi -> calculatrice)
 REP_STATUS = 0x81
@@ -251,6 +254,8 @@ class WirelessService:
         self._pending = deque()
         self._code = None                   # (événement, [code]) : appairage en attente
         self._busy = threading.Lock()
+        self._cpu = pi_status.CpuSampler()
+        self._cpu.sample()                  # référence pour la première mesure
         session.port_handlers[PORT_WIRELESS] = self.handle
 
     # --- Envoi ---
@@ -292,6 +297,10 @@ class WirelessService:
             REQ_CREATE: self._create, REQ_STOP: self._stop, REQ_KNOWN: self._known, REQ_MODULES: self._modules,
             REQ_LINK: self._link, REQ_UNLINK: self._unlink, REQ_BLUETOOTH: self._bluetooth, REQ_CODE: self._code_typed,
         }
+        if request == REQ_PI_STATE:
+            # vcgencmd prend quelques ms : hors de la boucle, sans bloquer les autres demandes
+            threading.Thread(target=self._pi_state, daemon=True, name="sans-fil : état du Pi").start()
+            return
         handler = handlers.get(request)
         if handler is None:
             self._reply(encode_result(request, RESULT_ERROR, "demande inconnue (pi-sim trop ancien ?)"))
@@ -365,6 +374,13 @@ class WirelessService:
             peer = self.relay.peer.name
         return encode_status(mode, self.store.name, state.get("reseau", ""), state.get("adresse") or "", peer,
                              state.get("signal"), state.get("clients"), flags)
+
+    def _pi_state(self):
+        try:
+            self._reply(pi_status.state_message(sampler=self._cpu, name=self.store.name))
+        except Exception as error:          # jamais de demande sans réponse
+            self._log(f"sans-fil : état du Pi : {error!r}")
+            self._reply(encode_result(REQ_PI_STATE, RESULT_ERROR, f"erreur : {error}"))
 
     def _status(self, body):
         self._reply(self.status_payload())

@@ -2,6 +2,7 @@
 #include <string.h>
 #include "../frame.h"
 #include "../session.h"
+#include "../module_info.h"
 #include <stdio.h>
 
 /* quiz_assert n'indique pas la ligne : on l'affiche avant d'échouer. */
@@ -285,4 +286,31 @@ QUIZ_CASE(link_session_bench) {
   CHECK(findFrame(out, n, Channel::Normal, k_portBench, &found));
   CHECK(found.payload[0] == Session::k_benchSendDone);
   CHECK(u32(found.payload + 1) == 2u * k_mtu && u32(found.payload + 5) == 2);
+}
+
+QUIZ_CASE(link_module_message) {
+  // 13/12/2026 14:05:09, dimanche (6), « NUM-2423 »
+  const uint8_t message[] = {0xEA, 0x07, 12, 13, 14, 5, 9, 6, 'N', 'U', 'M', '-', '2', '4', '2', '3', 0};
+  ModuleClock clock;
+  char name[k_moduleNameSize];
+  CHECK(ParseModuleMessage(message, sizeof(message), &clock, name, sizeof(name)));
+  CHECK(clock.year == 2026 && clock.month == 12 && clock.day == 13);
+  CHECK(clock.hour == 14 && clock.minute == 5 && clock.second == 9 && clock.weekday == 6);
+  CHECK(strcmp(name, "NUM-2423") == 0);
+  // Sans nom, ni \0 final
+  CHECK(ParseModuleMessage(message, 8, &clock, name, sizeof(name)) && name[0] == 0);
+  // Trop court, mois ou heure impossibles
+  CHECK(!ParseModuleMessage(message, 7, &clock, name, sizeof(name)));
+  uint8_t bad[sizeof(message)];
+  memcpy(bad, message, sizeof(message));
+  bad[2] = 13;
+  CHECK(!ParseModuleMessage(bad, sizeof(bad), &clock, name, sizeof(name)));
+  memcpy(bad, message, sizeof(message));
+  bad[4] = 24;
+  CHECK(!ParseModuleMessage(bad, sizeof(bad), &clock, name, sizeof(name)));
+  // Nom trop long : coupé sans casser « é » (2 octets)
+  const uint8_t longName[] = {0xEA, 0x07, 1, 1, 0, 0, 0, 0, 'a', 'b', 'c', 0xC3, 0xA9};
+  char small[5];
+  CHECK(ParseModuleMessage(longName, sizeof(longName), &clock, small, sizeof(small)));
+  CHECK(strcmp(small, "abc") == 0);
 }

@@ -24,7 +24,10 @@ SFLAGS += -DNUM_LINK=1 -DNUM_LINK_USB=1
 apps_src += $(num_link_src)
 endif
 
-tests_src += $(num_link_src) $(addprefix apps/shared/link/test/,\
+# Nom et heure du module (À propos, Labo) : toujours compilé, même sans liaison
+apps_src += apps/shared/link/module_info.cpp
+
+tests_src += $(num_link_src) apps/shared/link/module_info.cpp $(addprefix apps/shared/link/test/,\
   link.cpp \
   files.cpp \
   fast.cpp \

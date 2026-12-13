@@ -28,6 +28,9 @@ CAP_FAST = 1 << 2
 CAP_PYTHON = 1 << 3
 CAP_RELAY = 1 << 4
 CAP_PAIRING_NOTICE = 1 << 5
+CAP_MODULE = 1 << 6           # la calculatrice comprend MODULE (0x19)
+MODULE_RETRY = 1.0            # s entre deux MODULE sans accusé
+MODULE_TRIES = 5
 
 PORT_CHAT = 1
 PORT_FILES = 2
@@ -205,6 +208,10 @@ class Session:
         # Le lien peut-il prendre une trame du canal 3 tout de suite ? (USB :
         # sa file est vide). Sinon elle attend dans la file courte du §5.4.
         self.fast_ready = lambda: True
+        # MODULE (§4.4) : fonction qui rend le message (heure + nom), ou None
+        # pour ne rien envoyer (Mac). Envoyé après chaque poignée de main.
+        self.module_info = None
+        self.module_acked = False
         self._reset_state()
 
     # --- Liaison ---
@@ -243,6 +250,8 @@ class Session:
         self._last_rx = self._clock()
         self._last_ping = None
         self._fast_seq = 0
+        self._module_due = None
+        self._module_tries = 0
         self.fast.reset()
         self.normal.reset(keep_rx=keep_rx)
         self.reliable.set_window(self.local_hello.window)
@@ -311,10 +320,17 @@ class Session:
             self.connected = True
             self._log(f"connecté à « {remote.name} » (MTU {self.mtu}, "
                       f"fenêtre {self.window})")
+            if self.module_info is not None and remote.capabilities & CAP_MODULE:
+                self.module_acked = False
+                self._module_due = self._clock()
+                self._send_module()
         elif kind == Type.PING:
             self._send(Frame(Channel.CONTROL, Type.PONG))
         elif kind == Type.PONG:
             self.pongs += 1
+        elif kind == Type.MODULE_ACK:
+            self._module_due = None
+            self.module_acked = True
         elif kind == Type.BYE:
             self._log("l'autre côté a fermé la session")
             self.link_closed()
@@ -437,4 +453,16 @@ class Session:
             self._send(Frame(Channel.CONTROL, Type.PING))
             self._last_ping = now
         if self.connected:
+            self._send_module()
             self._pump()
+
+    def _send_module(self) -> None:
+        if self._module_due is None or self._clock() < self._module_due:
+            return
+        payload = self.module_info()
+        self._module_tries += 1
+        if payload is None or self._module_tries > MODULE_TRIES:
+            self._module_due = None
+            return
+        self._send(Frame(Channel.CONTROL, Type.MODULE, payload=payload))
+        self._module_due = self._clock() + MODULE_RETRY

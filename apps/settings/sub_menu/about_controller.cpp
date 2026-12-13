@@ -1,4 +1,5 @@
 #include "about_controller.h"
+#include <apps/shared/link/module_info.h>
 #include "poincare/division.h"
 #include <assert.h>
 #include <cmath>
@@ -166,6 +167,10 @@ void AboutController::willDisplayCellForIndex(HighlightCell * cell, int index) {
       strlcpy(buffer, NUM_VERSION " (", sizeof(buffer));
       strlcat(buffer, Ion::patchLevel(), sizeof(buffer));
       strlcat(buffer, ")", sizeof(buffer));
+    } else if (label == I18n::Message::NumModule) {
+      // NUM-xxxx du dernier Pi vu (message MODULE), jusqu'au reset
+      const char * name = Link::ModuleName();
+      strlcpy(buffer, name[0] != 0 ? name : I18n::translate(I18n::Message::NumModuleNone), sizeof(buffer));
     } else if (label == I18n::Message::Battery) {
       int len = Poincare::Number::FloatNumber(Ion::Battery::voltage()).serialize(buffer, sizeof(buffer) - 1, Poincare::Preferences::PrintFloatMode::Decimal, 3);
       buffer[len] = 'V';

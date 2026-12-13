@@ -169,6 +169,8 @@ la fiabilité du canal 1 et 2 s'occupe de la renvoyer.
 | `BYE` | `0x16` | 0 | fermeture propre |
 | `PAIRING_NOTICE` | `0x17` | 0 | avis d'appairage envoyé par le relais Pi |
 | `PAIRING_NOTICE_ACK` | `0x18` | 0 | réception de l'avis confirmée par Discussion |
+| `MODULE` | `0x19` | 0 | heure locale et nom du module, Pi → calculatrice (§5.1) |
+| `MODULE_ACK` | `0x1A` | 0 | réception de `MODULE` confirmée |
 
 Une trame de type inconnu est ignorée (compatibilité future).
 
@@ -208,7 +210,7 @@ attente. Les `ACK` partent toujours en priorité contrôle.
 | 1 | rôle : `1` calculatrice, `2` Pi |
 | 2 | MTU maximal accepté en réception |
 | 1 | fenêtre du canal 1 acceptée en réception (1 à 24 ; chaque côté émet avec le plus petit des deux : 4 en USB direct, 24 proposé par pi-sim en Wi-Fi et en Bluetooth, docs/sans-fil.md §2) |
-| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage ; autres à 0) |
+| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage, 6 `MODULE` compris ; autres à 0) |
 | 1 + n | nom lisible (longueur puis UTF-8, ≤ 32 octets), ex. `NUM 1.1` |
 
 Valeurs effectives : MTU = minimum des deux, fenêtre = minimum des deux.
@@ -233,6 +235,17 @@ identifiant de 4 octets suivi du texte UTF-8. Discussion confirme en
 renvoyant cet identifiant dans `PAIRING_NOTICE_ACK` et garde le dernier
 identifiant affiché pour éviter un doublon en cas de retransmission. Ces
 avis sont indépendants du canal normal du correspondant sans fil.
+
+**`MODULE`** (ajout de NUM) : quand la calculatrice annonce la capacité 6,
+pi-sim envoie après chaque poignée de main son heure locale et son nom :
+année u16, mois (1–12), jour, heure, minute, seconde, jour de la semaine
+(0 = lundi), puis le nom (UTF-8, 16 octets au plus) et `\0` ; nom vide
+sur un Mac (heure seule), `NUM-xxxx` sur un Pi ou un Pi virtuel
+(`--nom-module`). La calculatrice règle son horloge (RTC, mise en marche
+si besoin), garde le nom jusqu'au reset (Paramètres > À propos > Module
+NUM, Labo > Diagnostic) et répond `MODULE_ACK` ; sans accusé, pi-sim
+renvoie chaque seconde, 5 fois au plus. Le relais ne transmet jamais un
+`MODULE` venu d'un pair sans fil : seul le Pi branché donne son nom.
 
 **Codes `ERROR`** : `1` version non gérée, `2` port inconnu, `3` plus de
 place (stockage plein), `4` fichier refusé, `5` canal réinitialisé, `255`
@@ -1617,6 +1630,7 @@ renvoie. Messages ≤ 255 octets.
 | DÉLIER | `0x0A` | — |
 | BLUETOOTH | `0x0B` | u8 : 1 activer, 0 couper |
 | CODE | `0x0C` | 4 chiffres ASCII (appairage demandé par RELIER) |
+| ÉTAT DU PI ? | `0x0D` | — (réponse : ÉTAT DU PI ; redemandé toutes les 2 s par l'écran) |
 
 | Réponse | Code | Contenu |
 |---|---|---|
@@ -1625,6 +1639,7 @@ renvoie. Messages ≤ 255 octets.
 | FIN DE LISTE | `0x83` | genre u8, nombre u8, erreur u8 (0 ou 1), texte de l'erreur |
 | RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu), texte |
 | RÉSEAU CRÉÉ | `0x85` | nom, mot de passe, adresse du Pi |
+| ÉTAT DU PI | `0x86` | température i16 (dixièmes de °C, `0x7FFF` inconnue), CPU u8 (%, 255 inconnu), mémoire totale u16, disponible u16, de pi-sim u16 (Mo, `0xFFFF` inconnue), throttling u32 (`vcgencmd get_throttled` : bit 0 sous-tension, 1–3 ralenti ; +16 depuis le démarrage ; `0xFFFFFFFF` inconnu), allumé depuis u32 (s), charge u16 (centièmes), puis version de pi-sim, modèle, nom (chaînes) |
 
 - Le mot de passe ne fait que passer : la calculatrice l'efface dès
   l'envoi et en quittant l'app ; pi-sim le donne à `sudo -n num-wifi

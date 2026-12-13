@@ -8,7 +8,7 @@
 namespace Wireless {
 
 // Écran ouvert depuis le Labo (onglet Sans-fil)
-enum class StartScreen : uint8_t { Home = 0, Modules = 1, Bluetooth = 2 };
+enum class StartScreen : uint8_t { Home = 0, Modules = 1, Bluetooth = 2, PiState = 3 };
 void SetStartScreen(StartScreen screen);
 
 /* Écran en lignes : chaque ligne a son texte et son style ; seule une ligne
@@ -44,10 +44,11 @@ public:
   void viewDidDisappear() override;
 
 private:
-  enum class Mode : uint8_t { Home, List, Password, Code, Message, Busy };
-  enum class Item : uint8_t { Connect, Create, Stop, Forget, Modules, Unlink, Bluetooth, Refresh };
+  enum class Mode : uint8_t { Home, List, Password, Code, Message, Busy, PiState };
+  enum class Item : uint8_t { Connect, Create, Stop, Forget, Modules, Unlink, Bluetooth, PiState, Refresh };
   static constexpr int k_maxEntries = 24;
-  static constexpr int k_maxItems = 8;
+  static constexpr int k_maxItems = 9;
+  static constexpr uint64_t k_piStatePeriodMs = 2000;   // état du Pi redemandé
   static constexpr int k_listRows = 8;
   static constexpr int k_messageLines = 8;
   static constexpr uint64_t k_shortTimeoutMs = 15000;
@@ -76,6 +77,8 @@ private:
   void renderList();
   void renderInput();
   void renderMessage();
+  void renderPiState();
+  void askPiState();
   int wrap(const char * text, int firstLine, int maxLines, LinesView::Style style);
 
   LinesView m_view;
@@ -106,6 +109,8 @@ private:
   bool m_wasConnected;
   bool m_noAnswer;
   StartScreen m_start;
+  PiState m_piState;
+  uint64_t m_piStateAskedAt;
 };
 
 }

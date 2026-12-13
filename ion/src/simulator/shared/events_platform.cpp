@@ -208,9 +208,11 @@ Event getPlatformEvent() {
     static bool sScreenshotSaved = false;
     /* NUM_SCREENSHOT_DELAY_MS : avec une liaison ouverte, la capture attend
      * ce délai après la dernière touche (réponses de pi-sim affichées) */
+    static bool sReplayDone = false;
     static uint64_t sReplayDoneAt = 0;
-    if (sReplayDoneAt == 0) {
-      sReplayDoneAt = Ion::Timing::millis() + 1;
+    if (!sReplayDone) {
+      sReplayDone = true;
+      sReplayDoneAt = Ion::Timing::millis();
     }
     const char * delayText = getenv("NUM_SCREENSHOT_DELAY_MS");
     uint64_t delay = delayText != nullptr && USB::Link::isActive() ? strtoul(delayText, nullptr, 10) : 0;

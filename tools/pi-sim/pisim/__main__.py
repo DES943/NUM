@@ -85,11 +85,20 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         return link, session
     relay = None
     owner = session
+    # MODULE (heure + nom) à chaque session : nom NUM-xxxx sur un Pi ou un
+    # Pi virtuel (--nom-module), heure seule ailleurs (Mac)
+    module_name = [getattr(args, "nom_module", None) or ""]
+    if not module_name[0] and (relay_enabled or _is_local_pi()):
+        from . import wireless
+        module_name[0] = wireless.pi_name()
+    from . import pi_status
+    session.module_info = lambda: pi_status.module_payload(module_name[0])
     if relay_enabled:
         from . import wireless
         from . import ble
         from .wifi_service import WirelessService, default_wifi
         store = wireless.open_store(wireless.PI_APP, getattr(args, "nom_module", None) or wireless.pi_name())
+        module_name[0] = store.name
         server = wireless.PeerServer(store, port=args.port_sans_fil, log=_log)
         relay = wireless.RelayLink(session, server, log=_log)
         owner = relay
@@ -346,7 +355,7 @@ def _delta(args, default: bool) -> bool:
 
 def run_library(args) -> int:
     folders = args.folders or library.DEFAULT_FOLDERS
-    books = library.Library(folders, args.format, _log)
+    books = library.Library(folders, args.format, _log, probe_cache=library.probe_cache_path())
     books.dither = args.dither
     # Fichiers vérifiés avant de chercher la calculatrice
     if library.check_library(books, _log) != 0:
