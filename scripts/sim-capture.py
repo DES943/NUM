@@ -67,6 +67,9 @@ def main():
                         help="laisser tourner le simulateur S secondes après la capture "
                              "(app à liaison : essais avec pi-sim, Pi virtuel) ; -1 : jusqu'à Ctrl+C")
     parser.add_argument("--port", type=int, help="port TCP de pi-sim (NUM_LINK_PORT, 5555 par défaut)")
+    parser.add_argument("--attendre", type=int, default=0, metavar="MS",
+                        help="app à liaison : capture MS millisecondes après la dernière touche "
+                             "(réponses de pi-sim affichées)")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         nws = os.path.join(tmp, "keys.nws")
@@ -75,6 +78,8 @@ def main():
         env = dict(os.environ, NUM_SCREENSHOT=os.path.abspath(args.png))
         if args.port:
             env["NUM_LINK_PORT"] = str(args.port)
+        if args.attendre:
+            env["NUM_SCREENSHOT_DELAY_MS"] = str(args.attendre)
         if os.path.exists(args.png):
             os.remove(args.png)
         process = subprocess.Popen([args.bin, "--headless", "--volatile", "--load-state-file", nws],

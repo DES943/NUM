@@ -87,16 +87,25 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     owner = session
     if relay_enabled:
         from . import wireless
-        store = wireless.open_store(wireless.PI_APP, wireless.pi_name())
+        from . import ble
+        from .wifi_service import WirelessService, default_wifi
+        store = wireless.open_store(wireless.PI_APP, getattr(args, "nom_module", None) or wireless.pi_name())
         server = wireless.PeerServer(store, port=args.port_sans_fil, log=_log)
         relay = wireless.RelayLink(session, server, log=_log)
         owner = relay
+        # Bluetooth activable plus tard (Labo > Sans-fil) ; --bluetooth : dès le départ
+        bluetooth = ble.BluetoothSwitch(lambda: ble.BlePeripheral(store.name, server.accept_pipe, log=_log), log=_log)
+        relay.extra.append(bluetooth)
         if getattr(args, "bluetooth", False):
             try:
-                from . import ble
-                relay.extra.append(ble.BlePeripheral(store.name, server.accept_pipe, log=_log))
+                bluetooth.start()
             except Exception as error:                  # pas de BlueZ, pas de bless, pas de droits
                 _log(f"Bluetooth : indisponible ({error}) ; Wi-Fi seulement")
+        service = WirelessService(session, relay, store, wifi=default_wifi(store.name), log=_log,
+                                  bluetooth=bluetooth)
+        relay.services.append(service)
+        if getattr(args, "relier", None):
+            _start_bridge(service, args)
     if kind == "tcp":
         inner = TcpServerLink(owner, host, port, log=_log)
         _log(f"pi-sim écoute sur {inner.address[0]}:{inner.address[1]} "
@@ -113,6 +122,40 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     else:
         link = inner
     return link, session
+
+
+def _start_bridge(service, args):
+    """--relier MODULE : pont vers la calculatrice d'un autre module (Pi
+    virtuel sur le Mac, ou Pi en ligne de commande)."""
+    from . import wireless
+    from .bridge import Bridge
+    text = args.relier
+    target = want = None
+    if text.upper().startswith("NUM-") and ":" not in text:
+        for found in wireless.discover(4.0):
+            if found.name.upper() == text.upper():
+                target, want = (found.host, found.port), found.ident
+                break
+        if target is None:
+            for ident, name, entry in service.store.pairs():
+                if name.upper() == text.upper() and entry.get("adresse"):
+                    target, want = (entry["adresse"], entry.get("port", wireless.DEFAULT_PORT)), ident
+        if target is None:
+            raise SystemExit(f"module « {text} » introuvable en mDNS (même réseau ? sinon --relier ADRESSE)")
+    else:
+        target = wireless.parse_target(text)
+        # Adresse d'un module déjà appairé : pas de nouveau code
+        for ident, _, entry in service.store.pairs():
+            if entry.get("adresse") == target[0] and entry.get("port", wireless.DEFAULT_PORT) == target[1]:
+                want = ident
+    pair_code = None
+    paired = want is not None and service.store.key_for(want) is not None
+    if not paired:
+        def pair_code():
+            if args.code:
+                return int(args.code)
+            return int(input("code à 4 chiffres affiché sur l'autre calculatrice : ").strip() or -1)
+    service.bridge = Bridge(service.relay, service.store, target=target, want_id=want, pair_code=pair_code, log=_log)
 
 
 def _open_wifi(session, args, pair_code=None, transport="wifi"):
@@ -524,6 +567,16 @@ def build_parser() -> argparse.ArgumentParser:
     wireless_options.add_argument("--bluetooth", action="store_true",
                                   help="avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless "
                                        "et BlueZ, docs/sans-fil.md §3)")
+    wireless_options.add_argument("--relier", metavar="MODULE",
+                                  help="avec --sans-fil : relier cette calculatrice à celle d'un autre module "
+                                       "(nom NUM-xxxx trouvé en mDNS, ou HÔTE[:PORT]) : Discussion, fichiers "
+                                       "(/envoyer NOM.py) et Pong à deux (docs/sans-fil.md §8)")
+    wireless_options.add_argument("--code", metavar="NNNN",
+                                  help="avec --relier : code à 4 chiffres affiché sur l'autre calculatrice "
+                                       "(premier appairage ; sinon demandé)")
+    wireless_options.add_argument("--nom-module", metavar="NUM-XXXX",
+                                  help="avec --sans-fil : nom de ce module (Pi virtuel sur le Mac ; "
+                                       "par défaut celui de la machine)")
     peer_options = argparse.ArgumentParser(add_help=False)
     peer_options.add_argument("--pi", metavar="HÔTE[:PORT]",
                               help="--link wifi : adresse du Pi (par défaut : trouvé en mDNS)")

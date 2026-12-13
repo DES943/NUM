@@ -162,13 +162,17 @@ class NormalChannel:
 
     # --- Réception ---
 
-    def on_data(self, frame: Frame):
-        """Renvoie l'ACK à émettre, ou None (file pleine : pas d'ACK)."""
+    def on_data(self, frame: Frame, deliver=None):
+        """Renvoie l'ACK à émettre, ou None (file pleine : pas d'ACK).
+        deliver(port, données) : le message va à un service au lieu de la file."""
         duplicate = frame.seq == self._last_delivered
         if not duplicate:
-            if len(self.rx) >= self.rx_capacity:
+            if deliver is not None:
+                deliver(frame.port, frame.payload)
+            elif len(self.rx) >= self.rx_capacity:
                 return None       # l'émetteur renverra
-            self.rx.append((frame.port, frame.payload))
+            else:
+                self.rx.append((frame.port, frame.payload))
             self._last_delivered = frame.seq
         credit = self.rx_capacity - len(self.rx)
         return Frame(Channel.NORMAL, Type.ACK, 0, frame.port,
@@ -194,6 +198,9 @@ class Session:
         self.connected = False      # poignée de main faite
         self.pongs = 0              # PONG reçus (mesure de latence)
         self.on_fast = None         # appelé pour chaque trame DATA du canal 3 (banc)
+        # Services du canal 2 servis par pi-sim lui-même (port -> fonction(port,
+        # données)) : leurs messages ne passent pas par receive_normal
+        self.port_handlers = {}
         self.fast = FastChannel(clock)
         # Le lien peut-il prendre une trame du canal 3 tout de suite ? (USB :
         # sa file est vide). Sinon elle attend dans la file courte du §5.4.
@@ -257,7 +264,7 @@ class Session:
             return                # avant la poignée de main : ignoré (§5.1)
         if frame.channel == Channel.NORMAL:
             if frame.type == Type.DATA:
-                ack = self.normal.on_data(frame)
+                ack = self.normal.on_data(frame, self.port_handlers.get(frame.port))
                 if ack is not None:
                     self._send(ack)
             elif frame.type == Type.ACK:

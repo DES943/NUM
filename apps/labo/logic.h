@@ -136,10 +136,11 @@ private:
  * table mais pas encore visibles : il suffira de passer visible à vrai. */
 enum class Entry : uint8_t {
   Chat, Files, Pong, Video, Diagnostic, Hide,
-  Flash, Internet, ChatGPT, YouTube
+  Flash, Internet, ChatGPT, YouTube,
+  WirelessNetworks, WirelessModules, WirelessBluetooth
 };
 
-enum class Tab : uint8_t { Link, Games, Media, Tools };
+enum class Tab : uint8_t { Link, Games, Media, Wireless, Tools };
 
 struct MenuItem {
   Tab tab;
@@ -155,12 +156,15 @@ constexpr MenuItem k_menuItems[] = {
   {Tab::Games, Entry::Pong, true},
   {Tab::Media, Entry::Video, true},
   {Tab::Media, Entry::YouTube, false},
+  {Tab::Wireless, Entry::WirelessNetworks, true},
+  {Tab::Wireless, Entry::WirelessModules, true},
+  {Tab::Wireless, Entry::WirelessBluetooth, true},
   {Tab::Tools, Entry::Diagnostic, true},
   {Tab::Tools, Entry::Flash, true},
   {Tab::Tools, Entry::Hide, true},
 };
 constexpr int k_numberOfMenuItems = sizeof(k_menuItems) / sizeof(k_menuItems[0]);
-constexpr int k_numberOfTabs = 4;
+constexpr int k_numberOfTabs = 5;
 constexpr int k_maxEntriesPerTab = k_numberOfMenuItems;
 
 class Menu {

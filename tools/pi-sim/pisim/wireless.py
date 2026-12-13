@@ -499,7 +499,8 @@ class RelayLink:
         self._credits = 0                   # trames du canal 3 parties, pas encore rendues au pair
         self._credit_at = 0.0
         self.relayed_fast = 0
-        self.extra = []                     # à fermer avec le relais (ble.BlePeripheral)
+        self.extra = []                     # à fermer avec le relais (ble.BluetoothSwitch)
+        self.services = []                  # servis à chaque poll (wifi_service.WirelessService et son pont)
 
     # --- Côté liaison enveloppée (elle croit parler à une session) ---
 
@@ -561,6 +562,8 @@ class RelayLink:
             self.peer.close("pi-sim s'arrête", bye=True)
             self.peer = None
         self._forget_calculator()
+        for service in self.services:
+            service.close()
         for extra in self.extra:
             extra.close()
         self.server.close()
@@ -589,6 +592,8 @@ class RelayLink:
     def poll(self) -> None:
         self.inner.poll()
         self._service()
+        for service in self.services:
+            service.poll()
 
     def _service(self) -> None:
         while (connection := self.server.take_ready()) is not None:

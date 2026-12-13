@@ -1,0 +1,511 @@
+"""Service Sans-fil (port 6, canal 2 ; docs/protocole.md §8.8) : l'onglet
+Sans-fil du Labo pilote le Wi-Fi du Pi, ses pairs, les modules NUM voisins
+et le Bluetooth.
+
+La calculatrice envoie une demande, pi-sim répond. Les commandes lentes
+(scan, connexion, recherche des modules) tournent dans un fil ; leurs
+réponses partent depuis poll(), dans la boucle principale (la session
+n'est pas partagée entre fils).
+
+Le Wi-Fi passe par « sudo -n num-wifi --json » (pi/num_wifi.py, installé
+par install-pi.sh) ; le mot de passe va sur son entrée standard, jamais en
+argument ni dans un fichier de pi-sim, et la calculatrice ne le garde pas.
+Hors du Pi (Mac, Pi virtuel, tests) : un Wi-Fi simulé, ou aucun.
+"""
+
+import json
+import os
+import platform
+import queue
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import unicodedata
+from collections import deque
+
+PORT_WIRELESS = 6
+
+# Demandes (calculatrice -> Pi)
+REQ_STATUS = 0x01
+REQ_SCAN = 0x02
+REQ_CONNECT = 0x03       # réseau\0 mot de passe\0
+REQ_FORGET = 0x04        # réseau\0
+REQ_CREATE = 0x05
+REQ_STOP = 0x06
+REQ_KNOWN = 0x07
+REQ_MODULES = 0x08
+REQ_LINK = 0x09          # drapeaux u8 (bit 0 Bluetooth), nom\0
+REQ_UNLINK = 0x0A
+REQ_BLUETOOTH = 0x0B     # u8 : 1 marche, 0 arrêt
+REQ_CODE = 0x0C          # 4 chiffres ASCII (appairage avec un module)
+
+# Réponses (Pi -> calculatrice)
+REP_STATUS = 0x81
+REP_ENTRY = 0x82
+REP_END = 0x83
+REP_RESULT = 0x84
+REP_CREATED = 0x85
+
+MODE_NONE, MODE_CLIENT, MODE_AP, MODE_UNAVAILABLE = 0, 1, 2, 3
+LIST_NETWORKS, LIST_KNOWN, LIST_MODULES = 0, 1, 2
+ENTRY_SECURED, ENTRY_ACTIVE, ENTRY_KNOWN, ENTRY_BLUETOOTH = 1, 2, 4, 8
+STATUS_FLAG_WIFI_CONTROL, STATUS_FLAG_BLUETOOTH, STATUS_FLAG_LINKED, STATUS_FLAG_PEER = 1, 2, 4, 8
+RESULT_OK, RESULT_ERROR, RESULT_PENDING, RESULT_CODE = 0, 1, 2, 3
+
+MAX_ENTRIES = 24
+TEXT_MAX = 200
+CODE_TIMEOUT = 120.0
+NUM_WIFI = "/usr/local/sbin/num-wifi"
+
+
+def display(text: str) -> str:
+    """Forme NFKD : les polices de la calculatrice n'ont que les lettres
+    sans accent et les accents combinants (comme les messages i18n)."""
+    return unicodedata.normalize("NFKD", text or "")
+
+
+def _cstr(text: str, limit: int = 64) -> bytes:
+    data = display(text).encode("utf-8")[:limit]
+    # Pas de caractère UTF-8 coupé
+    return data.decode("utf-8", errors="ignore").encode("utf-8") + b"\0"
+
+
+def split_strings(data: bytes, count: int):
+    parts = data.split(b"\0")
+    parts += [b""] * (count - len(parts) + 1)
+    return [p.decode("utf-8", errors="replace") for p in parts[:count]]
+
+
+def encode_status(mode, name, network="", address="", peer="", signal=None, clients=None, flags=0) -> bytes:
+    return (bytes([REP_STATUS, mode, 255 if signal is None else max(0, min(100, signal)),
+                   255 if clients is None else min(254, clients), flags])
+            + _cstr(name, 16) + _cstr(network, 32) + _cstr(address, 40) + _cstr(peer, 40))
+
+
+def encode_entry(kind, name, signal=None, flags=0) -> bytes:
+    return bytes([REP_ENTRY, kind, 255 if signal is None else max(0, min(100, signal)), flags]) + _cstr(name, 32)
+
+
+def encode_end(kind, count, error="") -> bytes:
+    return bytes([REP_END, kind, min(255, count), 1 if error else 0]) + _cstr(error, TEXT_MAX)
+
+
+def encode_result(request, status, text="") -> bytes:
+    return bytes([REP_RESULT, request, status]) + _cstr(text, TEXT_MAX)
+
+
+def encode_created(name, password, address) -> bytes:
+    return bytes([REP_CREATED]) + _cstr(name, 32) + _cstr(password, 64) + _cstr(address, 40)
+
+
+# --- Wi-Fi : le vrai (num-wifi) ou simulé ---
+
+class WifiError(Exception):
+    pass
+
+
+class SystemWifi:
+    """num-wifi par sudo -n (règle /etc/sudoers.d/num-wifi)."""
+
+    def __init__(self, command=NUM_WIFI):
+        self.command = command
+
+    @staticmethod
+    def available(command=NUM_WIFI) -> bool:
+        return os.path.exists(command)
+
+    def _run(self, *args, stdin=None, timeout=60):
+        argv = [self.command, "--json"] + list(args)
+        if os.geteuid() != 0 and args[0] not in ("etat", "scan", "nom", "connus"):
+            argv = ["sudo", "-n"] + argv
+        try:
+            out = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise WifiError(f"num-wifi : {error}")
+        try:
+            result = json.loads(out.stdout or "{}")
+        except ValueError:
+            raise WifiError((out.stderr or out.stdout or "num-wifi : réponse illisible").strip()[-TEXT_MAX:])
+        if isinstance(result, dict) and result.get("erreur"):
+            raise WifiError(result["erreur"])
+        if out.returncode != 0:
+            raise WifiError((out.stderr or "num-wifi : erreur").strip()[-TEXT_MAX:])
+        return result
+
+    def status(self):
+        return self._run("etat", timeout=15)
+
+    def scan(self):
+        return self._run("scan", timeout=30)
+
+    def known(self):
+        return [{"ssid": n["ssid"], "actif": n.get("actif", False)} for n in self._run("connus", timeout=15)]
+
+    def connect(self, ssid, password):
+        return self._run("connecter", ssid, stdin=password + "\n", timeout=60)
+
+    def forget(self, ssid):
+        return self._run("oublier", ssid, timeout=20)
+
+    def create(self):
+        return self._run("creer", timeout=45)
+
+    def stop(self):
+        return self._run("arreter", timeout=30)
+
+
+class SimulatedWifi:
+    """Wi-Fi imaginaire (Mac, simulateur, tests) : quelques réseaux ; un
+    mot de passe de moins de 8 caractères, ou « faux… », est refusé."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.mode = "client"
+        self.network = "Box-maison"
+        self.known_networks = ["Box-maison"]
+        self.password = None
+        self.delay = 0.3
+
+    def status(self):
+        if self.mode == "point d'accès":
+            return {"mode": self.mode, "nom": self.name, "reseau": self.name, "adresse": "10.42.0.1", "clients": 0}
+        if self.mode == "client":
+            return {"mode": "client", "nom": self.name, "reseau": self.network, "adresse": "192.168.1.42",
+                    "signal": 72}
+        return {"mode": "aucun", "nom": self.name}
+
+    def scan(self):
+        time.sleep(self.delay)
+        networks = [("Box-maison", 72, "WPA2"), ("NUM-0F0F", 55, "WPA2"), ("Café du coin", 41, ""),
+                    ("Voisin 5G", 30, "WPA2 WPA3")]
+        return [{"ssid": s, "signal": g, "securite": sec, "actif": self.mode == "client" and s == self.network,
+                 "connu": s in self.known_networks} for s, g, sec in networks]
+
+    def known(self):
+        return [{"ssid": s, "actif": self.mode == "client" and s == self.network} for s in self.known_networks]
+
+    def connect(self, ssid, password):
+        time.sleep(self.delay)
+        if password and (len(password) < 8 or password.startswith("faux")):
+            raise WifiError("connexion impossible : mot de passe, ou réseau hors de portée")
+        self.mode, self.network = "client", ssid
+        if ssid not in self.known_networks:
+            self.known_networks.append(ssid)
+        return self.status()
+
+    def forget(self, ssid):
+        if ssid not in self.known_networks:
+            raise WifiError(f"« {ssid} » n'est pas mémorisé")
+        self.known_networks.remove(ssid)
+        if self.mode == "client" and self.network == ssid:
+            self.mode = "aucun"
+        return {"oublie": ssid}
+
+    def create(self):
+        self.password = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(12))
+        self.mode = "point d'accès"
+        return {"mode": self.mode, "reseau": self.name, "mot_de_passe": self.password, "adresse": "10.42.0.1"}
+
+    def stop(self):
+        was = self.mode == "point d'accès"
+        self.mode = "client" if self.known_networks else "aucun"
+        self.network = self.known_networks[0] if self.known_networks else ""
+        return {"arrete": was}
+
+
+def default_wifi(name: str):
+    """num-wifi sur le Pi ; PISIM_WIFI=simule (ou hors Linux) : simulé ;
+    PISIM_WIFI=non : aucun."""
+    choice = os.environ.get("PISIM_WIFI", "auto")
+    if choice == "non":
+        return None
+    if choice == "simule":
+        return SimulatedWifi(name)
+    if SystemWifi.available() and shutil.which("nmcli"):
+        return SystemWifi()
+    return SimulatedWifi(name) if platform.system() != "Linux" else None
+
+
+# --- Le service ---
+
+class WirelessService:
+    """Port 6 de la session locale du Pi. relay : son RelayLink (pairs,
+    pont) ; store : identité du Pi ; wifi : SystemWifi, SimulatedWifi ou
+    None ; discover(timeout) -> [wireless.Found] ; make_bridge(...) : pont
+    vers un autre module (tests : remplaçable)."""
+
+    def __init__(self, session, relay, store, wifi=None, log=print, discover=None, make_bridge=None,
+                 bluetooth=None):
+        self.session, self.relay, self.store, self.wifi, self._log = session, relay, store, wifi, log
+        self._discover = discover
+        self._make_bridge = make_bridge
+        self.bluetooth = bluetooth          # objet avec .active, .start(), .stop() (ble.BluetoothSwitch)
+        self.bridge = None
+        self.modules = {}                   # nom -> wireless.Found (dernière recherche)
+        self._names = {}                    # nom affiché (NFKD) -> vrai nom (réseau ou module)
+        self._outbox = queue.Queue()        # réponses prêtes (fil -> boucle principale)
+        self._pending = deque()
+        self._code = None                   # (événement, [code]) : appairage en attente
+        self._busy = threading.Lock()
+        session.port_handlers[PORT_WIRELESS] = self.handle
+
+    # --- Envoi ---
+
+    def _reply(self, payload: bytes) -> None:
+        self._outbox.put(payload)
+
+    def poll(self) -> None:
+        if self.bridge is not None:
+            self.bridge.poll()
+            if self.bridge.error and not getattr(self.bridge, "reported", False):
+                self.bridge.reported = True
+                self._reply(encode_result(REQ_LINK, RESULT_ERROR, self.bridge.error))
+                self._close_bridge()
+            elif self.bridge.connected and not getattr(self.bridge, "reported", False):
+                self.bridge.reported = True
+                self._reply(encode_result(REQ_LINK, RESULT_OK, f"relié à « {self.bridge.peer_name} »"))
+        # Le canal 2 garde 4 messages en file : le reste attend ici
+        while self._pending or not self._outbox.empty():
+            if not self._pending:
+                self._pending.append(self._outbox.get_nowait())
+            if not self.session.connected:
+                self._pending.clear()
+                while not self._outbox.empty():
+                    self._outbox.get_nowait()
+                return
+            if not self.session.send_normal(PORT_WIRELESS, self._pending[0]):
+                return
+            self._pending.popleft()
+
+    # --- Réception ---
+
+    def handle(self, port: int, data: bytes) -> None:
+        if not data:
+            return
+        request, body = data[0], data[1:]
+        handlers = {
+            REQ_STATUS: self._status, REQ_SCAN: self._scan, REQ_CONNECT: self._connect, REQ_FORGET: self._forget,
+            REQ_CREATE: self._create, REQ_STOP: self._stop, REQ_KNOWN: self._known, REQ_MODULES: self._modules,
+            REQ_LINK: self._link, REQ_UNLINK: self._unlink, REQ_BLUETOOTH: self._bluetooth, REQ_CODE: self._code_typed,
+        }
+        handler = handlers.get(request)
+        if handler is None:
+            self._reply(encode_result(request, RESULT_ERROR, "demande inconnue (pi-sim trop ancien ?)"))
+            return
+        if request in (REQ_STATUS, REQ_LINK, REQ_UNLINK, REQ_BLUETOOTH, REQ_CODE):
+            handler(body)                   # rapide (ou lance son propre fil)
+        else:
+            threading.Thread(target=self._guarded, args=(request, handler, body), daemon=True,
+                             name=f"sans-fil : demande {request:#x}").start()
+
+    def _guarded(self, request, handler, body):
+        if not self._busy.acquire(blocking=False):
+            self._reply(encode_result(request, RESULT_ERROR, "une autre opération est en cours"))
+            return
+        try:
+            handler(body)
+        except WifiError as error:
+            kind = {REQ_SCAN: LIST_NETWORKS, REQ_KNOWN: LIST_KNOWN, REQ_MODULES: LIST_MODULES}.get(request)
+            if kind is not None:
+                self._reply(encode_end(kind, 0, str(error)))
+            else:
+                self._reply(encode_result(request, RESULT_ERROR, str(error)))
+        except Exception as error:          # jamais de fil mort sans réponse
+            self._log(f"sans-fil : {request:#x} : {error!r}")
+            self._reply(encode_result(request, RESULT_ERROR, f"erreur : {error}"))
+        finally:
+            self._busy.release()
+
+    def _real(self, shown: str) -> str:
+        """Le vrai nom d'un réseau ou d'un module renvoyé par la calculatrice
+        (elle le connaît en NFKD, tronqué à 32 octets)."""
+        if shown in self._names:
+            return self._names[shown]
+        for key, real in self._names.items():
+            if display(key) == display(shown):
+                return real
+        return shown
+
+    def _shown(self, name: str) -> str:
+        shown = _cstr(name, 32)[:-1].decode("utf-8")
+        self._names[shown] = name
+        return name
+
+    def _need_wifi(self):
+        if self.wifi is None:
+            raise WifiError("Wi-Fi non pilotable ici (num-wifi absent : relancer deploy-pi.sh)")
+        return self.wifi
+
+    # --- Wi-Fi ---
+
+    def status_payload(self) -> bytes:
+        state = {}
+        if self.wifi is not None:
+            try:
+                state = self.wifi.status()
+            except WifiError as error:
+                state = {"mode": "aucun", "erreur": str(error)}
+        mode = {"client": MODE_CLIENT, "point d'accès": MODE_AP, "aucun": MODE_NONE}.get(state.get("mode"),
+                                                                                       MODE_UNAVAILABLE)
+        if self.wifi is None:
+            mode = MODE_UNAVAILABLE
+        flags = STATUS_FLAG_WIFI_CONTROL if self.wifi is not None else 0
+        if self.bluetooth is not None and self.bluetooth.active:
+            flags |= STATUS_FLAG_BLUETOOTH
+        peer = ""
+        if self.bridge is not None and self.bridge.connected:
+            flags |= STATUS_FLAG_LINKED
+            peer = self.bridge.peer_name or ""
+        elif self.relay is not None and self.relay.peer is not None:
+            flags |= STATUS_FLAG_PEER
+            peer = self.relay.peer.name
+        return encode_status(mode, self.store.name, state.get("reseau", ""), state.get("adresse") or "", peer,
+                             state.get("signal"), state.get("clients"), flags)
+
+    def _status(self, body):
+        self._reply(self.status_payload())
+
+    def _scan(self, body):
+        networks = self._need_wifi().scan()[:MAX_ENTRIES]
+        for n in networks:
+            flags = (ENTRY_SECURED if n.get("securite") else 0) | (ENTRY_ACTIVE if n.get("actif") else 0) \
+                | (ENTRY_KNOWN if n.get("connu") else 0)
+            self._reply(encode_entry(LIST_NETWORKS, self._shown(n["ssid"]), n.get("signal"), flags))
+        self._reply(encode_end(LIST_NETWORKS, len(networks)))
+
+    def _known(self, body):
+        networks = self._need_wifi().known()[:MAX_ENTRIES]
+        for n in networks:
+            self._reply(encode_entry(LIST_KNOWN, self._shown(n["ssid"]), None,
+                                     ENTRY_KNOWN | (ENTRY_ACTIVE if n.get("actif") else 0)))
+        self._reply(encode_end(LIST_KNOWN, len(networks)))
+
+    def _connect(self, body):
+        ssid, password = split_strings(body, 2)
+        ssid = self._real(ssid)
+        try:
+            self._reply(encode_result(REQ_CONNECT, RESULT_PENDING, f"connexion à « {ssid} »…"))
+            self._need_wifi().connect(ssid, password)
+        finally:
+            password = None                 # ni gardé ni écrit dans le journal
+        self._log(f"sans-fil : Wi-Fi « {ssid} » rejoint")
+        self._reply(encode_result(REQ_CONNECT, RESULT_OK, f"connecté à « {ssid} »"))
+        self._reply(self.status_payload())
+
+    def _forget(self, body):
+        (ssid,) = split_strings(body, 1)
+        ssid = self._real(ssid)
+        self._need_wifi().forget(ssid)
+        self._reply(encode_result(REQ_FORGET, RESULT_OK, f"« {ssid} » oublié"))
+
+    def _create(self, body):
+        result = self._need_wifi().create()
+        self._log(f"sans-fil : réseau « {result.get('reseau')} » créé depuis la calculatrice")
+        self._reply(encode_created(result.get("reseau", ""), result.get("mot_de_passe", ""),
+                                   result.get("adresse", "")))
+        self._reply(self.status_payload())
+
+    def _stop(self, body):
+        result = self._need_wifi().stop()
+        self._reply(encode_result(REQ_STOP, RESULT_OK, "réseau du Pi coupé" if result.get("arrete")
+                                  else "pas de réseau du Pi actif"))
+        self._reply(self.status_payload())
+
+    # --- Modules NUM voisins (docs/sans-fil.md §8) ---
+
+    def _modules(self, body):
+        from . import wireless
+        discover = self._discover or (lambda timeout: wireless.discover(timeout))
+        found = [f for f in discover(2.5) if f.ident != self.store.ident]
+        paired = {ident for ident, _, _ in self.store.pairs()}
+        self.modules = {}
+        for f in found[:MAX_ENTRIES]:
+            self.modules[f.name] = f
+        linked = self.bridge.peer_name if self.bridge is not None and self.bridge.connected else None
+        for name, f in self.modules.items():
+            flags = (ENTRY_KNOWN if f.ident in paired else 0) | (ENTRY_ACTIVE if name == linked else 0)
+            self._reply(encode_entry(LIST_MODULES, self._shown(name), None, flags))
+        self._reply(encode_end(LIST_MODULES, len(self.modules)))
+
+    def _link(self, body):
+        if not body:
+            self._reply(encode_result(REQ_LINK, RESULT_ERROR, "module attendu"))
+            return
+        bluetooth = bool(body[0] & 1)
+        (name,) = split_strings(body[1:], 1)
+        name = self._real(name)
+        found = self.modules.get(name)
+        if found is None and not bluetooth:
+            self._reply(encode_result(REQ_LINK, RESULT_ERROR, f"« {name} » introuvable : relancer la recherche"))
+            return
+        if self.relay is None:
+            self._reply(encode_result(REQ_LINK, RESULT_ERROR, "relais sans fil arrêté (--sans-fil)"))
+            return
+        self._close_bridge()
+        ident = found.ident if found is not None else None
+        paired = ident is not None and self.store.key_for(ident) is not None
+        pair_code = None
+        if not paired:
+            event, box = threading.Event(), []
+            self._code = (event, box)
+
+            def pair_code():
+                # Appelé quand l'autre Pi a affiché son code sur sa calculatrice
+                self._reply(encode_result(REQ_LINK, RESULT_CODE,
+                                          f"code affiché sur la calculatrice de « {name} »"))
+                if not event.wait(CODE_TIMEOUT) or not box:
+                    return None
+                return box[0]
+        make = self._make_bridge
+        if make is None:
+            from .bridge import Bridge
+            make = Bridge
+        target = (found.host, found.port) if found is not None else None
+        self.bridge = make(self.relay, self.store, target=target, want_id=ident, pair_code=pair_code,
+                           transport="ble" if bluetooth else "wifi", log=self._log)
+        self._reply(encode_result(REQ_LINK, RESULT_PENDING, f"connexion à « {name} »…"))
+
+    def _code_typed(self, body):
+        code = body[:4].decode("ascii", errors="ignore")
+        if self._code is None or not code.isdigit():
+            self._reply(encode_result(REQ_CODE, RESULT_ERROR, "aucun appairage en attente"))
+            return
+        event, box = self._code
+        box.append(int(code))
+        event.set()
+        self._code = None
+
+    def _unlink(self, body):
+        was = self.bridge is not None
+        self._close_bridge()
+        self._reply(encode_result(REQ_UNLINK, RESULT_OK, "module délié" if was else "aucun module relié"))
+        self._reply(self.status_payload())
+
+    def _close_bridge(self):
+        if self._code is not None:
+            self._code[0].set()
+            self._code = None
+        bridge, self.bridge = self.bridge, None
+        if bridge is not None:
+            bridge.close()
+
+    # --- Bluetooth (docs/sans-fil.md §3) ---
+
+    def _bluetooth(self, body):
+        on = bool(body[:1] and body[0])
+        if self.bluetooth is None:
+            self._reply(encode_result(REQ_BLUETOOTH, RESULT_ERROR, "Bluetooth indisponible ici"))
+            return
+        try:
+            self.bluetooth.start() if on else self.bluetooth.stop()
+        except Exception as error:          # BlueZ absent, droits…
+            self._reply(encode_result(REQ_BLUETOOTH, RESULT_ERROR, f"Bluetooth : {error}"))
+            return
+        self._reply(encode_result(REQ_BLUETOOTH, RESULT_OK, "Bluetooth activé" if on else "Bluetooth coupé"))
+        self._reply(self.status_payload())
+
+    def close(self):
+        self._close_bridge()
+

@@ -206,8 +206,17 @@ Event getPlatformEvent() {
      * touches rejouées, une seule fois (captures de la doc,
      * scripts/sim-capture.py) */
     static bool sScreenshotSaved = false;
+    /* NUM_SCREENSHOT_DELAY_MS : avec une liaison ouverte, la capture attend
+     * ce délai après la dernière touche (réponses de pi-sim affichées) */
+    static uint64_t sReplayDoneAt = 0;
+    if (sReplayDoneAt == 0) {
+      sReplayDoneAt = Ion::Timing::millis() + 1;
+    }
+    const char * delayText = getenv("NUM_SCREENSHOT_DELAY_MS");
+    uint64_t delay = delayText != nullptr && USB::Link::isActive() ? strtoul(delayText, nullptr, 10) : 0;
     const char * screenshot = getenv("NUM_SCREENSHOT");
-    if (!sScreenshotSaved && screenshot != nullptr && screenshot[0] != 0) {
+    if (!sScreenshotSaved && screenshot != nullptr && screenshot[0] != 0
+        && Ion::Timing::millis() >= sReplayDoneAt + delay) {
       sScreenshotSaved = true;
       Simulator::Platform::saveImage(Simulator::Framebuffer::address(), Ion::Display::Width, Ion::Display::Height, screenshot);
     }

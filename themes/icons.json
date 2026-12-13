@@ -20,6 +20,7 @@
     "apps/video/video_icon.png" : "apps/video_icon.png",
     "apps/labo/labo_icon.png" : "apps/labo_icon.png",
     "apps/files/files_icon.png" : "apps/files_icon.png",
+    "apps/wireless/wireless_icon.png" : "apps/wireless_icon.png",
     
     "apps/probability/images/binomial_icon.png" : "probability/binomial_icon.png",
     "apps/probability/images/calcul1_icon.png" : "probability/calcul1_icon.png",

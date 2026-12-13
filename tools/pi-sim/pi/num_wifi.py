@@ -7,6 +7,7 @@
     num-wifi creer [--garder]          le Pi crée son réseau NUM-xxxx (mot de passe tiré au hasard)
     num-wifi arreter                   coupe ce réseau, revient aux réseaux connus
     num-wifi etat                      mode (client, point d'accès, aucun), réseau, adresse
+    num-wifi connus                    réseaux mémorisés
     num-wifi nom                       nom unique du Pi (NUM-xxxx, d'après le numéro de série)
     num-wifi auto [--attente S]        au démarrage : point d'accès si aucun réseau connu en S s
 
@@ -295,6 +296,10 @@ def connect(ssid, password):
     return status()
 
 
+def known():
+    return [{"ssid": name, "actif": bool(device)} for name, _, device in wifi_connections() if name != AP_CONNECTION]
+
+
 def forget(ssid):
     gone = 0
     for name, ident, _ in wifi_connections():
@@ -429,6 +434,11 @@ def show(command, result):
         print(f"réseau connu joint : « {result['reseau']} »")
     elif command == "arreter":
         print("point d'accès coupé ; retour aux réseaux mémorisés" if result["arrete"] else "pas de point d'accès actif")
+    elif command == "connus":
+        if not result:
+            print("aucun réseau mémorisé")
+        for n in result:
+            print(n["ssid"] + ("  (connecté)" if n["actif"] else ""))
     elif command == "oublier":
         print(f"« {result['oublie']} » oublié")
     elif command == "nom":
@@ -456,6 +466,7 @@ def build_parser():
     creating.add_argument("--garder", action="store_true", help="garder le mot de passe actuel")
     sub.add_parser("arreter", help="couper le réseau du Pi")
     sub.add_parser("etat", help="mode, réseau, adresse")
+    sub.add_parser("connus", help="réseaux mémorisés")
     sub.add_parser("nom", help="nom unique du Pi")
     starting = sub.add_parser("auto", help="au démarrage : point d'accès si aucun réseau connu")
     starting.add_argument("--attente", type=float, default=float(os.environ.get("ATTENTE", "45")))
@@ -465,7 +476,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in ("nom", "etat", "scan") and os.geteuid() != 0:
+        if args.command not in ("nom", "etat", "scan", "connus") and os.geteuid() != 0:
             raise WifiError("à lancer avec sudo (sudo num-wifi " + args.command + " …)")
         if args.command == "scan":
             result = scan()
@@ -481,6 +492,8 @@ def main(argv=None):
             result = status()
         elif args.command == "nom":
             result = {"nom": unique_name()}
+        elif args.command == "connus":
+            result = known()
         else:
             result = auto(args.attente)
     except WifiError as error:

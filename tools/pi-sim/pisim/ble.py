@@ -294,3 +294,31 @@ def connect_central(timeout=10.0, name=None, log=print):
     log(f"Bluetooth : connecté à « {device.name or device.address} » "
         f"(paquets de {write_size} octets vers le Pi, {notify_size} vers le Mac)")
     return pipe, device.name or device.address
+
+
+class BluetoothSwitch:
+    """Bluetooth du Pi activé ou coupé à la demande (Labo > Sans-fil,
+    REQ_BLUETOOTH ; --bluetooth au démarrage). make() -> objet avec close()
+    (BlePeripheral) ; tests : un faux."""
+
+    def __init__(self, make, log=print):
+        self._make = make
+        self._log = log
+        self._peripheral = None
+
+    @property
+    def active(self) -> bool:
+        return self._peripheral is not None
+
+    def start(self) -> None:
+        if self._peripheral is None:
+            self._peripheral = self._make()
+
+    def stop(self) -> None:
+        peripheral, self._peripheral = self._peripheral, None
+        if peripheral is not None:
+            peripheral.close()
+            self._log("Bluetooth : coupé")
+
+    def close(self) -> None:
+        self.stop()

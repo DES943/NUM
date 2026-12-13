@@ -1,6 +1,7 @@
 #include "labo_controller.h"
 #include "session.h"
 #include "../apps_container.h"
+#include "../wireless/wireless_controller.h"
 #include "../global_preferences.h"
 #include "apps/i18n.h"
 #include <apps/shared/link/session.h>
@@ -191,6 +192,14 @@ void LaboController::open(Entry entry) {
     case Entry::Files: app = I18n::Message::FilesApp; break;
     case Entry::Pong: app = I18n::Message::PongApp; break;
     case Entry::Video: app = I18n::Message::VideoApp; break;
+    case Entry::WirelessNetworks:
+    case Entry::WirelessModules:
+    case Entry::WirelessBluetooth:
+      Wireless::SetStartScreen(entry == Entry::WirelessModules ? Wireless::StartScreen::Modules
+                               : (entry == Entry::WirelessBluetooth ? Wireless::StartScreen::Bluetooth
+                                                                    : Wireless::StartScreen::Home));
+      app = I18n::Message::WirelessApp;
+      break;
     case Entry::Diagnostic:
       setMode(Screen::Mode::Diagnostic);
       return;

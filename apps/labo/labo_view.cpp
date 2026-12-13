@@ -17,6 +17,9 @@ static I18n::Message EntryName(Entry entry) {
     case Entry::Internet: return I18n::Message::LaboInternet;
     case Entry::ChatGPT: return I18n::Message::LaboChatGPT;
     case Entry::YouTube: return I18n::Message::LaboYouTube;
+    case Entry::WirelessNetworks: return I18n::Message::LaboWirelessNetworks;
+    case Entry::WirelessModules: return I18n::Message::LaboWirelessModules;
+    case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetooth;
   }
   return I18n::Message::LaboDiagnostic;
 }
@@ -31,6 +34,9 @@ static I18n::Message EntryHelp(Entry entry) {
     case Entry::Hide: return I18n::Message::LaboHideHelp;
     case Entry::Flash: return I18n::Message::LaboFlashHelp;
     case Entry::Internet: return I18n::Message::LaboInternetHelp;
+    case Entry::WirelessNetworks: return I18n::Message::LaboWirelessNetworksHelp;
+    case Entry::WirelessModules: return I18n::Message::LaboWirelessModulesHelp;
+    case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetoothHelp;
     case Entry::ChatGPT: return I18n::Message::LaboChatGPTHelp;
     case Entry::YouTube: return I18n::Message::LaboYouTubeHelp;
   }
@@ -42,6 +48,7 @@ static I18n::Message TabName(int tab) {
     case Tab::Link: return I18n::Message::LaboTabLink;
     case Tab::Games: return I18n::Message::LaboTabGames;
     case Tab::Media: return I18n::Message::LaboTabMedia;
+    case Tab::Wireless: return I18n::Message::LaboTabWireless;
     case Tab::Tools: return I18n::Message::LaboTabTools;
   }
   return I18n::Message::LaboTabLink;
