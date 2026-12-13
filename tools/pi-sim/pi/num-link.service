@@ -19,6 +19,9 @@ Environment=PISIM_ARGS=--precalc
 # pour le Bluetooth en plus
 Environment=PISIM_SANS_FIL=--sans-fil
 EnvironmentFile=-/etc/default/num-link
+# Bluetooth débloqué à chaque lancement (« + » : en root ; « - » : sans
+# rfkill, on continue) ; bluetoothd l'allume (AutoEnable, install-pi.sh)
+ExecStartPre=-+/usr/sbin/rfkill unblock bluetooth
 ExecStart=@DOSSIER@/.venv/bin/python -m pisim library $PISIM_SANS_FIL $PISIM_ARGS
 Restart=always
 RestartSec=2

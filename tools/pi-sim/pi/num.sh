@@ -174,12 +174,32 @@ bluetooth() {
                 echo "Bluetooth : activé au démarrage du service"
             else
                 echo "Bluetooth : coupé au démarrage (Labo > Sans-fil > Bluetooth l'active jusqu'au redémarrage)"
+            fi
+            if command -v rfkill >/dev/null 2>&1; then
+                rfkill list bluetooth 2>/dev/null | grep -i blocked | sed 's/^[[:space:]]*/  rfkill : /'
+            fi
+            if command -v bluetoothctl >/dev/null 2>&1; then
+                bluetoothctl show 2>/dev/null | grep -E 'Powered|PowerState' | sed 's/^[[:space:]]*/  adaptateur : /'
             fi ;;
         marche|arret)
             [ "$(id -u)" -eq 0 ] || { echo "sudo num bluetooth $1" >&2; exit 1; }
             sed -i '/^PISIM_SANS_FIL=/d' "$file"
             if [ "$1" = marche ]; then
                 echo 'PISIM_SANS_FIL="--sans-fil --bluetooth"' >> "$file"
+                # Adaptateur débloqué et allumé, durablement (AutoEnable)
+                rfkill unblock bluetooth 2>/dev/null || true
+                main=/etc/bluetooth/main.conf
+                if [ -f "$main" ] && ! grep -q '^AutoEnable=true' "$main"; then
+                    if grep -q '^[#;]*[[:space:]]*AutoEnable[[:space:]]*=' "$main"; then
+                        sed -i 's/^[#;]*[[:space:]]*AutoEnable[[:space:]]*=.*/AutoEnable=true/' "$main"
+                    elif grep -q '^\[Policy\]' "$main"; then
+                        sed -i '/^\[Policy\]/a AutoEnable=true' "$main"
+                    else
+                        printf '\n[Policy]\nAutoEnable=true\n' >> "$main"
+                    fi
+                fi
+                systemctl enable --now bluetooth >/dev/null 2>&1 || true
+                timeout 10 bluetoothctl power on >/dev/null 2>&1 || true
             fi
             systemctl restart num-link
             bluetooth etat ;;

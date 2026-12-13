@@ -287,3 +287,44 @@ def test_peripheral_readvertises_after_each_link(monkeypatch):
         assert "Bluetooth : annonce relancée" in logs
     finally:
         peripheral.close()
+
+
+def _rfkill(tmp_path, entries):
+    for index, (kind, soft, hard) in enumerate(entries):
+        folder = tmp_path / "sys/class/rfkill" / f"rfkill{index}"
+        folder.mkdir(parents=True)
+        (folder / "type").write_text(kind + "\n")
+        (folder / "soft").write_text(f"{soft}\n")
+        (folder / "hard").write_text(f"{hard}\n")
+    return str(tmp_path)
+
+
+def test_rfkill_state_and_reason(tmp_path):
+    assert ble.rfkill_state(str(tmp_path)) is None and ble.blocked_reason(str(tmp_path)) == ""
+    root = _rfkill(tmp_path / "a", [("wlan", 1, 0), ("bluetooth", 0, 0)])
+    assert ble.rfkill_state(root) == (False, False) and ble.blocked_reason(root) == ""
+    root = _rfkill(tmp_path / "b", [("wlan", 0, 0), ("bluetooth", 1, 0)])
+    assert ble.rfkill_state(root) == (True, False)
+    assert "rfkill unblock bluetooth" in ble.blocked_reason(root)
+    root = _rfkill(tmp_path / "c", [("bluetooth", 0, 1)])
+    assert "interrupteur" in ble.blocked_reason(root)
+
+
+def test_peripheral_refuses_clearly_when_blocked(monkeypatch):
+    import types
+    fake = types.ModuleType("bless")
+    fake.BlessServer = _FakeBlessServer
+    fake.GATTAttributePermissions = types.SimpleNamespace(writeable=1, readable=2)
+    fake.GATTCharacteristicProperties = types.SimpleNamespace(write=1, write_without_response=2, notify=4, read=8)
+    monkeypatch.setitem(sys.modules, "bless", fake)
+    monkeypatch.setattr(ble, "blocked_reason", lambda root="/": "Bluetooth bloqué (rfkill : Soft blocked)")
+    with pytest.raises(RuntimeError, match="Soft blocked"):
+        ble.BlePeripheral("NUM-TEST", lambda pipe, address: None, log=lambda m: None)
+
+
+def test_selftest_flags_blocked_bluetooth(tmp_path):
+    from pisim import selftest
+    lines = []
+    report = selftest.Report(lines.append)
+    selftest.check_bluetooth(report, _rfkill(tmp_path, [("bluetooth", 1, 0)]))
+    assert report.problems == 1 and any("rfkill unblock bluetooth" in line for line in lines)

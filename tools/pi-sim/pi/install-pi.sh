@@ -72,6 +72,45 @@ BAD=$(mktemp)
 trap 'rm -f "$SUMMARY" "$BAD"' EXIT
 note() { printf '%s\n' "$*" >> "$SUMMARY"; }
 
+# Bluetooth débloqué (rfkill) et allumé ; AutoEnable=true dans
+# /etc/bluetooth/main.conf pour qu'il le reste après un redémarrage
+bluetooth_ready() {
+    if ! command -v rfkill >/dev/null 2>&1 || ! rfkill list bluetooth 2>/dev/null | grep -q .; then
+        echo "pas d'adaptateur Bluetooth vu par rfkill"
+        return 0
+    fi
+    if rfkill list bluetooth | grep -qi 'soft blocked: yes'; then
+        rfkill unblock bluetooth
+        note "Bluetooth débloqué (rfkill unblock bluetooth)"
+    fi
+    if rfkill list bluetooth | grep -qi 'hard blocked: yes'; then
+        note "attention : Bluetooth bloqué par un interrupteur matériel (rfkill Hard blocked)"
+    fi
+    MAIN=/etc/bluetooth/main.conf
+    if [ -f "$MAIN" ]; then
+        before=$(cksum < "$MAIN")
+        if grep -q '^[#;]*[[:space:]]*AutoEnable[[:space:]]*=' "$MAIN"; then
+            sed -i 's/^[#;]*[[:space:]]*AutoEnable[[:space:]]*=.*/AutoEnable=true/' "$MAIN"
+        elif grep -q '^\[Policy\]' "$MAIN"; then
+            sed -i '/^\[Policy\]/a AutoEnable=true' "$MAIN"
+        else
+            printf '\n[Policy]\nAutoEnable=true\n' >> "$MAIN"
+        fi
+        [ "$before" = "$(cksum < "$MAIN")" ] || note "Bluetooth : AutoEnable=true (allumé à chaque démarrage)"
+    fi
+    systemctl enable bluetooth >/dev/null 2>&1 || true
+    systemctl start bluetooth 2>/dev/null || true
+    if command -v bluetoothctl >/dev/null 2>&1; then
+        if ! bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
+            timeout 10 bluetoothctl power on >/dev/null 2>&1 || true
+            sleep 1
+        fi
+        powered=$(bluetoothctl show 2>/dev/null | sed -n 's/^[[:space:]]*Powered: //p' | head -1)
+        echo "rfkill : $(rfkill list bluetooth | grep -i 'soft blocked' | head -1 | sed 's/^[[:space:]]*//') ; Powered: ${powered:-?}"
+        [ "$powered" = yes ] || note "attention : adaptateur Bluetooth éteint (bluetoothctl show : Powered: ${powered:-?})"
+    fi
+}
+
 say "Paquets (apt)"
 # python3-av : PyAV lié au ffmpeg du système, qui a le décodeur matériel
 # h264_v4l2m2m (les roues pip embarquent un ffmpeg sans lui) ; gcc : module
@@ -81,7 +120,7 @@ say "Paquets (apt)"
 # connectés au réseau du Pi
 PACKAGES="python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4
     python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg python3-zeroconf avahi-daemon avahi-utils bluez
-    iw usbutils sudo"
+    rfkill iw usbutils sudo"
 MISSING=""
 for package in $PACKAGES; do
     dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "ok installed" || MISSING="$MISSING $package"
@@ -157,6 +196,14 @@ fi
 if getent group bluetooth >/dev/null; then
     usermod -aG bluetooth "$USER_NAME"
 fi
+
+say "Bluetooth (adaptateur débloqué et allumé)"
+# Raspberry Pi OS livre parfois le Bluetooth bloqué (rfkill « Soft blocked:
+# yes », bluetoothctl « PowerState: off-blocked ») : l'annonce BLE est alors
+# refusée (« Failed to add advertisement: Rejected (0x0b) »). Débloqué ici,
+# allumé par bluetoothd à chaque démarrage (AutoEnable), et redébloqué par
+# le service num-link à chaque lancement (ExecStartPre) : durable.
+bluetooth_ready
 "$DIR/.venv/bin/python3" -c "import PIL, lz4, usb, av" 2>/dev/null || note "attention : PIL, lz4, usb ou av manque dans le venv"
 
 say "Module natif des tuiles (compilé une fois ici, pas au premier boot)"

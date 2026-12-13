@@ -24,6 +24,7 @@ BlePeripheral et connect_central parlent à la radio.
 """
 
 import asyncio
+import os
 import struct
 import threading
 import time
@@ -246,6 +247,45 @@ def available() -> str:
         return "bleak absent (pip install bleak)"
 
 
+def rfkill_state(root: str = "/"):
+    """État rfkill du Bluetooth (Linux, /sys/class/rfkill) : None s'il n'y a
+    pas d'adaptateur Bluetooth vu par rfkill (Mac, Pi sans Bluetooth), sinon
+    (bloqué par logiciel, bloqué par interrupteur) pour le premier adaptateur
+    bloqué, ou (False, False)."""
+    folder = os.path.join(root, "sys/class/rfkill")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    found = None
+    for name in names:
+        def read(field):
+            try:
+                with open(os.path.join(folder, name, field), encoding="ascii") as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+        if read("type") != "bluetooth":
+            continue
+        state = (read("soft") == "1", read("hard") == "1")
+        if any(state):
+            return state
+        found = state
+    return found
+
+
+def blocked_reason(root: str = "/") -> str:
+    """Pourquoi le Bluetooth du Pi ne peut pas annoncer (rfkill), ou ""."""
+    state = rfkill_state(root)
+    if state is None or not any(state):
+        return ""
+    soft, hard = state
+    if hard:
+        return "Bluetooth bloqué par un interrupteur matériel (rfkill : Hard blocked)"
+    return ("Bluetooth bloqué (rfkill : Soft blocked) : sudo rfkill unblock bluetooth, puis "
+            "bluetoothctl power on (ou sudo num bluetooth marche, durable)")
+
+
 def explain_error(error) -> str:
     """Message d'une erreur BlueZ, en clair quand on connaît la cause."""
     text = str(error) or type(error).__name__
@@ -257,6 +297,29 @@ def explain_error(error) -> str:
     return text
 
 
+async def _power_on(server) -> None:
+    """Adaptateur éteint (bluetoothctl : « Powered: no ») : on l'allume par
+    D-Bus (le compte du service est dans le groupe bluetooth). Sans
+    réponse claire, on laisse bless essayer ; un refus devient une cause
+    lisible."""
+    setup = getattr(server, "setup_task", None)
+    if setup is not None:
+        await setup
+    bus, adapter = getattr(server, "bus", None), getattr(server, "adapter", None)
+    if bus is None or adapter is None:
+        return
+    try:
+        properties = adapter.get_interface("org.freedesktop.DBus.Properties")
+        powered = await properties.call_get("org.bluez.Adapter1", "Powered")
+        if getattr(powered, "value", powered):
+            return
+        variant = type(powered)("b", True)
+        await properties.call_set("org.bluez.Adapter1", "Powered", variant)
+    except Exception as error:
+        raise RuntimeError(f"adaptateur Bluetooth éteint et impossible à allumer ({error}) : "
+                           "bluetoothctl power on (ou sudo num bluetooth marche)") from error
+
+
 class BlePeripheral:
     """Pi : annonce le service NUM Link sous le nom name et passe chaque
     liaison ouverte par un Mac à accept(pipe, adresse)."""
@@ -266,6 +329,9 @@ class BlePeripheral:
             from bless import BlessServer, GATTAttributePermissions, GATTCharacteristicProperties
         except ImportError as error:
             raise RuntimeError("bless absent : .venv/bin/pip install bless (Pi, BlueZ)") from error
+        blocked = blocked_reason()
+        if blocked:
+            raise RuntimeError(blocked)
         self.log = log
         self._runner = _LoopThread("Bluetooth (périphérique)")
         self._keeper = AdvertisingKeeper()
@@ -278,6 +344,7 @@ class BlePeripheral:
 
         async def start():
             server = BlessServer(name=name, loop=self._runner.loop)
+            await _power_on(server)
             server.read_request_func = lambda characteristic, **kwargs: characteristic.value
             server.write_request_func = self._on_write
             await server.add_new_service(SERVICE_UUID)
@@ -291,7 +358,11 @@ class BlePeripheral:
                 None, GATTAttributePermissions.readable)
             await server.start()
             return server
-        self._server = self._runner.run(start(), timeout=20)
+        try:
+            self._server = self._runner.run(start(), timeout=20)
+        except Exception as error:
+            self._runner.stop()
+            raise RuntimeError(explain_error(error)) from error
         log(f"Bluetooth : « {name} » annoncé (service NUM Link)")
         threading.Thread(target=self._keep_advertising, daemon=True, name="Bluetooth : annonce").start()
 

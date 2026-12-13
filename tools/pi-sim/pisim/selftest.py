@@ -460,6 +460,25 @@ def check_usb(report):
                              "(tools/pi-sim/pi/99-num-link.rules, voir install-pi.sh)")
 
 
+def check_bluetooth(report, root="/"):
+    """Adaptateur Bluetooth du Pi débloqué (rfkill) ; rien à dire ailleurs."""
+    from . import ble
+    state = ble.rfkill_state(root)
+    if state is None:
+        return
+    report.title("Bluetooth")
+    reason = ble.blocked_reason(root)
+    if reason:
+        report.line(BAD, reason)
+    else:
+        report.line(OK, "adaptateur débloqué (rfkill)")
+    try:
+        import bless  # noqa: F401
+        report.line(OK, "bless présent (le Pi peut annoncer le service NUM Link)")
+    except Exception:
+        report.line(SKIP, "bless absent : Bluetooth indisponible (Wi-Fi seulement)")
+
+
 def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed=False) -> int:
     report = Report(log)
     log("pisim selftest")
@@ -472,6 +491,7 @@ def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed
         check_conversion(report, workers=workers, seconds=seconds, source=source, imposed=imposed)
     check_memory(report, quick=quick)
     check_usb(report)
+    check_bluetooth(report)
     log("")
     log("tout est prêt" if report.problems == 0 else
         f"{report.problems} point{'s' if report.problems > 1 else ''} à corriger (lignes « !! »)")
