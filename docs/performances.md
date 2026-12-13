@@ -577,3 +577,134 @@ Banc local (simulateur, relais pi-sim, 10 ms de retard par sens avec
 
 Sur le vrai Pi, le débit vers la calculatrice reste plafonné par l'USB
 (~570 Ko/s mesurés) : attendre 300 à 550 Ko/s sans perte.
+
+## Copie mémoire, réception USB et canal 3 en UDP (13 décembre 2026)
+
+Trois pistes de la liste d'améliorations, dans l'ordre : 1 (copie
+mémoire de la calculatrice), 2 (débit USB vers la calculatrice), 4 (canal
+3 en UDP). Le format 16 bits passe en premier.
+
+**Méthode de mesure sur le Mac.** Le simulateur utilise la libc du Mac,
+pas liba : il ne voit pas ces changements. Le code de la calculatrice est
+donc compilé comme pour elle (Cortex-M7, Thumb, `-ffreestanding`, mêmes
+`-O2`/`-Os`) et exécuté dans l'émulateur unicorn, qui compte les
+instructions (`tools/decode-bench/arm.sh` pour le décodage, `link.sh`
+pour la réception). Repère : le décodage YUV 320x240 compte 3,5 M
+instructions et prend 17 à 26 ms sur la calculatrice, soit ~5 à 7 ns par
+instruction. Les tuiles sont de vraies tuiles de pi-sim (images clés de
+`test-320x240-16bits`, le pire cas).
+
+### 1. memcpy par mots
+
+L'essai de TODO P10 n'avait pas été écarté pour un défaut : il a été
+annulé avec tout le travail non commité quand le plan a changé (retour à
+ee1fb091d), sans avoir été mesuré. Cette version reprend ses idées
+(écritures `uint32_t` non alignées dans `put2`, `__builtin_memcpy` pour
+les tailles constantes de lz4.c) et y ajoute un `memcpy` de liba par mots.
+
+Pourquoi elle est sûre :
+- même résultat que l'ancienne boucle dans tous les cas, chevauchements
+  compris : vérifié sur 809 088 cas (tailles 0 à 300, tous les
+  alignements, décalages −20 à +20 ; `tools/decode-bench/memcpy_check.c`) ;
+- les petites copies (< 16 octets) et le chevauchement « destination
+  après la source » gardent exactement la copie octet par octet ;
+- accès non alignés : le Cortex-M7 les accepte pour LDR/STR (personne ne
+  met CCR.UNALIGN_TRP) ; le type `aligned(1)` empêche GCC d'en faire des
+  LDRD/LDM, qui exigent l'alignement ;
+- `no-tree-loop-distribute-patterns` : GCC ne remplace pas la boucle par
+  un appel à `memcpy` (qui s'appellerait lui-même ; vérifié dans l'ELF) ;
+- décodage au bit près identique dans l'émulateur, quiz complet passé.
+
+| Décodage par image (émulateur ARM) | Avant | Après | Gain |
+|---|---|---|---|
+| 320x240-16bits (LZ4) | 0,911 M instr., 15 119 appels à memcpy | 0,246 M, 142 appels | −73 % |
+| 160x120-16bits | 1,098 M | 0,273 M | −75 % |
+| 320x240-yuv420 | 3,522 M, 59 982 appels | 1,769 M | −50 % |
+
+Banc autonome sur le Mac (même code, `run.sh`), ms par image : 16 bits
+0,040 → 0,018 ; 160x120 0,037 → 0,010 ; YUV 0,143 → 0,051. Attendu sur
+la calculatrice : décodage 320x240-16bits ~3,0 → ~1 ms, YUV 17-26 → ~9-13 ms.
+
+### 2a. Où passent les 137 ms d'une image 320x240-16bits
+
+Compte rendu : 7,3 i/s, soit 137 ms par image, à 579 Ko/s, soit ~79 Ko
+par image (dont 50 à 95 ms de « liaison », l'attente de place dans la
+file de pi-sim). Réception mesurée dans l'émulateur
+(`tools/decode-bench/link.sh` : FIFO USB → tampon → Session → gestionnaire,
+répartie par fonction), ramenée à 79 Ko, à ~4,6 ns par instruction (borne
+basse) :
+
+| Poste, par image | Avant | Comment |
+|---|---|---|
+| USB lui-même : 79 Ko sur le bus Full Speed (~1,15 Mo/s utiles au mieux) | ≥ 69 ms | calcul ; le reste du temps, le bus attend |
+| CRC-16 bit à bit (calculatrice) | ~22 ms (4,7 M instr., 66 % de la réception) | émulateur |
+| memmove octet par octet du décodeur de trames | ~5 ms (1,0 M) | émulateur |
+| Copies : FIFO → tampon (un `memcpy` de 4 octets par mot), tampon → morceaux de 256, → décodeur | ~5 ms (1,2 M) | émulateur |
+| Service USB (interruption : FIFO, repérage des PING) | ~2,6 ms (0,55 M) | émulateur ; le BILAN @45 en donne la valeur réelle |
+| Découpage en trames de 512 octets | 241 trames, 2,4 Ko d'en-têtes et CRC (3,0 %) : ~4 ms de bus ; pi-sim : 2,4 ms d'envoi par image sur le Mac (~15-20 ms estimés sur le Pi) | flux encodé par pi-sim, banc `stream --bench` |
+| Accusés | 0 : le canal 3 n'en a pas | protocole |
+| Décodage + écran (BILAN) | 11,9 ms | mesuré sur la calculatrice |
+
+La calculatrice passait donc ~35 ms par image à recevoir (CRC surtout),
+un temps que le BILAN ne comptait nulle part, plus 12 ms à décoder et
+dessiner : ~47 ms de calcul sur 137. Pendant ce temps l'interruption
+continue de remplir le tampon de 24 Ko, donc tout ne s'ajoute pas ; le
+reste (bus inoccupé, hôte) se mesure maintenant sur le vrai matériel
+(réception @49 du BILAN, ci-dessous).
+
+### 2b. Corrections
+
+- **CRC-16 par l'unité CRC du STM32F7** (`Ion::crc16Ccitt` : polynôme
+  0x1021 sur 16 bits, mots de 32 bits octets inversés) ; vérifiée au
+  premier appel sur le vecteur §10 et des longueurs non multiples de 4,
+  sinon table de 512 octets (simulateur aussi). Remise dans sa
+  configuration de reset après chaque calcul (`crc32Byte` du stockage
+  l'attend).
+- **Décodeur de trames** : un indice de début au lieu d'un memmove par
+  trame ; `memmove` vers l'avant passe par le `memcpy` par mots.
+- **FIFO USB** : chaque mot écrit tel quel (écriture non alignée) au lieu
+  d'un appel à `memcpy`.
+- **Repérage des PING** : quand l'application lisait le début d'une trame
+  incomplète, il repartait de 0 au milieu de sa charge, octet par octet
+  (un quart de la réception avec des trames de 2 Ko) ;
+  `pingScanAfterTake` saute à la fin de la trame.
+- **Trames de 2036 octets, négociées** : la calculatrice annonce un MTU de
+  réception de 2036 (une trame entière = un ÉCRIRE de 2048 octets) et
+  émet toujours au plus 512 ; pi-sim l'annonce en USB et en TCP et groupe
+  les tuiles par LOTS (`0x02`, ~4 tuiles par trame). Ancienne calculatrice
+  ou ancien pi-sim : 512, comme avant. Le sans-fil garde 512.
+- **BILAN de 53 octets** : réception en µs par image (@49), affichée dans
+  le Bilan de la calculatrice (« réception ») et par pi-sim.
+
+| Réception par image 320x240-16bits (émulateur, 95,6 Ko) | Avant | Après, trames de 512 | Après, trames de 2036 |
+|---|---|---|---|
+| Instructions | 8,60 M (87,8 par octet) | 1,55 M (15,8 par octet) | 1,51 M (15,7 par octet) |
+| dont CRC-16 | 5,65 M (bit à bit) | 0,88 M (table) | 0,87 M (table) |
+| Trames par image | 241 | 241 | 50 |
+| Octets d'en-têtes et CRC | 3,0 % | 3,0 % | 1,2 % |
+
+Avec l'unité CRC (non émulée), le CRC devrait tomber à ~0,1 M instructions (estimation) (un
+mot de 32 bits par écriture) : réception ~0,8 M, soit ~4 ms par image au
+lieu de ~40. Côté pi-sim (Mac, `stream --bench`, 320x240-16bits) :
+envoi 2,4 → 0,4 ms par image, CPU 14 → 8 %. Fichiers en TCP (simulateur),
+Pi → calculatrice : 221 → 738 Ko/s (fenêtre de 4 trames de 2 Ko). Ce qui
+reste se mesure sur le vrai matériel : si la calculatrice était le
+goulot, le 320x240-16bits doit monter vers ~12-14 i/s (limite du bus pour
+79 Ko par image).
+
+### 4. Canal 3 en UDP (Wi-Fi)
+
+Détails et protocole : `docs/sans-fil.md` §2 et §10. Mac seul, Pi
+virtuel + simulateur à travers `tests/net_emulator.py` (Wi-Fi imité :
+10 ms par sens, gigue 0 à 5 ms, 2 % de pertes ; une perte TCP retient
+tout ce qui suit pendant 100 ms), écho du canal 3 à 100 trames/s :
+
+| | TCP seul (avant) | UDP (après) |
+|---|---|---|
+| Aller-retour moyen | 62,6 ms | **34,9 ms** |
+| Maximum | 237,6 ms | **44,3 ms** |
+| Trames absentes | 0 | 6,6 % (perdues ou croisées) |
+| Pendant des transferts | 72,3 ms, max 231,5 | 34,6 ms, max 50,5 |
+
+Sans pertes ni gigue : 29,6 ms, max 39,7, 0 trame absente. Vrai Pi avant :
+22 ms en moyenne, 115 ms au maximum.
