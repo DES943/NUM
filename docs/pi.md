@@ -118,6 +118,22 @@ après le noyau (pi-sim lui-même : 2 s), mais lancé seulement à 13,8 s,
 derrière `swap.target` ; NetworkManager 21,7 s. Corrigé ensuite (plus
 d'attente de `swap.target`, démarrage rapide gardé), à remesurer.
 
+Essais de 27260731f (démarrage rapide oui) : num-link lancé à 10,4 s, pi-sim
+prêt à 13,2 s, alors que la chaîne critique de num-link s'arrête à
+`systemd-udevd` (5,55 s). Le seul autre `After=` qui finit tard est
+`systemd-udev-trigger` (le « coldplug » qui rejoue tous les appareils du
+Pi) ; il n'est plus attendu : il ne servait qu'à une calculatrice déjà en
+mode liaison avant udev, et pi-sim réessaie l'USB de lui-même. Sans mesure
+sur le Pi, ce n'est qu'une hypothèse : `num demarrage` liste maintenant
+chaque dépendance de num-link avec l'instant où elle est devenue active et
+nomme la dernière prête avant lui ; un écart de plus de 0,5 s veut dire
+que rien ne le retenait et que le CPU était pris ailleurs. Python lui-même
+(2,1 s mesurées) : l'installation écrit maintenant le bytecode du venv
+(`compileall`), qui sinon était compilé au premier lancement ; le reste est
+l'interpréteur sur un Cortex-A53 à 1 GHz, avec la carte SD. Les modules de
+pi-sim sont déjà importés à la demande (40 ms sur Mac). Objectif : prêt
+avant 10 s, à remesurer.
+
 Mesuré le 13 décembre : 44,6 s au total et pi-sim prêt à 28,9 s ; après
 `--demarrage-rapide`, 39,2 s, num-link lancé à 8,8 s mais USB ouvert à
 24,5 s (~16 s dans pi-sim, en partie à cause de NetworkManager, 20,9 s de
@@ -172,7 +188,9 @@ num demarrage
 ```
 
 Elle affiche `systemd-analyze`, les 12 services les plus lents, la chaîne
-critique de `num-link`, le moment où systemd a lancé num-link, chaque
+critique de `num-link`, le moment où systemd a lancé num-link, ses
+dépendances avec l'instant où chacune est devenue active (la dernière prête
+avant lui est nommée), chaque
 étape « démarrage : » de pi-sim, puis le moment où pi-sim a ouvert l'USB,
 en secondes depuis le démarrage du noyau. Ajouter les 2 à 3 s du
 micrologiciel ; à noter dans `docs/performances.md`.

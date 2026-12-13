@@ -232,6 +232,9 @@ bluetooth_ready
 say "Module natif des tuiles (compilé une fois ici, pas au premier boot)"
 sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -c 'from pisim import native; print(native.describe())'"
 sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m compileall -q "$DIR/pisim" || true
+# Bytecode des paquets du venv écrit maintenant, pas au premier démarrage
+# (où il ralentissait le lancement de Python) ; -j 0 : tous les cœurs
+sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m compileall -q -j 0 "$DIR/.venv/lib" >/dev/null 2>&1 || true
 
 say "Dossier de vidéos : $VIDEOS"
 sudo -u "$USER_NAME" mkdir -p "$VIDEOS"

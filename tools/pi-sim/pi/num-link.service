@@ -11,8 +11,15 @@ Description=NUM Link : pi-sim (bibliothèque vidéo pour la calculatrice)
 # Il suffit de la racine en écriture, du dossier de pi-sim, du journal et
 # d'udev (règle de la calculatrice). Fichiers temporaires dans /run (TMPDIR
 # plus bas), monté dès le début du démarrage.
+# Pas systemd-udev-trigger : ce « coldplug » rejoue tous les appareils du
+# Pi et finit bien après udevd (num-link lancé à 10,4 s pour une chaîne qui
+# s'arrête à udevd, 5,6 s). Il ne sert qu'à une calculatrice déjà branchée
+# en mode liaison avant udevd ; pi-sim réessaie d'ouvrir l'USB tant qu'il
+# ne peut pas, et udev applique la règle dès que la calculatrice ouvre une
+# app de liaison (branchement à chaud). `num demarrage` dit ce qui a retenu
+# num-link.
 DefaultDependencies=no
-After=systemd-remount-fs.service systemd-journald.socket systemd-udevd.service systemd-udev-trigger.service
+After=systemd-remount-fs.service systemd-journald.socket systemd-udevd.service
 Wants=systemd-udevd.service
 RequiresMountsFor=@DOSSIER@
 Conflicts=shutdown.target

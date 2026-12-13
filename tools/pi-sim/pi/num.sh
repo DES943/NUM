@@ -106,7 +106,35 @@ demarrage() {
     else
         echo "pi-sim pas encore prêt depuis ce démarrage (num journal)"
     fi
+    attente
     echo "Accélérer : sudo sh $DIR/pi/install-pi.sh --demarrage-rapide"
+}
+
+# Ce que num-link a attendu : chaque unité de son After= (et ses Requires),
+# avec l'instant où elle est devenue active ; la plus tardive avant le
+# lancement de num-link est celle qui l'a retenu. Sinon, rien ne le
+# retenait : systemd l'a lancé dès qu'il a pu (CPU pris par d'autres).
+attente() {
+    start=$(systemctl show -p InactiveExitTimestampMonotonic --value num-link 2>/dev/null || echo 0)
+    [ -n "$start" ] && [ "$start" -gt 0 ] 2>/dev/null || { echo "num-link : instant de lancement inconnu"; return; }
+    echo
+    echo "Dépendances de num-link (s après le noyau ; * = devenue active après lui) :"
+    lines=""
+    for unit in $(systemctl show -p After -p Requires -p Wants --value num-link 2>/dev/null \
+                  | tr ' ' '\n' | grep -E '\.(service|socket|target|mount)$' | sort -u); do
+        t=$(systemctl show -p ActiveEnterTimestampMonotonic --value "$unit" 2>/dev/null || echo 0)
+        [ -n "$t" ] && [ "$t" -gt 0 ] 2>/dev/null || continue
+        lines="$lines$t $unit
+"
+    done
+    printf '%s' "$lines" | sort -n | awk -v s="$start" '
+        { mark = ($1 > s) ? "*" : " "; printf "  %6.2f s %s %s\n", $1 / 1e6, mark, $2
+          if ($1 <= s) { last = $2; lt = $1 } }
+        END { printf "num-link lancé à %.2f s\n", s / 1e6
+              if (last != "") {
+                  printf "Dernière dépendance prête : %s ; num-link lancé %.2f s après\n", last, (s - lt) / 1e6
+                  if (s - lt > 500000) print "(plus de 0,5 s d’écart : rien ne le retenait, le CPU était pris ; voir « Les plus lents »)"
+              } }'
 }
 
 lecture_seule() {
