@@ -51,6 +51,8 @@ QUIZ_CASE(wireless_requests) {
   quiz_assert(EncodeConnect(buffer, sizeof(buffer), longName, "motdepasse") == 0);
   n = EncodeNamed(buffer, sizeof(buffer), k_reqLink, "NUM-0F0F");
   quiz_assert(n == 2 + 9 && buffer[1] == 0 && strcmp(reinterpret_cast<char *>(buffer + 2), "NUM-0F0F") == 0);
+  n = EncodeNamed(buffer, sizeof(buffer), k_reqLink, "NUM-0BEE", true);
+  quiz_assert(n == 2 + 9 && buffer[1] == 1);
   n = EncodeNamed(buffer, sizeof(buffer), k_reqForget, "Box");
   quiz_assert(n == 5 && strcmp(reinterpret_cast<char *>(buffer + 1), "Box") == 0);
 

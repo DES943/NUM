@@ -24,7 +24,9 @@ class FakeRelay:
 
 
 class FakeBridge:
-    def __init__(self, relay, store, target=None, want_id=None, pair_code=None, transport="wifi", log=None):
+    def __init__(self, relay, store, target=None, want_id=None, pair_code=None, transport="wifi", log=None,
+                 ble_name=None):
+        self.ble_name = ble_name
         self.args = (target, want_id, pair_code, transport)
         self.connected = False
         self.error = None
@@ -193,3 +195,18 @@ def test_messages_fit_the_normal_channel():
     assert len(ws.encode_created(long, "x" * 63, long)) <= 255
     # Pas de caractère coupé en deux
     ws.encode_entry(0, long)[4:].rstrip(b"\0").decode("utf-8")
+
+
+def test_bluetooth_modules_are_listed_and_linked_over_ble(tmp_path):
+    switch = FakeSwitch()
+    switch.active = True
+    session, service, store = _service(tmp_path, discover=lambda timeout: [], make_bridge=FakeBridge,
+                                       bluetooth=switch, ble_scan=lambda timeout: ["NUM-0BEE", "NUM-C3D4"])
+    out = _ask(session, service, bytes([ws.REQ_MODULES]), lambda m: m[0] == ws.REP_END)
+    entries = [m for m in out if m[0] == ws.REP_ENTRY]
+    assert len(entries) == 1 and entries[0][3] & ws.ENTRY_BLUETOOTH and b"NUM-0BEE" in entries[0]
+    session.sent.clear()
+    _ask(session, service, bytes([ws.REQ_LINK, 1]) + b"NUM-0BEE\0", lambda m: m[0] == ws.REP_RESULT)
+    bridge = service.bridge
+    assert bridge.args[3] == "ble" and bridge.ble_name == "NUM-0BEE" and bridge.args[0] is None
+    assert bridge.pair_code is not None          # jamais appairé : code demandé

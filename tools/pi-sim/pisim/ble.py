@@ -296,6 +296,27 @@ def connect_central(timeout=10.0, name=None, log=print):
     return pipe, device.name or device.address
 
 
+def scan(timeout=3.0):
+    """Noms des modules NUM qui annoncent le service NUM Link en Bluetooth
+    (Labo > Sans-fil > Modules NUM, Bluetooth activé)."""
+    try:
+        from bleak import BleakScanner
+    except ImportError as error:
+        raise ConnectionError("bleak absent : .venv/bin/pip install bleak") from error
+    runner = _LoopThread("Bluetooth (recherche)")
+    try:
+        found = runner.run(BleakScanner.discover(timeout=timeout, return_adv=True), timeout=timeout + 10)
+    finally:
+        runner.stop()
+    names = []
+    for device, advertisement in found.values():
+        uuids = [u.lower() for u in (advertisement.service_uuids or [])]
+        name = advertisement.local_name or device.name
+        if SERVICE_UUID in uuids and name and name not in names:
+            names.append(name)
+    return names
+
+
 class BluetoothSwitch:
     """Bluetooth du Pi activé ou coupé à la demande (Labo > Sans-fil,
     REQ_BLUETOOTH ; --bluetooth au démarrage). make() -> objet avec close()

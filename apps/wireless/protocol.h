@@ -41,6 +41,7 @@ enum class ResultStatus : uint8_t { Ok = 0, Error = 1, Pending = 2, CodeNeeded =
 constexpr uint8_t k_entrySecured = 1;
 constexpr uint8_t k_entryActive = 2;
 constexpr uint8_t k_entryKnown = 4;
+constexpr uint8_t k_entryBluetooth = 8;   // module vu en Bluetooth seulement
 constexpr uint8_t k_statusWifiControl = 1;
 constexpr uint8_t k_statusBluetooth = 2;
 constexpr uint8_t k_statusLinked = 4;
@@ -182,11 +183,11 @@ inline size_t EncodeConnect(uint8_t * buffer, size_t capacity, const char * ssid
   return length;
 }
 
-inline size_t EncodeNamed(uint8_t * buffer, size_t capacity, uint8_t request, const char * name) {
+inline size_t EncodeNamed(uint8_t * buffer, size_t capacity, uint8_t request, const char * name, bool bluetooth = false) {
   size_t length = 0;
   buffer[length++] = request;
   if (request == k_reqLink) {
-    buffer[length++] = 0;      // Wi-Fi (bit 0 : Bluetooth)
+    buffer[length++] = bluetooth ? 1 : 0;   // bit 0 : par Bluetooth
   }
   if (!AppendString(buffer, capacity, &length, name)) {
     return 0;

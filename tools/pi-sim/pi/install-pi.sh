@@ -146,11 +146,13 @@ chmod 644 "$REQ"
 sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet --disable-pip-version-check -r "$REQ" || \
     echo "pip : certains paquets non mis à jour (ceux d'apt servent)"
 rm -f "$REQ"
-# Bluetooth (BLE : --bluetooth dans PISIM_SANS_FIL, ou Labo > Sans-fil) :
-# bless parle à BlueZ par D-Bus ; le compte doit être dans le groupe bluetooth
-if ! sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -c "import bless" 2>/dev/null; then
-    sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet --disable-pip-version-check "bless>=0.3" || \
-        echo "pip : bless non installé (Bluetooth indisponible, Wi-Fi seulement)"
+# Bluetooth (BLE : num bluetooth marche, ou Labo > Sans-fil) : bless
+# (périphérique : le Mac ou un autre Pi s'y connecte) et bleak (central :
+# ce Pi se relie à un autre module) parlent à BlueZ par D-Bus ; le compte
+# doit être dans le groupe bluetooth
+if ! sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -c "import bless, bleak" 2>/dev/null; then
+    sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet --disable-pip-version-check \
+        "bless>=0.3" "bleak" || echo "pip : bless ou bleak non installé (Bluetooth indisponible, Wi-Fi seulement)"
 fi
 if getent group bluetooth >/dev/null; then
     usermod -aG bluetooth "$USER_NAME"

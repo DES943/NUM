@@ -181,3 +181,39 @@ def test_link_again_without_code_and_unknown_module_refused(pair, tmp_path):
         assert pair.a.relay.peer is not None and pair.a.relay.peer.name == "NUM-BBBB"
     finally:
         link.close()
+
+
+def test_two_modules_over_bluetooth(pair):
+    """Même pont, par la radio BLE simulée de test_ble (paquets de 182 octets)."""
+    from test_ble import FakeRadio
+    radio = FakeRadio(pair.a.server)
+    shown = threading.Event()
+    code = {}
+
+    def typed():
+        assert shown.wait(10)
+        return code["value"]
+
+    pair.until(lambda: pair.a.session.connected and pair.b.session.connected)
+    pair.bridge = Bridge(pair.b.relay, pair.b.store, pair_code=typed, transport="ble", ble_connect=radio.connect,
+                         ble_name="NUM-AAAA", log=pair.log.append, retry_s=0.2)
+    pair.b.relay.services.append(pair.bridge)
+    pair.bridge.extra_pump = lambda: (pair.a.pump(), pair.b.session.tick(), pair.b.calc.poll())
+
+    def code_seen():
+        for text in pair.a.calc.chat:
+            match = re.search(r"« NUM-BBBB » : (\d{4})", text)
+            if match:
+                code["value"] = int(match.group(1))
+                shown.set()
+                return True
+        return False
+    pair.until(code_seen)
+    pair.until(lambda: pair.bridge.local.ready and pair.bridge.remote.ready)
+    assert pair.a.relay.peer.transport == "Bluetooth"
+    assert pair.b.calc.session.send_chat("par Bluetooth")
+    pair.until(lambda: "par Bluetooth" in pair.a.calc.chat)
+    script = ("x = 1\n" * 2000).encode()
+    pair.b.calc.files.files["bt.py"] = script
+    assert pair.b.calc.session.send_chat("/envoyer bt.py")
+    pair.until(lambda: pair.a.calc.files.files.get("bt.py") == script)

@@ -315,7 +315,7 @@ void WirelessController::chooseEntry() {
     size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqForget, m_target);
     if (send(buffer, length, k_shortTimeoutMs)) { setMode(Mode::Busy); }
   } else {
-    size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqLink, m_target);
+    size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqLink, m_target, entry.flags & k_entryBluetooth);
     if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
   }
 }
@@ -841,6 +841,9 @@ void WirelessController::renderList() {
     strlcat(text, entry.name, k_size);
     if (m_listKind == ListKind::Networks && !(entry.flags & k_entrySecured)) {
       strlcat(text, I18n::translate(I18n::Message::WirelessOpen), k_size);
+    }
+    if (entry.flags & k_entryBluetooth) {
+      strlcat(text, I18n::translate(I18n::Message::WirelessBluetoothTag), k_size);
     }
     if (entry.flags & k_entryActive) {
       strlcat(text, " *", k_size);

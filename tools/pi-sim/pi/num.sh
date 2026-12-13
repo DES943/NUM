@@ -14,6 +14,7 @@
 #   num selftest   vérification complète (pisim selftest)
 #   num banc       banc vidéo sur les échantillons (calculatrice branchée,
 #                  service arrêté le temps du banc)
+#   num bluetooth [marche|arret]   Bluetooth du service (BLE) au démarrage
 #   num reglages   ouvre /etc/default/num-link, puis redémarre le service
 #   num maj        comment mettre à jour depuis le Mac
 #   num version    version de pi-sim (commit) et de Python
@@ -54,6 +55,10 @@ Appairage (Mac, autre Pi)
   num appairage         pairs mémorisés ; ajouter : « pisim pair » sur le Mac,
                         code à 4 chiffres affiché sur la calculatrice
   num oublier NOM       retire un pair (il devra redonner un code)
+
+Bluetooth (BLE ; aussi : Labo > Sans-fil > Bluetooth, jusqu'au redémarrage)
+  num bluetooth         état
+  sudo num bluetooth marche | arret   au démarrage du service, puis redémarre
 
 Vérifications
   num selftest          vérification complète (ok / !! / --)
@@ -127,6 +132,27 @@ sys.exit(0 if gone else 1)
 ' "$1"
 }
 
+bluetooth() {
+    file=/etc/default/num-link
+    case "${1:-etat}" in
+        etat)
+            if grep -q '^PISIM_SANS_FIL=.*--bluetooth' "$file" 2>/dev/null; then
+                echo "Bluetooth : activé au démarrage du service"
+            else
+                echo "Bluetooth : coupé au démarrage (Labo > Sans-fil > Bluetooth l'active jusqu'au redémarrage)"
+            fi ;;
+        marche|arret)
+            [ "$(id -u)" -eq 0 ] || { echo "sudo num bluetooth $1" >&2; exit 1; }
+            sed -i '/^PISIM_SANS_FIL=/d' "$file"
+            if [ "$1" = marche ]; then
+                echo 'PISIM_SANS_FIL="--sans-fil --bluetooth"' >> "$file"
+            fi
+            systemctl restart num-link
+            bluetooth etat ;;
+        *) echo "num bluetooth [etat|marche|arret]" >&2; exit 2 ;;
+    esac
+}
+
 command=${1:-aide}
 [ $# -gt 0 ] && shift
 case "$command" in
@@ -141,6 +167,7 @@ case "$command" in
              echo "--- démarrage précédent ---"
              journalctl -b -1 -p warning --no-pager -n 40 2>/dev/null || echo "(pas de journal du démarrage précédent)" ;;
     redemarrer|restart) sudo systemctl restart num-link && systemctl is-active num-link ;;
+    bluetooth|ble) bluetooth "$@" ;;
     selftest) pisim selftest "$@" ;;
     banc|bench)
         sudo systemctl stop num-link

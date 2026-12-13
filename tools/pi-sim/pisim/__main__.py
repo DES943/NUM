@@ -131,6 +131,17 @@ def _start_bridge(service, args):
     from .bridge import Bridge
     text = args.relier
     target = want = None
+    if getattr(args, "par_bluetooth", False):
+        want = next((i for i, n, _ in service.store.pairs() if n.upper() == text.upper()), None)
+        pair_code = None
+        if want is None or service.store.key_for(want) is None:
+            def pair_code():
+                if args.code:
+                    return int(args.code)
+                return int(input("code à 4 chiffres affiché sur l'autre calculatrice : ").strip() or -1)
+        service.bridge = Bridge(service.relay, service.store, want_id=want, pair_code=pair_code, transport="ble",
+                                ble_name=text, log=_log)
+        return
     if text.upper().startswith("NUM-") and ":" not in text:
         for found in wireless.discover(4.0):
             if found.name.upper() == text.upper():
@@ -574,6 +585,8 @@ def build_parser() -> argparse.ArgumentParser:
     wireless_options.add_argument("--code", metavar="NNNN",
                                   help="avec --relier : code à 4 chiffres affiché sur l'autre calculatrice "
                                        "(premier appairage ; sinon demandé)")
+    wireless_options.add_argument("--par-bluetooth", action="store_true",
+                                  help="avec --relier NUM-xxxx : se relier en Bluetooth (BLE, bleak) au lieu du Wi-Fi")
     wireless_options.add_argument("--nom-module", metavar="NUM-XXXX",
                                   help="avec --sans-fil : nom de ce module (Pi virtuel sur le Mac ; "
                                        "par défaut celui de la machine)")

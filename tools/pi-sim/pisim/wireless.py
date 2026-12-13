@@ -761,8 +761,10 @@ class WifiClientLink:
     passe les octets et les événements à la session."""
 
     def __init__(self, session, store: secure.PairStore, log=print, target=None, want_id: bytes = None,
-                 pair_code=None, retry_s=RETRY_S, discover_timeout=3.0, transport="wifi", ble_connect=None):
+                 pair_code=None, retry_s=RETRY_S, discover_timeout=3.0, transport="wifi", ble_connect=None,
+                 ble_name=None):
         self.session, self.store, self._log = session, store, log
+        self.ble_name = ble_name            # Bluetooth : nom annoncé du module voulu
         self.transport = transport          # "wifi" (TCP) ou "ble"
         self.label = "Bluetooth" if transport == "ble" else "Wi-Fi"
         self._ble_connect = ble_connect     # tests : remplace ble.connect_central
@@ -959,6 +961,8 @@ class WifiClientLink:
                 break
         if self._pair_code is not None:
             name = None
+        if self.ble_name:
+            name = self.ble_name
         pipe, _ = connect(timeout=max(self.discover_timeout, 8.0), name=name, log=self._log)
         pipe.settimeout(secure.HANDSHAKE_TIMEOUT + 60)
         try:

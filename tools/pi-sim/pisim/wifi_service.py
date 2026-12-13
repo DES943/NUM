@@ -237,9 +237,11 @@ class WirelessService:
     vers un autre module (tests : remplaçable)."""
 
     def __init__(self, session, relay, store, wifi=None, log=print, discover=None, make_bridge=None,
-                 bluetooth=None):
+                 bluetooth=None, ble_scan=None):
         self.session, self.relay, self.store, self.wifi, self._log = session, relay, store, wifi, log
         self._discover = discover
+        self._ble_scan = ble_scan           # tests : remplace ble.scan
+        self.ble_modules = set()            # noms vus en Bluetooth seulement
         self._make_bridge = make_bridge
         self.bluetooth = bluetooth          # objet avec .active, .start(), .stop() (ble.BluetoothSwitch)
         self.bridge = None
@@ -423,11 +425,24 @@ class WirelessService:
         self.modules = {}
         for f in found[:MAX_ENTRIES]:
             self.modules[f.name] = f
+        # Bluetooth activé : les modules qui l'annoncent aussi (hors réseau commun)
+        self.ble_modules = set()
+        if self.bluetooth is not None and self.bluetooth.active:
+            try:
+                from . import ble
+                scan = self._ble_scan or ble.scan
+                self.ble_modules = {n for n in scan(3.0) if n not in self.modules and n != self.store.name}
+            except Exception as error:      # bleak absent, adaptateur occupé
+                self._log(f"sans-fil : recherche Bluetooth impossible ({error})")
+        known_names = {name for _, name, _ in self.store.pairs()}
         linked = self.bridge.peer_name if self.bridge is not None and self.bridge.connected else None
         for name, f in self.modules.items():
             flags = (ENTRY_KNOWN if f.ident in paired else 0) | (ENTRY_ACTIVE if name == linked else 0)
             self._reply(encode_entry(LIST_MODULES, self._shown(name), None, flags))
-        self._reply(encode_end(LIST_MODULES, len(self.modules)))
+        for name in sorted(self.ble_modules)[:MAX_ENTRIES - len(self.modules)]:
+            flags = ENTRY_BLUETOOTH | (ENTRY_KNOWN if name in known_names else 0) | (ENTRY_ACTIVE if name == linked else 0)
+            self._reply(encode_entry(LIST_MODULES, self._shown(name), None, flags))
+        self._reply(encode_end(LIST_MODULES, len(self.modules) + len(self.ble_modules)))
 
     def _link(self, body):
         if not body:
@@ -436,7 +451,7 @@ class WirelessService:
         bluetooth = bool(body[0] & 1)
         (name,) = split_strings(body[1:], 1)
         name = self._real(name)
-        found = self.modules.get(name)
+        found = None if bluetooth else self.modules.get(name)
         if found is None and not bluetooth:
             self._reply(encode_result(REQ_LINK, RESULT_ERROR, f"« {name} » introuvable : relancer la recherche"))
             return
@@ -445,6 +460,8 @@ class WirelessService:
             return
         self._close_bridge()
         ident = found.ident if found is not None else None
+        if ident is None and bluetooth:
+            ident = next((i for i, n, _ in self.store.pairs() if n == name), None)
         paired = ident is not None and self.store.key_for(ident) is not None
         pair_code = None
         if not paired:
@@ -463,8 +480,9 @@ class WirelessService:
             from .bridge import Bridge
             make = Bridge
         target = (found.host, found.port) if found is not None else None
+        options = {"ble_name": name} if bluetooth else {}
         self.bridge = make(self.relay, self.store, target=target, want_id=ident, pair_code=pair_code,
-                           transport="ble" if bluetooth else "wifi", log=self._log)
+                           transport="ble" if bluetooth else "wifi", log=self._log, **options)
         self._reply(encode_result(REQ_LINK, RESULT_PENDING, f"connexion à « {name} »…"))
 
     def _code_typed(self, body):
