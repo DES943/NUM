@@ -1,41 +1,53 @@
 #!/bin/sh
-# Copie tools/pi-sim vers le Raspberry Pi par SSH, puis met à jour le service.
+# Installe ou met à jour le Pi NUM depuis le Mac, en une commande :
 #
-#   ./scripts/deploy-pi.sh UTILISATEUR@NOM.local [--installer] [--incremental] [--dossier CHEMIN]
-#                          [--essai DOSSIER] [-- OPTIONS D'install-pi.sh]
+#   ./scripts/deploy-pi.sh [UTILISATEUR@NOM.local] [options] [-- OPTIONS D'install-pi.sh]
 #
-#   --installer       installe ou met à jour le service num-link sur le Pi
-#                     (mot de passe sudo demandé dans ce terminal)
-#   --incremental     copie avec rsync les fichiers nouveaux ou modifiés ;
-#                     avec --installer, redémarre le service si le code a changé
+# copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync), puis lance
+# sur le Pi pi/install-pi.sh : paquets, venv, module natif, udev, service,
+# journal persistant, avahi en IPv4, nom unique NUM-xxxx, commandes num et
+# num-wifi, nettoyage de l'ancienne ~/pi-sim, selftest et résumé. Relancer
+# ne refait que ce qui a changé. Le mot de passe sudo du Pi est demandé dans
+# ce terminal. Sans adresse : le dernier Pi utilisé (retenu dans
+# ~/.config/num-link/deploy-cible ; suivi quand le Pi prend le nom num-xxxx).
+#
+#   --copie-seule     copie les fichiers, sans installer ni redémarrer
+#   --redemarrer      copie, puis redémarre seulement le service (pas
+#                     d'install-pi.sh), si des fichiers ont changé
+#   --complet         copie toute l'archive (sans rsync) au lieu des seuls
+#                     fichiers modifiés
 #   --dossier CHEMIN  où mettre pi-sim sur le Pi (défaut : NUM/tools/pi-sim,
 #                     dans le dossier personnel)
 #   --essai DOSSIER   ne se connecte pas : décompresse ici, dans DOSSIER, ce
 #                     qui partirait sur le Pi (pour vérifier la liste)
-#   -- …              options passées à install-pi.sh (--demarrage-rapide…)
+#   -- …              options passées à install-pi.sh (--demarrage-rapide,
+#                     --garder-nom-hote, --sans-selftest…)
+#   --installer, --incremental : anciens noms, acceptés (c'est le défaut)
 #
 # Pas copiés : __pycache__, *.pyc, *.so, .pytest_cache, .DS_Store, .venv (le
 # venv du Mac ne marche pas sur le Pi : install-pi.sh en fait un), vidéos,
 # caches (pisim/native/build, .precalc), *.numv, la version portable
-# Windows (dist/). La copie complète remplace les fichiers .py de pisim/
-# et tests/. La copie incrémentale transfère les fichiers nouveaux ou
-# modifiés. Le venv, le module natif, les vidéos et les réglages restent.
+# Windows (dist/). Un fichier VERSION (commit) est ajouté. Le venv, le
+# module natif, les vidéos et les réglages restent.
 #
 # Rien ne part ailleurs que sur le Pi ; rien n'est poussé.
 
 set -eu
 
-usage() { sed -n '2,25p' "$0"; }
+usage() { sed -n '2,33p' "$0"; }
 
 TARGET=""
-INSTALL=0
-INCREMENTAL=0
+INSTALL=1
+INCREMENTAL=1
+RESTART_ONLY=0
 DEST="NUM/tools/pi-sim"
 TRIAL=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --installer) INSTALL=1; shift ;;
-        --incremental) INCREMENTAL=1; shift ;;
+        --installer|--incremental) shift ;;
+        --copie-seule) INSTALL=0; shift ;;
+        --redemarrer) RESTART_ONLY=1; shift ;;
+        --complet) INCREMENTAL=0; shift ;;
         --dossier) DEST=$2; shift 2 ;;
         --essai) TRIAL=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -46,14 +58,33 @@ while [ $# -gt 0 ]; do
             TARGET=$1; shift ;;
     esac
 done
+REMEMBERED="${XDG_CONFIG_HOME:-$HOME/.config}/num-link/deploy-cible"
 if [ -z "$TARGET" ] && [ -z "$TRIAL" ]; then
-    usage >&2
-    exit 2
+    TARGET=$(cat "$REMEMBERED" 2>/dev/null || true)
+    if [ -z "$TARGET" ]; then
+        usage >&2
+        echo "première fois : donner l'adresse du Pi (UTILISATEUR@NOM.local)" >&2
+        exit 2
+    fi
+    echo "Pi : $TARGET (le dernier utilisé)"
 fi
+remember() {
+    mkdir -p "$(dirname "$REMEMBERED")"
+    printf '%s\n' "$1" > "$REMEMBERED"
+}
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/tools/pi-sim"
 [ -f "$SRC/pisim/__main__.py" ] || { echo "tools/pi-sim introuvable dans $ROOT" >&2; exit 1; }
+
+# Version copiée avec pi-sim (num version, résumé d'install-pi.sh)
+VERSION_DIR=$(mktemp -d /tmp/num-version.XXXXXX)
+trap 'rm -rf "$VERSION_DIR"' EXIT
+{
+    hash=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "?")
+    if [ -n "$(git -C "$ROOT" status --porcelain -- tools/pi-sim 2>/dev/null)" ]; then hash="$hash+modifs"; fi
+    printf '%s %s\n' "$hash" "$(date '+%Y-%m-%d %H:%M')"
+} > "$VERSION_DIR/VERSION"
 
 # Archive sans métadonnées macOS (COPYFILE_DISABLE : pas de fichiers ._*,
 # --no-xattrs : pas d'en-têtes que le tar du Pi signale)
@@ -65,7 +96,7 @@ archive() {
         --exclude '.precalc' --exclude '.cache' --exclude '*.numv' --exclude '*.numv.part' \
         --exclude '*.mp4' --exclude '*.mkv' --exclude '*.mov' --exclude '*.webm' --exclude '*.avi' \
         --exclude './NUM-Link-Portable*' \
-        .
+        . -C "$VERSION_DIR" VERSION
 }
 
 # Sur le Pi : anciens .py retirés, puis l'archive décompressée
@@ -101,14 +132,29 @@ install_remote() {
     for arg do
         options="$options $(shell_arg "$arg")"
     done
-    ssh_pi -t "$TARGET" "cd $(shell_arg "$DEST") && sudo sh pi/install-pi.sh$options"
+    log=$(mktemp /tmp/num-install.XXXXXX)
+    status=0
+    ssh_pi -t "$TARGET" "cd $(shell_arg "$DEST") && sudo sh pi/install-pi.sh$options" | tee "$log" || status=$?
+    # Le Pi a pris son nom unique : la prochaine fois, num-xxxx.local
+    new_host=$(sed -n 's/^NUM-NOM-HOTE=\([a-z0-9-]*\).*/\1/p' "$log" | tail -1)
+    rm -f "$log"
+    if [ -n "$new_host" ]; then
+        case "$TARGET" in
+            *@*) TARGET="${TARGET%%@*}@$new_host.local" ;;
+            *) TARGET="$new_host.local" ;;
+        esac
+        echo "Le Pi s'appelle maintenant $new_host.local : SSH et deploy-pi.sh utiliseront $TARGET"
+        echo "(effet complet après redémarrage du Pi : sudo reboot)"
+    fi
+    remember "$TARGET"
+    return $status
 }
 
 if [ "$INCREMENTAL" = 1 ]; then
     command -v rsync >/dev/null || { echo "Installer rsync sur l'ordinateur." >&2; exit 1; }
     stage=$(mktemp -d /tmp/num-pi.XXXXXX)
     control_path="$stage/ssh"
-    trap 'ssh -S "$control_path" -O exit "$TARGET" >/dev/null 2>&1 || true; rm -rf "$stage"' EXIT
+    trap 'ssh -S "$control_path" -O exit "$TARGET" >/dev/null 2>&1 || true; rm -rf "$stage" "$VERSION_DIR"' EXIT
     mkdir "$stage/files"
     archive > "$stage/pi-sim.tar.gz"
     tar -xzf "$stage/pi-sim.tar.gz" -C "$stage/files"
@@ -124,22 +170,18 @@ if [ "$INCREMENTAL" = 1 ]; then
     }
 
     action=""
-    if [ "$INSTALL" = 1 ]; then
-        changes=$(sync_files --dry-run)
-        previous=$(ssh_pi "$TARGET" "if [ -f $pending ]; then cat $pending; fi")
-        if [ "$previous" = install ] || [ "$#" -gt 0 ] ||
-                printf '%s\n' "$changes" | awk '/^pi\/.+|^requirements\.txt$/ { found=1 } END { exit !found }' ||
-                ! ssh_pi "$TARGET" 'systemctl cat num-link.service >/dev/null 2>&1'; then
-            action=install
-        elif [ -n "$changes" ] || [ "$previous" = restart ]; then
-            action=restart
-        fi
-        if [ -n "$action" ]; then
-            ssh_pi "$TARGET" "printf '%s\n' $action > $pending"
-        fi
+    if [ "$INSTALL" = 1 ] && [ "$RESTART_ONLY" = 1 ]; then
+        if [ -n "$(sync_files --dry-run | grep -v '^VERSION$' || true)" ]; then action=restart; fi
+    elif [ "$INSTALL" = 1 ]; then
+        # install-pi.sh à chaque fois : idempotent, rapide quand rien ne
+        # manque, et il finit par le selftest et le résumé. Marqueur sur le
+        # Pi : une installation interrompue est reprise la fois suivante
+        action=install
+        ssh_pi "$TARGET" "printf '%s\n' install > $pending"
     fi
 
-    updated=$(sync_files)
+    updated=$(sync_files | grep -v '^VERSION$' || true)
+    remember "$TARGET"
     if [ -z "$updated" ]; then
         echo "Tous les fichiers sont déjà à jour."
     else
@@ -148,6 +190,7 @@ if [ "$INCREMENTAL" = 1 ]; then
     case "$action" in
         install)
             install_remote "$@"
+            # Même connexion SSH (-S), même si le Pi vient de changer de nom
             ssh_pi "$TARGET" "rm -f -- $pending"
             ;;
         restart)
@@ -168,5 +211,6 @@ if [ "$INSTALL" = 1 ]; then
     # -t : sudo peut demander le mot de passe dans ce terminal
     install_remote "$@"
 else
-    echo "pour installer ou mettre à jour le service : relancer avec --installer"
+    remember "$TARGET"
+    echo "copie seule : pour installer ou mettre à jour le service, relancer sans --copie-seule"
 fi

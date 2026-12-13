@@ -25,7 +25,7 @@ Depuis le Mac, dans le dossier NUM, remplace `num@num-pi.local` par ton
 identifiant SSH.
 
 ```sh
-./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
+./scripts/deploy-pi.sh num@num-pi.local
 ```
 
 Le script installe `rsync` sur le Pi si nécessaire. Il compare le contenu
@@ -189,7 +189,7 @@ bibliothèque du Pi pendant que le Mac reste connecté. [Conception du relais](s
 **1. Copier et installer** (Mac, dossier NUM) :
 
 ```sh
-./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
+./scripts/deploy-pi.sh num@num-pi.local
 ```
 
 **2. Wi-Fi du Pi** (sur le Pi ; le mot de passe n'est jamais dans git) :

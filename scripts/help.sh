@@ -28,8 +28,8 @@ Depuis le dossier NUM
   ./scripts/build-simu.sh [--run]
       Compile et archive le simulateur. --run l'ouvre à la fin.
       Les deux scripts de build acceptent --push pour publier le résultat.
-  ./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
-      Installe ou met à jour pi-sim sur le Pi choisi, via SSH.
+  ./scripts/deploy-pi.sh num@num-pi.local
+      Installe ou met à jour le Pi (une commande, idempotente), via SSH.
       Ajoute --essai DOSSIER pour vérifier le contenu de la copie en local.
   ./scripts/make-videos.sh film.mp4 essai
       Prépare quatre versions de la vidéo de test avec FFmpeg.

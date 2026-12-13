@@ -44,3 +44,30 @@ def test_hotspot_files_installed():
     assert "/etc/num-link/point-acces" in script
     unit = _read("num-wifi-secours.service")
     assert "ExecStart=/usr/local/sbin/num-wifi-secours auto" in unit
+
+
+def test_install_sets_up_the_pi_once_and_for_all():
+    script = _read("install-pi.sh")
+    # P4 : avahi en IPv4 seulement ; P5 : journal persistant
+    assert "use-ipv6=no" in script and "Storage=persistent" in script and "/var/log/journal" in script
+    # P6 : chemins de l'ancienne installation réécrits, ~/pi-sim retiré
+    assert 's|$HOME_DIR/pi-sim/samples|$DIR/samples|g' in script and 'rm -rf "$OLD"' in script
+    # Nom unique, commandes, sudo limité à num-wifi
+    assert "/etc/num-link/nom" in script and "hostnamectl set-hostname" in script
+    assert "NOPASSWD: /usr/local/sbin/num-wifi" in script and "visudo -cf" in script
+    assert "/usr/local/bin/num" in script and "num_wifi.py" in script
+    assert "Résumé" in script and "pisim selftest" in script
+    # P7 : un venv qui n'importe pas les paquets du système est refait
+    assert "import PIL, lz4, usb" in script
+
+
+def test_num_command_lists_useful_commands():
+    import subprocess
+    num = _read("num.sh")
+    assert "@DOSSIER@" in num and "@UTILISATEUR@" in num
+    for word in ("etat", "wifi", "appairage", "journal", "maj", "selftest"):
+        assert f"num {word}" in num
+    out = subprocess.run(["sh", "-n", os.path.join(PI, "num.sh")], capture_output=True)
+    assert out.returncode == 0
+    shim = _read("num-wifi-secours.sh")
+    assert "/usr/local/sbin/num-wifi auto" in shim

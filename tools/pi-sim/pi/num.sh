@@ -1,0 +1,159 @@
+#!/bin/sh
+# Commande « num » du Pi NUM : aide et raccourcis. Installée dans
+# /usr/local/bin/num par install-pi.sh (qui remplace @DOSSIER@ et
+# @UTILISATEUR@).
+#
+#   num            ou  num aide | num help
+#   num etat       service, nom, Wi-Fi, mémoire, température, calculatrice
+#   num wifi …     num-wifi (scan, connecter, oublier, creer, arreter, etat)
+#   num appairage  pairs mémorisés, et comment en ajouter un
+#   num oublier NOM_OU_ID   retire un pair
+#   num journal    journal du service en direct (Ctrl+C pour sortir)
+#   num erreurs    erreurs depuis le dernier démarrage, et celui d'avant
+#   num redemarrer redémarre le service num-link
+#   num selftest   vérification complète (pisim selftest)
+#   num banc       banc vidéo sur les échantillons (calculatrice branchée,
+#                  service arrêté le temps du banc)
+#   num reglages   ouvre /etc/default/num-link, puis redémarre le service
+#   num maj        comment mettre à jour depuis le Mac
+#   num version    version de pi-sim (commit) et de Python
+set -eu
+
+DIR=@DOSSIER@
+USER_NAME=@UTILISATEUR@
+PY="$DIR/.venv/bin/python3"
+
+pisim() {
+    if [ "$(id -un)" = "$USER_NAME" ]; then
+        (cd "$DIR" && "$PY" -m pisim "$@")
+    else
+        sudo -u "$USER_NAME" sh -c 'cd "$1" && shift && exec "$@"' sh "$DIR" "$PY" -m pisim "$@"
+    fi
+}
+
+aide() {
+    name=$(/usr/local/sbin/num-wifi nom 2>/dev/null || echo NUM-????)
+    cat <<EOF
+Pi $name  ($(hostname).local)  —  commandes utiles
+
+  num etat              service, Wi-Fi, mémoire, température, calculatrice
+  num journal           journal du service en direct (Ctrl+C pour sortir)
+  num erreurs           erreurs du démarrage actuel et du précédent
+  num redemarrer        redémarre le service num-link
+
+Wi-Fi (le mot de passe est toujours demandé, jamais tapé dans la commande)
+  num wifi scan                 réseaux visibles
+  sudo num wifi connecter "RÉSEAU"
+  sudo num wifi oublier "RÉSEAU"
+  sudo num wifi creer           le Pi crée le réseau $name (mot de passe affiché)
+  sudo num wifi arreter         revient aux réseaux mémorisés
+  num wifi etat                 mode (client, point d'accès, aucun), adresse
+  Sans réseau connu au démarrage, le Pi crée seul son réseau $name (45 s).
+
+Appairage (Mac, autre Pi)
+  num appairage         pairs mémorisés ; ajouter : « pisim pair » sur le Mac,
+                        code à 4 chiffres affiché sur la calculatrice
+  num oublier NOM       retire un pair (il devra redonner un code)
+
+Vérifications
+  num selftest          vérification complète (ok / !! / --)
+  num banc              banc vidéo (calculatrice branchée ; service suspendu)
+  num version           version de pi-sim et de Python
+  systemd-analyze       temps de démarrage
+
+Réglages et mise à jour
+  num reglages          options du service (/etc/default/num-link)
+  num maj               mise à jour : depuis le Mac, ./scripts/deploy-pi.sh
+EOF
+}
+
+etat() {
+    echo "Pi : $(/usr/local/sbin/num-wifi nom 2>/dev/null || echo ?)  ($(hostname).local)"
+    printf 'service num-link : %s' "$(systemctl is-active num-link 2>/dev/null || true)"
+    since=$(systemctl show -p ActiveEnterTimestamp --value num-link 2>/dev/null || true)
+    [ -n "$since" ] && printf ' depuis %s' "$since"
+    echo
+    /usr/local/sbin/num-wifi etat 2>/dev/null | sed 's/^/Wi-Fi : /' || echo "Wi-Fi : ?"
+    ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" { print "adresse : " $4 " (" $2 ")" }'
+    awk '/MemTotal/ { t = $2 } /MemAvailable/ { a = $2 } END { printf "mémoire : %d Mo libres sur %d\n", a / 1024, t / 1024 }' /proc/meminfo
+    if command -v vcgencmd >/dev/null 2>&1; then
+        echo "température : $(vcgencmd measure_temp 2>/dev/null | cut -d= -f2)  ; throttling : $(vcgencmd get_throttled 2>/dev/null | cut -d= -f2) (0x0 = jamais)"
+    elif [ -r /sys/class/thermal/thermal_zone0/temp ]; then
+        echo "température : $(($(cat /sys/class/thermal/thermal_zone0/temp) / 1000)) °C"
+    fi
+    echo "charge : $(cut -d' ' -f1-3 /proc/loadavg)"
+    if command -v lsusb >/dev/null 2>&1 && lsusb 2>/dev/null | grep -qi "0483:c4a7"; then
+        echo "calculatrice : branchée, liaison ouverte"
+    elif command -v lsusb >/dev/null 2>&1 && lsusb 2>/dev/null | grep -qi "0483:"; then
+        echo "calculatrice : branchée (pas d'app NUM ouverte)"
+    else
+        echo "calculatrice : pas vue en USB"
+    fi
+    journalctl -u num-link -n 3 --no-pager -o cat 2>/dev/null | sed 's/^/dernier message : /' || true
+}
+
+# Python du venv, dans tools/pi-sim, avec le compte du service (ses pairs)
+pyrun() {
+    if [ "$(id -un)" = "$USER_NAME" ]; then
+        (cd "$DIR" && "$PY" -c "$@")
+    else
+        sudo -u "$USER_NAME" sh -c 'cd "$1" && shift && exec "$@"' sh "$DIR" "$PY" -c "$@"
+    fi
+}
+
+appairage() {
+    pyrun '
+from pisim import wireless
+store = wireless.open_store(wireless.PI_APP, wireless.pi_name())
+pairs = store.pairs()
+print(f"Pi : {store.name}  -  {len(pairs)} pair(s) mémorisé(s)")
+for ident, name, entry in pairs:
+    where = "  dernière adresse " + entry["adresse"] if entry.get("adresse") else ""
+    since = entry.get("depuis", "?")
+    print(f"  {name:24} {ident.hex()[:8]}  depuis {since}{where}")
+print("Ajouter un pair : « pisim pair » sur le Mac (ou Labo > Sans-fil sur une autre")
+print("calculatrice), puis taper le code à 4 chiffres affiché sur cette calculatrice.")
+'
+}
+
+oublier() {
+    pyrun '
+import sys
+from pisim import wireless
+store = wireless.open_store(wireless.PI_APP, wireless.pi_name())
+gone = store.forget(sys.argv[1])
+print(f"{len(gone)} pair(s) oublié(s)" if gone else "aucun pair de ce nom ou identifiant")
+sys.exit(0 if gone else 1)
+' "$1"
+}
+
+command=${1:-aide}
+[ $# -gt 0 ] && shift
+case "$command" in
+    aide|help|-h|--help) aide ;;
+    etat|état|status) etat ;;
+    wifi) exec /usr/local/sbin/num-wifi "$@" ;;
+    appairage|pairs) appairage ;;
+    oublier) [ $# -eq 1 ] || { echo "num oublier NOM_OU_ID" >&2; exit 2; }
+             oublier "$1" && sudo systemctl restart num-link ;;
+    journal|log) exec journalctl -u num-link -u num-wifi-secours -f -n 50 ;;
+    erreurs) journalctl -b -p warning --no-pager -n 40 || true
+             echo "--- démarrage précédent ---"
+             journalctl -b -1 -p warning --no-pager -n 40 2>/dev/null || echo "(pas de journal du démarrage précédent)" ;;
+    redemarrer|restart) sudo systemctl restart num-link && systemctl is-active num-link ;;
+    selftest) pisim selftest "$@" ;;
+    banc|bench)
+        sudo systemctl stop num-link
+        trap 'sudo systemctl start num-link' EXIT INT TERM
+        pisim library --bench "$DIR/samples" "$@" ;;
+    reglages|réglages) sudo "${EDITOR:-nano}" /etc/default/num-link && sudo systemctl restart num-link ;;
+    maj|update) cat <<EOF
+Mise à jour depuis le Mac, dans le dossier NUM :
+  ./scripts/deploy-pi.sh $(id -un)@$(hostname).local
+(copie les fichiers modifiés, réinstalle si besoin, redémarre le service,
+puis lance le selftest et affiche un résumé). Rien à faire sur le Pi.
+EOF
+        ;;
+    version) echo "pi-sim : $(cat "$DIR/VERSION" 2>/dev/null || echo inconnue)"; "$PY" --version ;;
+    *) echo "commande inconnue : $command" >&2; aide >&2; exit 2 ;;
+esac

@@ -1,12 +1,16 @@
 #!/bin/sh
-# Installe pi-sim sur un Raspberry Pi Zero 2 W (Raspberry Pi OS Lite,
-# Bookworm ou plus récent, 64 bits conseillé) : paquets, venv, module natif
-# compilé d'avance, règle udev, service systemd lancé au boot.
+# Installe ou met à jour pi-sim sur un Raspberry Pi Zero 2 W (Raspberry Pi
+# OS Lite, Bookworm ou plus récent, 64 bits conseillé) : paquets, venv,
+# module natif compilé d'avance, règle udev, service systemd lancé au boot,
+# nom unique NUM-xxxx (nom d'hôte num-xxxx.local, annonce mDNS, réseau du
+# Pi), commandes num et num-wifi, journal persistant, avahi en IPv4,
+# nettoyage de l'ancienne installation ~/pi-sim, selftest et résumé.
+# Idempotent : relancé, il ne refait que ce qui manque ou a changé.
 #
 #   sudo sh NUM/tools/pi-sim/pi/install-pi.sh [options]
 #
 # depuis n'importe quel dossier (le script trouve tools/pi-sim tout seul),
-# ou depuis le Mac : ./scripts/deploy-pi.sh UTILISATEUR@NOM.local --installer
+# ou depuis le Mac : ./scripts/deploy-pi.sh UTILISATEUR@NOM.local
 #
 # Options :
 #   --utilisateur NOM   compte qui fait tourner le service (par défaut : celui
@@ -16,10 +20,10 @@
 #                       pas d'écran de démarrage, pas de délai, pas d'attente
 #                       du réseau
 #   --sans-service      tout sauf le service (essais à la main)
+#   --garder-nom-hote   ne pas renommer la machine en num-xxxx
+#   --sans-selftest     pas de vérification à la fin
 #
-# Relancer le script met à jour (venv, règle, service) sans rien perdre.
-# Rien n'est fait sur la calculatrice. Vérification : python -m pisim
-# selftest (lancé à la fin).
+# Rien n'est fait sur la calculatrice. Aide sur le Pi : num
 
 set -eu
 
@@ -34,6 +38,8 @@ USER_NAME=${SUDO_USER:-}
 VIDEOS=""
 FAST_BOOT=0
 SERVICE=1
+KEEP_HOSTNAME=0
+SELFTEST=1
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -41,7 +47,9 @@ while [ $# -gt 0 ]; do
         --videos) VIDEOS=$2; shift 2 ;;
         --demarrage-rapide) FAST_BOOT=1; shift ;;
         --sans-service) SERVICE=0; shift ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        --garder-nom-hote) KEEP_HOSTNAME=1; shift ;;
+        --sans-selftest) SELFTEST=0; shift ;;
+        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
         *) echo "option inconnue : $1" >&2; exit 2 ;;
     esac
 done
@@ -58,17 +66,51 @@ HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
 [ -n "$VIDEOS" ] || VIDEOS="$HOME_DIR/videos"
 
 say() { printf '\n== %s\n' "$*"; }
+# Ce qui a changé, répété dans le résumé de la fin
+SUMMARY=$(mktemp)
+BAD=$(mktemp)
+trap 'rm -f "$SUMMARY" "$BAD"' EXIT
+note() { printf '%s\n' "$*" >> "$SUMMARY"; }
 
 say "Paquets (apt)"
 # python3-av : PyAV lié au ffmpeg du système, qui a le décodeur matériel
 # h264_v4l2m2m (les roues pip embarquent un ffmpeg sans lui) ; gcc : module
-# natif des tuiles ; libusb : liaison USB
-apt-get update
-# python3-venv : sans lui, « python3 -m venv » laisse un .venv à moitié fait
-# (pas de bin/python3) ; python3-dev : en-têtes pour un paquet pip à compiler
-apt-get install -y --no-install-recommends \
-    python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4 \
-    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg python3-zeroconf avahi-utils bluez
+# natif des tuiles ; libusb : liaison USB ; python3-venv : sans lui,
+# « python3 -m venv » laisse un .venv à moitié fait (pas de bin/python3) ;
+# python3-dev : en-têtes pour un paquet pip à compiler ; iw : appareils
+# connectés au réseau du Pi
+PACKAGES="python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4
+    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg python3-zeroconf avahi-daemon avahi-utils bluez
+    iw usbutils sudo"
+MISSING=""
+for package in $PACKAGES; do
+    dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "ok installed" || MISSING="$MISSING $package"
+done
+if [ -n "$MISSING" ]; then
+    apt-get update
+    # shellcheck disable=SC2086
+    apt-get install -y --no-install-recommends $MISSING
+    note "paquets installés :$MISSING"
+else
+    echo "tous présents"
+fi
+
+say "Ancienne installation"
+# Avant NUM/tools/pi-sim, pi-sim était copié dans ~/pi-sim : ses vidéos
+# rejoignent le dossier de vidéos, le reste est retiré
+OLD="$HOME_DIR/pi-sim"
+if [ -d "$OLD" ] && [ "$(readlink -f "$OLD")" != "$DIR" ] && [ -f "$OLD/pisim/__main__.py" ]; then
+    systemctl stop num-link.service 2>/dev/null || true
+    if [ -d "$OLD/videos" ]; then
+        sudo -u "$USER_NAME" mkdir -p "$VIDEOS"
+        find "$OLD/videos" -mindepth 1 -maxdepth 1 ! -name .precalc -exec mv -n {} "$VIDEOS/" \; 2>/dev/null || true
+    fi
+    rm -rf "$OLD"
+    echo "$OLD retiré (vidéos gardées dans $VIDEOS)"
+    note "ancienne installation $OLD retirée (vidéos déplacées dans $VIDEOS)"
+else
+    echo "rien à nettoyer"
+fi
 
 say "Environnement Python ($DIR/.venv)"
 # Le dossier appartient au compte du service (copié par root, il ne
@@ -81,33 +123,39 @@ VENV_OK=0
 if [ -x "$DIR/.venv/bin/python3" ] && "$DIR/.venv/bin/python3" -c "import sys" 2>/dev/null \
         && grep -qi "include-system-site-packages *= *true" "$DIR/.venv/pyvenv.cfg" 2>/dev/null \
         && [ "$("$DIR/.venv/bin/python3" -c 'import sys; print(sys.version_info[:2])')" = \
-             "$(python3 -c 'import sys; print(sys.version_info[:2])')" ]; then
+             "$(python3 -c 'import sys; print(sys.version_info[:2])')" ] \
+        && "$DIR/.venv/bin/python3" -c "import PIL, lz4, usb" 2>/dev/null; then
     VENV_OK=1
 fi
 if [ "$VENV_OK" = 0 ] && [ -e "$DIR/.venv" ]; then
     echo ".venv inutilisable : refait"
     rm -rf "$DIR/.venv"
+    note ".venv inutilisable : refait"
 fi
 # Paquets du système visibles dans le venv (pas de compilation sur le Pi)
 [ -d "$DIR/.venv" ] || sudo -u "$USER_NAME" python3 -m venv --system-site-packages "$DIR/.venv"
-if [ ! -x "$DIR/.venv/bin/python3" ]; then
-    echo "le venv n'a pas pu être créé ($DIR/.venv/bin/python3 absent)" >&2
+if [ ! -x "$DIR/.venv/bin/python3" ] || ! "$DIR/.venv/bin/python3" -c "import sys" 2>/dev/null; then
+    echo "le venv n'a pas pu être créé ($DIR/.venv/bin/python3 absent ou cassé)" >&2
     exit 1
 fi
-# Ce qui manquerait encore (versions trop anciennes) ; sans pytest
+# Ce qui manquerait encore (versions trop anciennes) ; sans pytest. pip ne
+# fait rien quand tout est là
 REQ=$(mktemp)
 grep -v '^pytest' "$DIR/requirements.txt" | grep -v '^libusb-package' > "$REQ"
 chmod 644 "$REQ"
-sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet -r "$REQ" || \
+sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet --disable-pip-version-check -r "$REQ" || \
     echo "pip : certains paquets non mis à jour (ceux d'apt servent)"
 rm -f "$REQ"
-# Bluetooth (BLE, facultatif : --bluetooth dans PISIM_SANS_FIL) : bless
-# parle à BlueZ par D-Bus ; le compte doit être dans le groupe bluetooth
-sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet "bless>=0.3" || \
-    echo "pip : bless non installé (Bluetooth indisponible, Wi-Fi seulement)"
+# Bluetooth (BLE : --bluetooth dans PISIM_SANS_FIL, ou Labo > Sans-fil) :
+# bless parle à BlueZ par D-Bus ; le compte doit être dans le groupe bluetooth
+if ! sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -c "import bless" 2>/dev/null; then
+    sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m pip install --quiet --disable-pip-version-check "bless>=0.3" || \
+        echo "pip : bless non installé (Bluetooth indisponible, Wi-Fi seulement)"
+fi
 if getent group bluetooth >/dev/null; then
     usermod -aG bluetooth "$USER_NAME"
 fi
+"$DIR/.venv/bin/python3" -c "import PIL, lz4, usb, av" 2>/dev/null || note "attention : PIL, lz4, usb ou av manque dans le venv"
 
 say "Module natif des tuiles (compilé une fois ici, pas au premier boot)"
 sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -c 'from pisim import native; print(native.describe())'"
@@ -117,31 +165,130 @@ say "Dossier de vidéos : $VIDEOS"
 sudo -u "$USER_NAME" mkdir -p "$VIDEOS"
 
 say "Règle udev (calculatrice accessible sans root)"
-install -m 644 "$DIR/pi/99-num-link.rules" /etc/udev/rules.d/99-num-link.rules
+if ! cmp -s "$DIR/pi/99-num-link.rules" /etc/udev/rules.d/99-num-link.rules; then
+    install -m 644 "$DIR/pi/99-num-link.rules" /etc/udev/rules.d/99-num-link.rules
+    udevadm control --reload-rules
+    udevadm trigger --subsystem-match=usb || true
+    note "règle udev mise à jour"
+fi
 usermod -a -G plugdev "$USER_NAME"
-udevadm control --reload-rules
-udevadm trigger --subsystem-match=usb || true
+
+say "Commandes num et num-wifi"
+# num-wifi appartient à root et n'utilise que la bibliothèque standard
+# (python3 -I) : le compte du service a le droit de le lancer avec sudo,
+# et seulement lui (onglet Sans-fil du Labo)
+install -d -m 755 /usr/local/lib/num /etc/num-link
+install -m 644 "$DIR/pi/num_wifi.py" /usr/local/lib/num/num_wifi.py
+printf '%s\n' '#!/bin/sh' '# Installé par install-pi.sh (tools/pi-sim/pi/num_wifi.py)' \
+    'exec /usr/bin/python3 -I /usr/local/lib/num/num_wifi.py "$@"' > /usr/local/sbin/num-wifi
+chmod 755 /usr/local/sbin/num-wifi
+install -m 755 "$DIR/pi/num-wifi-secours.sh" /usr/local/sbin/num-wifi-secours
+sed -e "s|@UTILISATEUR@|$USER_NAME|g" -e "s|@DOSSIER@|$DIR|g" "$DIR/pi/num.sh" > /usr/local/bin/num
+chmod 755 /usr/local/bin/num
+SUDOERS=$(mktemp)
+printf '%s\n' "# NUM : le service pilote le Wi-Fi (Labo > Sans-fil), rien d'autre" \
+    "$USER_NAME ALL=(root) NOPASSWD: /usr/local/sbin/num-wifi" > "$SUDOERS"
+if visudo -cf "$SUDOERS" >/dev/null; then
+    install -m 440 "$SUDOERS" /etc/sudoers.d/num-wifi
+else
+    echo "règle sudo refusée par visudo : onglet Sans-fil en lecture seule" >&2
+    note "attention : règle sudo de num-wifi refusée (onglet Sans-fil en lecture seule)"
+fi
+rm -f "$SUDOERS"
+echo "num, num-wifi installés"
+
+say "Nom unique"
+# NUM-xxxx d'après le numéro de série : deux modules ne se gênent jamais
+# (nom d'hôte, mDNS, réseau du Pi). Écrit une fois, gardé ensuite.
+if [ ! -s /etc/num-link/nom ]; then
+    /usr/local/sbin/num-wifi nom > /etc/num-link/nom.tmp
+    mv /etc/num-link/nom.tmp /etc/num-link/nom
+fi
+chmod 644 /etc/num-link/nom
+NAME=$(cat /etc/num-link/nom)
+HOST=$(echo "$NAME" | tr 'A-Z' 'a-z')
+OLD_HOST=$(hostname)
+if [ "$KEEP_HOSTNAME" = 0 ] && [ "$OLD_HOST" != "$HOST" ]; then
+    hostnamectl set-hostname "$HOST" 2>/dev/null || echo "$HOST" > /etc/hostname
+    hostname "$HOST" 2>/dev/null || true
+    if grep -q '^127\.0\.1\.1' /etc/hosts; then
+        sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$HOST/" /etc/hosts
+    else
+        printf '127.0.1.1\t%s\n' "$HOST" >> /etc/hosts
+    fi
+    note "nom d'hôte : $OLD_HOST -> $HOST (SSH désormais : $USER_NAME@$HOST.local)"
+    # Lu par deploy-pi.sh, qui retient la nouvelle adresse
+    echo "NUM-NOM-HOTE=$HOST"
+fi
+echo "$NAME (nom d'hôte $(hostname), $(hostname).local)"
+
+say "mDNS (avahi)"
+# IPv4 seulement : avec IPv6, l'arrivée d'une adresse publique faisait
+# croire à avahi à un conflit de nom (« Host name conflict ») et il
+# renommait le Pi (…-3.local), qui ne répondait plus à son nom
+AVAHI=/etc/avahi/avahi-daemon.conf
+if [ -f "$AVAHI" ]; then
+    before=$(cksum < "$AVAHI")
+    if grep -q '^[#;]*[[:space:]]*use-ipv6[[:space:]]*=' "$AVAHI"; then
+        sed -i 's/^[#;]*[[:space:]]*use-ipv6[[:space:]]*=.*/use-ipv6=no/' "$AVAHI"
+    elif grep -q '^\[server\]' "$AVAHI"; then
+        sed -i '/^\[server\]/a use-ipv6=no' "$AVAHI"
+    else
+        printf '[server]\nuse-ipv6=no\n' >> "$AVAHI"
+    fi
+    if grep -q '^[#;]*[[:space:]]*publish-aaaa-on-ipv4[[:space:]]*=' "$AVAHI"; then
+        sed -i 's/^[#;]*[[:space:]]*publish-aaaa-on-ipv4[[:space:]]*=.*/publish-aaaa-on-ipv4=no/' "$AVAHI"
+    fi
+    if [ "$before" != "$(cksum < "$AVAHI")" ] || [ "$OLD_HOST" != "$(hostname)" ]; then
+        systemctl restart avahi-daemon 2>/dev/null || true
+        note "avahi : IPv4 seulement (use-ipv6=no), redémarré"
+    fi
+    systemctl enable avahi-daemon >/dev/null 2>&1 || true
+    echo "use-ipv6=no"
+else
+    note "attention : $AVAHI absent (pas de nom .local)"
+fi
+
+say "Journal persistant"
+# Le journal survit au redémarrage (comprendre une coupure après coup :
+# num erreurs), limité à 50 Mo
+install -d -m 755 /etc/systemd/journald.conf.d
+JOURNAL_CONF=/etc/systemd/journald.conf.d/num.conf
+JOURNAL_TMP=$(mktemp)
+printf '%s\n' "# NUM : journal gardé d'un démarrage à l'autre (num erreurs)" "[Journal]" \
+    "Storage=persistent" "SystemMaxUse=50M" > "$JOURNAL_TMP"
+if [ ! -d /var/log/journal ] || ! cmp -s "$JOURNAL_TMP" "$JOURNAL_CONF"; then
+    install -m 644 "$JOURNAL_TMP" "$JOURNAL_CONF"
+    install -d -m 2755 /var/log/journal
+    chgrp systemd-journal /var/log/journal 2>/dev/null || true
+    systemd-tmpfiles --create --prefix /var/log/journal 2>/dev/null || true
+    systemctl restart systemd-journald 2>/dev/null || true
+    journalctl --flush 2>/dev/null || true
+    note "journal persistant (/var/log/journal, 50 Mo au plus)"
+fi
+rm -f "$JOURNAL_TMP"
+usermod -aG systemd-journal "$USER_NAME" 2>/dev/null || true
+echo "Storage=persistent"
 
 say "Sans-fil (docs/sans-fil.md)"
-# Économie d'énergie du Wi-Fi coupée : sinon la latence monte à 100-300 ms
 if [ -d /etc/NetworkManager/conf.d ]; then
+    # Économie d'énergie du Wi-Fi coupée : sinon la latence monte à 100-300 ms
     printf '%s\n' "# NUM : pas d'économie d'énergie Wi-Fi (latence du relais sans fil)" \
         "[connection]" "wifi.powersave = 2" > /etc/NetworkManager/conf.d/num-wifi-powersave.conf
-    # Point d'accès de secours NUM-xxxx : mot de passe tiré au hasard, gardé
-    # sur le Pi seulement (jamais dans git)
-    install -d -m 755 /etc/num-link
+    # Réseau du Pi NUM-xxxx : mot de passe tiré au hasard, gardé sur le Pi
+    # seulement (jamais dans git) ; « num-wifi creer » en tire un nouveau
     if [ ! -s /etc/num-link/point-acces ]; then
-        ( umask 077; tr -dc 'a-z0-9' < /dev/urandom | head -c 12 > /etc/num-link/point-acces )
+        ( umask 077; tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 12 > /etc/num-link/point-acces )
     fi
     chmod 600 /etc/num-link/point-acces
-    install -m 755 "$DIR/pi/num-wifi-secours.sh" /usr/local/sbin/num-wifi-secours
     install -m 644 "$DIR/pi/num-wifi-secours.service" /etc/systemd/system/num-wifi-secours.service
     systemctl daemon-reload
     systemctl enable num-wifi-secours.service
-    echo "point d'accès de secours : $(sh /usr/local/sbin/num-wifi-secours etat 2>/dev/null || true)"
-    echo "mot de passe du réseau NUM-xxxx : sudo cat /etc/num-link/point-acces"
+    echo "Wi-Fi : $(/usr/local/sbin/num-wifi etat 2>/dev/null | head -1 || true)"
+    echo "mot de passe du réseau $NAME : sudo cat /etc/num-link/point-acces"
 else
-    echo "NetworkManager absent : pas de point d'accès de secours (docs/sans-fil.md §6)"
+    echo "NetworkManager absent : pas de réseau du Pi (docs/sans-fil.md §6)"
+    note "attention : NetworkManager absent, num-wifi indisponible"
 fi
 
 if [ "$FAST_BOOT" = 1 ]; then
@@ -168,25 +315,82 @@ if [ "$SERVICE" = 1 ]; then
     if [ ! -f /etc/default/num-link ]; then
         cat > /etc/default/num-link <<EOF
 # Options de « python -m pisim library » pour le service num-link
-# (puis : sudo systemctl restart num-link). Le profil pi est automatique
-# (moins de 1 Go de mémoire). Relais sans fil : actif par défaut ;
-# PISIM_SANS_FIL= pour le couper, PISIM_SANS_FIL="--sans-fil --bluetooth"
-# pour accepter aussi le Bluetooth (docs/sans-fil.md).
+# (puis : sudo systemctl restart num-link, ou num reglages). Le profil pi
+# est automatique (moins de 1 Go de mémoire). Relais sans fil : actif par
+# défaut ; PISIM_SANS_FIL= pour le couper, PISIM_SANS_FIL="--sans-fil
+# --bluetooth" pour accepter aussi le Bluetooth (docs/sans-fil.md).
 PISIM_ARGS=--precalc $VIDEOS $DIR/samples
 EOF
+        note "/etc/default/num-link créé"
+    else
+        # Chemins d'une ancienne installation (~/pi-sim) réécrits ; un
+        # dossier qui n'existe plus est signalé
+        before=$(cksum < /etc/default/num-link)
+        sed -i -e "s|$HOME_DIR/pi-sim/samples|$DIR/samples|g" \
+               -e "s|$HOME_DIR/pi-sim/videos|$VIDEOS|g" \
+               -e "s|$HOME_DIR/pi-sim|$DIR|g" /etc/default/num-link
+        if ! grep -q "^PISIM_ARGS=.*$DIR/samples" /etc/default/num-link; then
+            if grep -q '^PISIM_ARGS=' /etc/default/num-link; then
+                sed -i "s|^PISIM_ARGS=\(.*\)\$|PISIM_ARGS=\1 $DIR/samples|" /etc/default/num-link
+            else
+                echo "PISIM_ARGS=--precalc $VIDEOS $DIR/samples" >> /etc/default/num-link
+            fi
+        fi
+        if [ "$before" != "$(cksum < /etc/default/num-link)" ]; then
+            note "/etc/default/num-link : $(grep '^PISIM_ARGS=' /etc/default/num-link)"
+        fi
     fi
+    for word in $(sed -n 's/^PISIM_ARGS=//p' /etc/default/num-link | tr -d "\"'"); do
+        case "$word" in
+            /*) [ -e "$word" ] || note "attention : $word (PISIM_ARGS) n'existe pas" ;;
+        esac
+    done
     systemctl daemon-reload
     systemctl enable num-link.service
     systemctl restart num-link.service
 fi
 
-say "Vérification (pisim selftest)"
-sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -m pisim selftest" || true
+SELFTEST_TEXT="non lancé (--sans-selftest)"
+if [ "$SELFTEST" = 1 ]; then
+    say "Vérification (pisim selftest)"
+    LOG=$(mktemp)
+    sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -m pisim selftest" 2>&1 | tee "$LOG" || true
+    bad=$(grep -c '^ *!!' "$LOG" || true)
+    good=$(grep -c '^ *ok' "$LOG" || true)
+    if [ "$bad" = 0 ]; then
+        SELFTEST_TEXT="$good ok, aucun « !! »"
+    else
+        SELFTEST_TEXT="$good ok, $bad « !! » :"
+        grep '^ *!!' "$LOG" | sed 's/^ */    /' > "$BAD"
+    fi
+    rm -f "$LOG"
+fi
 
+if [ "$SERVICE" = 1 ]; then
+    sleep 2
+    SERVICE_TEXT=$(systemctl is-active num-link 2>/dev/null || true)
+else
+    SERVICE_TEXT="non installé (--sans-service)"
+fi
+ADDRESSES=$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" { sub("/.*", "", $4); printf "%s%s (%s)", sep, $4, $2; sep = ", " }')
 cat <<EOF
 
-Installé. Journal du service : journalctl -u num-link -f
-Réglages : /etc/default/num-link, puis sudo systemctl restart num-link
-Temps de démarrage : systemd-analyze ; systemd-analyze blame | head
-(se reconnecter pour que le groupe plugdev compte dans un terminal)
+================ Résumé ================
+Pi         : $NAME   ($(hostname).local)
+Adresses   : ${ADDRESSES:-aucune}
+Wi-Fi      : $(/usr/local/sbin/num-wifi etat 2>/dev/null | head -1 || echo ?)
+Service    : num-link $SERVICE_TEXT
+pi-sim     : $DIR ($(cat "$DIR/VERSION" 2>/dev/null || echo "version inconnue"))
+Selftest   : $SELFTEST_TEXT
+EOF
+cat "$BAD"
+if [ -s "$SUMMARY" ]; then
+    echo "Changements :"
+    sed 's/^/  - /' "$SUMMARY"
+else
+    echo "Changements : aucun (déjà à jour)"
+fi
+cat <<EOF
+Aide       : num   (état, Wi-Fi, appairage, journal, mise à jour)
+(se reconnecter pour que les groupes plugdev et systemd-journal comptent)
 EOF

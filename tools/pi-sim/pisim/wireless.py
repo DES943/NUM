@@ -15,6 +15,7 @@ distant (Mac, autre Pi) relié en TCP chiffré (secure.py).
 
 import os
 import queue
+import re
 import shutil
 import socket
 import struct
@@ -65,16 +66,42 @@ def config_path(app: str) -> str:
     return secure.default_config_path(app)
 
 
-def pi_name() -> str:
-    """NUM-xxxx : fin de l'adresse MAC du Wi-Fi (le même nom que le point
-    d'accès de secours), sinon du nom de la machine."""
+def pi_name(root: str = "/") -> str:
+    """NUM-xxxx, unique par Pi : celui choisi à l'installation
+    (/etc/num-link/nom, écrit par num-wifi), sinon les 4 derniers chiffres
+    hexadécimaux du numéro de série, sinon de l'adresse MAC du Wi-Fi, sinon
+    du nom de la machine. Le même nom sert au nom d'hôte (num-xxxx.local),
+    à l'annonce mDNS et au réseau Wi-Fi du Pi (pi/num_wifi.py)."""
+    try:
+        with open(os.path.join(root, "etc/num-link/nom"), encoding="utf-8") as f:
+            name = f.read().strip()
+            if re.fullmatch(r"NUM-[0-9A-F]{4}", name):
+                return name
+    except OSError:
+        pass
+    sources = []
+    try:
+        with open(os.path.join(root, "proc/device-tree/serial-number"), "rb") as f:
+            sources.append(f.read().strip(b"\0 \n").decode("ascii", "ignore"))
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(root, "proc/cpuinfo"), encoding="ascii", errors="ignore") as f:
+            sources += [line.split(":", 1)[1].strip() for line in f if line.lower().startswith("serial")]
+    except OSError:
+        pass
     for interface in ("wlan0", "wlp1s0", "en0"):
         try:
-            with open(f"/sys/class/net/{interface}/address") as f:
-                return "NUM-" + f.read().strip().replace(":", "")[-4:].lower()
+            with open(os.path.join(root, f"sys/class/net/{interface}/address")) as f:
+                sources.append(f.read().strip())
         except OSError:
             continue
-    return "NUM-" + socket.gethostname().split(".")[0][-4:].lower()
+    for source in sources:
+        digits = re.sub(r"[^0-9a-fA-F]", "", source)
+        if len(digits) >= 4 and digits.strip("0"):
+            return "NUM-" + digits[-4:].upper()
+    import hashlib
+    return "NUM-" + hashlib.sha1(socket.gethostname().encode()).hexdigest()[-4:].upper()
 
 
 def client_name() -> str:
@@ -82,7 +109,21 @@ def client_name() -> str:
 
 
 def open_store(app: str, default_name: str) -> secure.PairStore:
-    return secure.PairStore(config_path(app), default_name)
+    store = secure.PairStore(config_path(app), default_name)
+    if app == PI_APP:
+        store.rename(default_name)          # nom du Pi changé (numéro de série au lieu de la MAC)
+    return store
+
+
+AP_ADDRESS = "10.42.0.1"           # le Pi sur son propre réseau (pi/num_wifi.py)
+
+
+def _reachable(host: str, port: int, timeout: float = 1.0) -> bool:
+    try:
+        socket.create_connection((host, port), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
 
 
 # --- mDNS ---
@@ -870,6 +911,14 @@ class WifiClientLink:
             if want is not None or found.ident in known or self._pair_code is not None:
                 return found.host, found.port
         # Dernière adresse connue (réseau sans mDNS)
+        for ident, _, entry in self.store.pairs():
+            if (want is None or ident == want) and entry.get("adresse") and _reachable(entry["adresse"],
+                                                                                         entry.get("port", DEFAULT_PORT)):
+                return entry["adresse"], entry.get("port", DEFAULT_PORT)
+        # Réseau créé par un Pi (num-wifi creer, point d'accès de secours) : le
+        # Pi y est toujours en 10.42.0.1
+        if _reachable(AP_ADDRESS, DEFAULT_PORT) and (known or self._pair_code is not None):
+            return AP_ADDRESS, DEFAULT_PORT
         for ident, _, entry in self.store.pairs():
             if (want is None or ident == want) and entry.get("adresse"):
                 return entry["adresse"], entry.get("port", DEFAULT_PORT)

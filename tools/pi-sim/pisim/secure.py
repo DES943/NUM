@@ -436,6 +436,11 @@ class PairStore:
     def name(self) -> str:
         return self.data["moi"].get("nom") or "NUM"
 
+    def rename(self, name: str) -> None:
+        if name and self.data["moi"].get("nom") != name:
+            self.data["moi"]["nom"] = name
+            self._save()
+
     def key_for(self, ident: bytes):
         entry = self.data["pairs"].get(ident.hex())
         return bytes.fromhex(entry["cle"]) if entry else None

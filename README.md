@@ -97,7 +97,7 @@ Lance ces scripts dans le Terminal, depuis le dossier `NUM`.
 |---|---|
 | [`build-device.sh`](scripts/build-device.sh) | Compile `epsilon.A.bin` pour le slot A de la calculatrice. |
 | [`build-simu.sh`](scripts/build-simu.sh) | Compile et archive le simulateur macOS. Avec `--run`, l'ouvre après compilation. |
-| [`deploy-pi.sh`](scripts/deploy-pi.sh) | Copie `pi-sim` sur le Pi choisi en SSH. Avec `--incremental --installer`, transfère les fichiers nouveaux ou modifiés et installe ou redémarre le service selon le besoin. |
+| [`deploy-pi.sh`](scripts/deploy-pi.sh) | Copie `pi-sim` sur le Pi choisi en SSH. Transfère les fichiers nouveaux ou modifiés, installe ou met à jour tout le Pi (`install-pi.sh`, idempotent), lance le selftest et affiche un résumé. Sans adresse : le dernier Pi utilisé. |
 | [`make-videos.sh`](scripts/make-videos.sh) | Prépare quatre versions d'une vidéo de test pour l'app Vidéo avec FFmpeg. |
 | [`help.sh`](scripts/help.sh) | Liste les commandes du projet et de `pi-sim`. Ajoute un nom de commande, comme `./scripts/help.sh pong`, pour voir ses options. |
 
@@ -405,7 +405,7 @@ Pour retrouver l'ancien comportement d'Upsilon (brancher un PC ouvre « calculat
 2. Sur le Mac, depuis le dossier `NUM`, utilise ton identifiant SSH à la place de `num@num-pi.local`. Le compte choisi doit pouvoir utiliser `sudo` pour installer le service.
 
    ```sh
-   ./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
+   ./scripts/deploy-pi.sh num@num-pi.local
    ```
 
 3. Le script installe `rsync` sur le Pi si nécessaire, copie `pi-sim` et active le service `num-link` au démarrage du Pi. Pour les mises à jour suivantes, relance la même commande. Elle compare le contenu et copie les fichiers nouveaux ou modifiés. Le code mis à jour entraîne un redémarrage du service. Un changement de l'installateur ou des dépendances relance l'installation. Tes vidéos, tes réglages et ton venv restent en place. [Guide détaillé du Pi](docs/pi.md)
@@ -544,7 +544,7 @@ Depuis le dossier NUM
   ./scripts/build-simu.sh [--run]
       Compile et archive le simulateur. --run l'ouvre à la fin.
       Les deux scripts de build acceptent --push pour publier le résultat.
-  ./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
+  ./scripts/deploy-pi.sh num@num-pi.local
       Installe ou met à jour pi-sim sur le Pi choisi, via SSH.
       Ajoute --essai DOSSIER pour vérifier le contenu de la copie en local.
   ./scripts/make-videos.sh film.mp4 essai
@@ -661,27 +661,36 @@ Compile le simulateur macOS et l'archive dans builds/simulator/.
 <summary><code>./scripts/help.sh deploy-pi</code></summary>
 
 ```text
-# Copie tools/pi-sim vers le Raspberry Pi par SSH, puis met à jour le service.
+# Installe ou met à jour le Pi NUM depuis le Mac, en une commande :
 #
-#   ./scripts/deploy-pi.sh UTILISATEUR@NOM.local [--installer] [--incremental] [--dossier CHEMIN]
-#                          [--essai DOSSIER] [-- OPTIONS D'install-pi.sh]
+#   ./scripts/deploy-pi.sh [UTILISATEUR@NOM.local] [options] [-- OPTIONS D'install-pi.sh]
 #
-#   --installer       installe ou met à jour le service num-link sur le Pi
-#                     (mot de passe sudo demandé dans ce terminal)
-#   --incremental     copie avec rsync les fichiers nouveaux ou modifiés ;
-#                     avec --installer, redémarre le service si le code a changé
+# copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync), puis lance
+# sur le Pi pi/install-pi.sh : paquets, venv, module natif, udev, service,
+# journal persistant, avahi en IPv4, nom unique NUM-xxxx, commandes num et
+# num-wifi, nettoyage de l'ancienne ~/pi-sim, selftest et résumé. Relancer
+# ne refait que ce qui a changé. Le mot de passe sudo du Pi est demandé dans
+# ce terminal. Sans adresse : le dernier Pi utilisé (retenu dans
+# ~/.config/num-link/deploy-cible ; suivi quand le Pi prend le nom num-xxxx).
+#
+#   --copie-seule     copie les fichiers, sans installer ni redémarrer
+#   --redemarrer      copie, puis redémarre seulement le service (pas
+#                     d'install-pi.sh), si des fichiers ont changé
+#   --complet         copie toute l'archive (sans rsync) au lieu des seuls
+#                     fichiers modifiés
 #   --dossier CHEMIN  où mettre pi-sim sur le Pi (défaut : NUM/tools/pi-sim,
 #                     dans le dossier personnel)
 #   --essai DOSSIER   ne se connecte pas : décompresse ici, dans DOSSIER, ce
 #                     qui partirait sur le Pi (pour vérifier la liste)
-#   -- …              options passées à install-pi.sh (--demarrage-rapide…)
+#   -- …              options passées à install-pi.sh (--demarrage-rapide,
+#                     --garder-nom-hote, --sans-selftest…)
+#   --installer, --incremental : anciens noms, acceptés (c'est le défaut)
 #
 # Pas copiés : __pycache__, *.pyc, *.so, .pytest_cache, .DS_Store, .venv (le
 # venv du Mac ne marche pas sur le Pi : install-pi.sh en fait un), vidéos,
 # caches (pisim/native/build, .precalc), *.numv, la version portable
-# Windows (dist/). La copie complète remplace les fichiers .py de pisim/
-# et tests/. La copie incrémentale transfère les fichiers nouveaux ou
-# modifiés. Le venv, le module natif, les vidéos et les réglages restent.
+# Windows (dist/). Un fichier VERSION (commit) est ajouté. Le venv, le
+# module natif, les vidéos et les réglages restent.
 #
 # Rien ne part ailleurs que sur le Pi ; rien n'est poussé.
 ```
@@ -754,14 +763,18 @@ options:
 <summary><code>sh tools/pi-sim/pi/install-pi.sh --help</code></summary>
 
 ```text
-# Installe pi-sim sur un Raspberry Pi Zero 2 W (Raspberry Pi OS Lite,
-# Bookworm ou plus récent, 64 bits conseillé) : paquets, venv, module natif
-# compilé d'avance, règle udev, service systemd lancé au boot.
+# Installe ou met à jour pi-sim sur un Raspberry Pi Zero 2 W (Raspberry Pi
+# OS Lite, Bookworm ou plus récent, 64 bits conseillé) : paquets, venv,
+# module natif compilé d'avance, règle udev, service systemd lancé au boot,
+# nom unique NUM-xxxx (nom d'hôte num-xxxx.local, annonce mDNS, réseau du
+# Pi), commandes num et num-wifi, journal persistant, avahi en IPv4,
+# nettoyage de l'ancienne installation ~/pi-sim, selftest et résumé.
+# Idempotent : relancé, il ne refait que ce qui manque ou a changé.
 #
 #   sudo sh NUM/tools/pi-sim/pi/install-pi.sh [options]
 #
 # depuis n'importe quel dossier (le script trouve tools/pi-sim tout seul),
-# ou depuis le Mac : ./scripts/deploy-pi.sh UTILISATEUR@NOM.local --installer
+# ou depuis le Mac : ./scripts/deploy-pi.sh UTILISATEUR@NOM.local
 #
 # Options :
 #   --utilisateur NOM   compte qui fait tourner le service (par défaut : celui
@@ -771,8 +784,10 @@ options:
 #                       pas d'écran de démarrage, pas de délai, pas d'attente
 #                       du réseau
 #   --sans-service      tout sauf le service (essais à la main)
+#   --garder-nom-hote   ne pas renommer la machine en num-xxxx
+#   --sans-selftest     pas de vérification à la fin
 #
-# Relancer le script met à jour (venv, règle, service) sans rien perdre.
+# Rien n'est fait sur la calculatrice. Aide sur le Pi : num
 ```
 
 </details>
@@ -781,20 +796,70 @@ options:
 <summary><code>sh tools/pi-sim/pi/num-wifi-secours.sh --help</code></summary>
 
 ```text
-# Point d'accès de secours du Pi (docs/sans-fil.md §6). Installé dans
-# /usr/local/sbin/num-wifi-secours par install-pi.sh.
+# Point d'accès de secours du Pi (docs/sans-fil.md §6) : ancien nom, gardé
+# pour le service num-wifi-secours ; tout est fait par num-wifi
+# (pi/num_wifi.py). Installé dans /usr/local/sbin/num-wifi-secours.
 #
-#   num-wifi-secours auto     au boot (service num-wifi-secours) : si aucun
-#                             réseau Wi-Fi connu n'est joint après ATTENTE s,
-#                             le Pi crée son propre réseau NUM-xxxx
-#   num-wifi-secours marche   crée le réseau NUM-xxxx tout de suite
-#   num-wifi-secours arret    le coupe et revient aux réseaux connus
-#   num-wifi-secours etat     dit ce qui est actif
+#   num-wifi-secours auto     au boot : si aucun réseau Wi-Fi connu n'est
+#                             joint après ATTENTE s (45), le Pi crée son
+#                             réseau NUM-xxxx (mot de passe gardé)
+#   num-wifi-secours marche   = num-wifi creer --garder
+#   num-wifi-secours arret    = num-wifi arreter
+#   num-wifi-secours etat     = num-wifi etat
+set -eu
+```
+
+</details>
+
+<details>
+<summary><code>python3 tools/pi-sim/pi/num_wifi.py --help</code> (sur le Pi : <code>num-wifi</code>)</summary>
+
+```text
+usage: num-wifi [-h] [--json]
+                {scan,connecter,oublier,creer,arreter,etat,nom,auto} ...
+
+num-wifi : le Wi-Fi du Pi NUM, en ligne de commande et pour la calculatrice.
+
+positional arguments:
+  {scan,connecter,oublier,creer,arreter,etat,nom,auto}
+    scan                réseaux visibles
+    connecter           rejoindre un réseau (mot de passe demandé)
+    oublier             retirer un réseau mémorisé
+    creer               réseau NUM-xxxx du Pi
+    arreter             couper le réseau du Pi
+    etat                mode, réseau, adresse
+    nom                 nom unique du Pi
+    auto                au démarrage : point d'accès si aucun réseau connu
+
+options:
+  -h, --help            show this help message and exit
+  --json                réponse en JSON
+```
+
+</details>
+
+<details>
+<summary><code>num</code> (sur le Pi, <code>tools/pi-sim/pi/num.sh</code>)</summary>
+
+```text
+# Commande « num » du Pi NUM : aide et raccourcis. Installée dans
+# /usr/local/bin/num par install-pi.sh (qui remplace @DOSSIER@ et
+# @UTILISATEUR@).
 #
-# Le réseau NUM-xxxx est en WPA2 ; son mot de passe est dans
-# /etc/num-link/point-acces (créé à l'installation, jamais dans git).
-# Adresse du Pi sur ce réseau : 10.42.0.1 (mode « shared » de
-# NetworkManager, qui donne aussi les adresses aux clients).
+#   num            ou  num aide | num help
+#   num etat       service, nom, Wi-Fi, mémoire, température, calculatrice
+#   num wifi …     num-wifi (scan, connecter, oublier, creer, arreter, etat)
+#   num appairage  pairs mémorisés, et comment en ajouter un
+#   num oublier NOM_OU_ID   retire un pair
+#   num journal    journal du service en direct (Ctrl+C pour sortir)
+#   num erreurs    erreurs depuis le dernier démarrage, et celui d'avant
+#   num redemarrer redémarre le service num-link
+#   num selftest   vérification complète (pisim selftest)
+#   num banc       banc vidéo sur les échantillons (calculatrice branchée,
+#                  service arrêté le temps du banc)
+#   num reglages   ouvre /etc/default/num-link, puis redémarre le service
+#   num maj        comment mettre à jour depuis le Mac
+#   num version    version de pi-sim (commit) et de Python
 ```
 
 </details>
