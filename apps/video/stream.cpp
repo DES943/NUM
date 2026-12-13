@@ -109,10 +109,15 @@ static inline uint16_t yuvPixel(int luma, int red, int green, int blue) {
                              | saturateShifted<5, 3>(luma + blue));
 }
 
-// Deux pixels (KDColor = uint16_t) écrits d'un coup, adresse quelconque
+/* Deux pixels (KDColor = uint16_t) écrits d'un coup, adresse quelconque.
+ * Pas de memcpy : la calculatrice compile en -ffreestanding, donc un
+ * memcpy n'est jamais écrit en ligne (un appel de fonction par paire de
+ * pixels, 38 400 par image YUV 320x240). Une écriture 32 bits non alignée
+ * (le Cortex-M7 l'accepte ; aligned(1) interdit STRD/STM) : une instruction. */
+typedef uint32_t __attribute__((aligned(1), may_alias)) UnalignedWord;
+
 static inline void put2(KDColor * out, uint16_t a, uint16_t b) {
-  uint32_t v = static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 16);
-  memcpy(out, &v, sizeof(v));
+  *reinterpret_cast<UnalignedWord *>(out) = static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 16);
 }
 
 static_assert(sizeof(KDColor) == 2, "KDColor : un uint16_t RGB565");

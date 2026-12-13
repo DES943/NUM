@@ -166,6 +166,15 @@
 #define ALLOC_AND_ZERO(s) calloc(1,s)
 #define FREEMEM(p)        free(p)
 #include <string.h>   /* memset, memcpy */
+/* NUM : la calculatrice compile en -ffreestanding : sans ceci, chaque
+ * memcpy de taille fixe (lectures de 2, 4, 8 octets, copies de 8 et 16)
+ * était un appel de fonction, 11 dans la boucle de décompression.
+ * __builtin_memcpy les écrit en ligne quand la taille est constante, et
+ * appelle memcpy sinon. Même résultat octet pour octet. */
+#if defined(__GNUC__)
+#  undef memcpy
+#  define memcpy(dst, src, size) __builtin_memcpy(dst, src, size)
+#endif
 #define MEM_INIT(p,v,s)   memset((p),(v),(s))
 
 
