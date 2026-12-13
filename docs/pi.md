@@ -78,7 +78,7 @@ Détail des étapes :
 | udev | `pi/99-num-link.rules` : la calculatrice (0483:c4a7) est accessible au groupe `plugdev`, sans root |
 | Sans-fil | `python3-zeroconf`, `avahi-utils` ; économie d'énergie du Wi-Fi coupée (`/etc/NetworkManager/conf.d/num-wifi-powersave.conf`) ; point d'accès de secours `num-wifi-secours` (service au boot) et son mot de passe tiré au hasard dans `/etc/num-link/point-acces` |
 | Service | `pi/num-link.service` dans `/etc/systemd/system/` (lance `python -m pisim library --sans-fil --precalc ~/videos …/samples` ; profil pi automatique) ; réglages dans `/etc/default/num-link` (`PISIM_ARGS`, et `PISIM_SANS_FIL=` pour couper le relais) |
-| Démarrage rapide | (`--demarrage-rapide`) `disable_splash=1` et `boot_delay=0` dans `config.txt`, plus d'attente du réseau au démarrage |
+| Démarrage rapide | (`--demarrage-rapide`) `disable_splash=1`, `boot_delay=0`, `quiet`, plus d'attente du réseau, cloud-init et services inutiles coupés (§4) |
 | Nom unique | `/etc/num-link/nom` (NUM-xxxx), `hostnamectl`, `/etc/hosts` |
 | avahi | `use-ipv6=no`, `publish-aaaa-on-ipv4=no` dans `/etc/avahi/avahi-daemon.conf` |
 | Journal | persistant, 50 Mo max (`/etc/systemd/journald.conf.d/num.conf`) |
@@ -107,28 +107,47 @@ et `--sans-service` (tout sauf le service).
 
 Objectif : la calculatrice voit le Pi moins de 10 s après la mise sous
 tension. Ce qui compte :
-- le noyau et systemd : 4 à 6 s sur un Pi Zero 2 W avec Raspberry Pi OS
-  Lite ;
-- le service : Python, PyAV et la liste des vidéos, environ 1 à 2 s ;
-- les 2 processus de conversion : environ 1 à 2 s de plus, démarrés en
-  même temps.
+- micrologiciel du Pi (avant le noyau) : 2 à 3 s, hors de portée ;
+- noyau et systemd : 4 à 6 s sur un Pi Zero 2 W avec Raspberry Pi OS Lite ;
+- pi-sim jusqu'à l'ouverture de l'USB : Python, les modules de pi-sim
+  (36 ms sur Mac, environ 10 fois plus sur le Pi), PyAV pour décrire les
+  décodeurs, puis la liste des vidéos.
 
-Le service n'attend pas le réseau (`After=local-fs.target`) et le module
-natif est déjà compilé. Pour mesurer :
+Ce qui est fait :
+- le service n'attend pas le réseau (`After=local-fs.target`) et le module
+  natif est compilé à l'installation ;
+- **sondages gardés** : chaque vidéo était sondée à chaque lancement, une
+  image décodée comprise, avant d'ouvrir l'USB (0,1 à 1 s par vidéo sur le
+  Pi). Le résultat est maintenant gardé dans `~/.cache/pisim/bibliotheque.json`
+  (par chemin, taille et date ; refait si les décodeurs changent) : au
+  démarrage suivant, aucune vidéo n'est décodée. Sur Mac, `library --profil
+  pi samples` ouvre l'USB 0,4 s après son lancement ;
+- `--demarrage-rapide` (install-pi.sh, ou `./scripts/deploy-pi.sh --
+  --demarrage-rapide`) :
+  - `disable_splash=1`, `boot_delay=0` dans `config.txt`, `quiet` dans
+    `cmdline.txt` ;
+  - plus d'attente du réseau (`NetworkManager-wait-online`) ;
+  - **cloud-init coupé** après le premier démarrage
+    (`/etc/cloud/cloud-init.disabled`) : sur les Raspberry Pi OS récents,
+    il sert aux réglages d'Imager au premier démarrage, puis coûte plusieurs
+    secondes à chaque boot ;
+  - `triggerhappy`, `ModemManager`, `keyboard-setup`, `e2scrub_reap` et les
+    minuteurs `apt-daily`, `apt-daily-upgrade`, `man-db` coupés (inutiles
+    sans clavier ni modem ; les mises à jour apt automatiques prenaient le
+    CPU pendant une lecture).
+
+Ni Bluetooth ni avahi ne sont coupés : le sans-fil s'en sert.
+
+Mesurer, après un redémarrage :
 
 ```sh
-systemd-analyze                              # noyau + système
-systemd-analyze blame | head                 # ce qui prend du temps
-systemd-analyze critical-chain num-link.service
-journalctl -u num-link -b | head             # « en attente de la calculatrice » : prêt
+num demarrage
 ```
 
-Si c'est encore trop lent, ce qu'on peut couper ensuite :
-- les services inutiles : `sudo systemctl disable bluetooth hciuart
-  avahi-daemon triggerhappy` (à revoir le jour où le son passera par
-  Bluetooth) ;
-- `dtoverlay=disable-bt` dans `config.txt` ;
-- `quiet` sur la ligne du noyau (`cmdline.txt`).
+Elle affiche `systemd-analyze`, les 12 services les plus lents, la chaîne
+critique de `num-link`, puis le moment où pi-sim a ouvert l'USB, en
+secondes depuis le démarrage du noyau. Ajouter les 2 à 3 s du
+micrologiciel ; à noter dans `docs/performances.md`.
 
 ## 5. À vérifier sur le vrai Pi
 
@@ -322,6 +341,61 @@ de l'installation.
    --bluetooth --nouveau`, `$P -m pisim bench --link ble`, `$P -m pisim
    send essai.py --link ble`. Pi virtuel : ajouter `--par-bluetooth` à la
    commande du point 5.
-8. **Contrôles** : `num selftest` (aucun « !! »), `num banc` (vidéo, service
+8. **État du Pi** (calculatrice) : Labo > Sans-fil > État du Pi
+   (température, CPU, mémoire, alimentation, version, heure) ; Paramètres
+   > À propos > Module NUM affiche `NUM-xxxx` après une app du Labo ;
+   Labo > Outils > Diagnostic, ligne Module.
+9. **Démarrage** : `sudo sh ~/NUM/tools/pi-sim/pi/install-pi.sh
+   --demarrage-rapide`, `sudo reboot`, puis `num demarrage` ; chronométrer
+   aussi de la mise sous tension à la liste de l'app Vidéo.
+10. **Contrôles** : `num selftest` (aucun « !! »), `num banc` (vidéo, service
    arrêté le temps du banc), `$P -m pisim bench --link wifi` (aucune perte
    Pi → calculatrice, fichiers > 150 Ko/s), `num journal`.
+
+## 9. Système en lecture seule (étude)
+
+But : une coupure de courant (module débranché sans arrêt) ne doit jamais
+abîmer la carte SD, et la carte s'use moins. Rien n'est activé : `num
+lecture-seule` dit seulement si le système l'est.
+
+**Ce qui écrit sur la carte aujourd'hui :**
+
+| Quoi | Où | Doit survivre au redémarrage ? |
+|---|---|---|
+| Appairages (clés) | `~/.config/num-link/sans-fil.json` | oui |
+| Réseaux Wi-Fi mémorisés | `/etc/NetworkManager/system-connections` | oui |
+| Nom, mot de passe du point d'accès | `/etc/num-link` | oui (écrits à l'installation) |
+| Journal persistant (P5) | `/var/log/journal` (50 Mo max) | utile pour comprendre une coupure |
+| Précalcul des vidéos | `~/videos/.precalc` | oui, et gros (plusieurs Mo par film) |
+| Sondages, calibration | `~/.cache/pisim` | souhaitable (démarrage, selftest) |
+| Vidéos, mises à jour | `~/videos`, `~/NUM` | oui |
+
+**Option A : `raspi-config nonint enable_overlayfs`** (overlay sur toute la
+racine, les écritures vont en mémoire). Simple et réversible
+(`disable_overlayfs`), mais à éviter ici :
+- tout ce qui précède est perdu au redémarrage : appairages, réseaux
+  ajoutés depuis la calculatrice, journal ;
+- les écritures prennent de la mémoire vive : le précalcul (des dizaines
+  de Mo) ferait manquer de mémoire un Pi qui n'a que 415 Mo ;
+- une mise à jour demande de couper l'overlay, redémarrer, mettre à jour,
+  réactiver, redémarrer.
+
+**Option B (recommandée si besoin) : racine en lecture seule + partition
+de données.** Au moment de préparer la carte : réduire la racine (4 Go
+suffisent), créer une partition ext4 `/data` (`noatime`) pour les vidéos,
+le précalcul, `~/.config/num-link`, `~/.cache/pisim`, le journal et les
+réseaux Wi-Fi (montages `bind`), puis l'overlay sur la racine seule. Une
+coupure ne peut plus toucher le système ; au pire, `/data` est vérifiée au
+démarrage (`fsck`, ext4 journalisé). `deploy-pi.sh` devrait alors
+désactiver l'overlay le temps d'une mise à jour, ou installer pi-sim
+dans `/data`.
+
+**Option C (déjà presque faite) : moins d'écritures sans lecture seule.**
+Journal plafonné à 50 Mo, précalcul seulement à l'ajout d'une vidéo,
+sondages écrits seulement quand ils changent. Raspberry Pi OS monte déjà
+la racine en `noatime` ; il resterait `commit=60` dans `/etc/fstab`.
+
+**Conclusion :** rester en C tant qu'aucune carte n'a été abîmée ; passer
+en B, avec une carte préparée pour, si le module doit être débranché
+souvent sans arrêt. L'option A ne convient pas à ce module. B n'a pas
+d'effet mesurable sur le démarrage (l'overlay se monte en quelques ms).

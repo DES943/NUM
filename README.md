@@ -857,6 +857,9 @@ options:
 #   num selftest   vérification complète (pisim selftest)
 #   num banc       banc vidéo sur les échantillons (calculatrice branchée,
 #                  service arrêté le temps du banc)
+#   num bluetooth [marche|arret]   Bluetooth du service (BLE) au démarrage
+#   num demarrage  temps de démarrage (systemd-analyze, pi-sim prêt à …)
+#   num lecture-seule   système en lecture seule ou non (étude : docs/pi.md)
 #   num reglages   ouvre /etc/default/num-link, puis redémarre le service
 #   num maj        comment mettre à jour depuis le Mac
 #   num version    version de pi-sim (commit) et de Python

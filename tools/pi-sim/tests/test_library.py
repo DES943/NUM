@@ -144,6 +144,32 @@ def test_library_scan_and_messages(tmp_path):
     assert lib.find("a") is a and lib.find("zzz") is None
 
 
+def test_probes_are_kept_between_launches(tmp_path):
+    folder = tmp_path / "videos"
+    folder.mkdir()
+    make_gif(os.path.join(folder, "a.gif"), count=10)
+    make_gif(os.path.join(folder, "b.gif"), count=4)
+    cache = str(tmp_path / "cache" / "bibliotheque.json")
+    first = library.Library([str(folder)], log=lambda _: None, probe_cache=cache)
+    items = first.scan()
+    assert first.probes == 2 and os.path.exists(cache)
+    # Lancement suivant (démarrage du Pi) : rien n'est décodé
+    second = library.Library([str(folder)], log=lambda _: None, probe_cache=cache)
+    again = second.scan()
+    assert second.probes == 0
+    assert [(i.name, i.duration, i.images, i.decoder) for i in again] == \
+        [(i.name, i.duration, i.images, i.decoder) for i in items]
+    # Un fichier modifié est sondé de nouveau, un fichier retiré oublié
+    make_gif(os.path.join(folder, "b.gif"), count=6)
+    os.utime(os.path.join(folder, "b.gif"), (time.time() + 5, time.time() + 5))
+    os.remove(os.path.join(folder, "a.gif"))
+    third = library.Library([str(folder)], log=lambda _: None, probe_cache=cache)
+    assert [i.images for i in third.scan()] == [6] and third.probes == 1
+    import json
+    with open(cache, encoding="utf-8") as f:
+        assert list(json.load(f)["videos"]) == [os.path.join(str(folder), "b.gif")]
+
+
 def test_unique_names(tmp_path):
     os.mkdir(os.path.join(tmp_path, "x"))
     os.mkdir(os.path.join(tmp_path, "y"))

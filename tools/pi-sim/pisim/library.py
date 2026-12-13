@@ -17,6 +17,7 @@ d'avant les réglages : format écrit dans le nom (« -160x120-256c »,
 converti en direct comme avant.
 """
 
+import json
 import os
 import time
 import unicodedata
@@ -30,6 +31,15 @@ DEFAULT_FOLDERS = [os.path.join(PACKAGE_ROOT, "samples"), os.path.join(PACKAGE_R
 MAX_NAME = 48                           # octets (NFKD), comme Video::k_maxNameLength
 MAX_ENTRIES = 40                        # comme Video::k_maxEntries
 EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + (".numv",)
+PROBE_CACHE_VERSION = 1
+
+
+def probe_cache_path() -> str:
+    """Sondages des vidéos gardés d'un lancement à l'autre (démarrage du
+    Pi : plus aucune vidéo décodée avant de chercher la calculatrice)."""
+    folder = os.environ.get("PISIM_CACHE_DIR") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "pisim")
+    return os.path.join(folder, "bibliotheque.json")
 
 
 def _short_name(text: str, limit: int) -> str:
@@ -151,13 +161,55 @@ class Library:
     """Les fichiers des dossiers ; ce qu'on sait d'eux est gardé tant
     qu'ils ne changent pas (taille, date)."""
 
-    def __init__(self, folders, fmt_name=None, log=print):
+    def __init__(self, folders, fmt_name=None, log=print, probe_cache=None):
         self.folders = list(folders)
         self.fmt_name = fmt_name
         self.log = log
         self.dither = video.DEFAULT_DITHER
         self._cache = {}                # chemin -> ((taille, date), Item ou message d'erreur)
         self.items = []
+        # Sur le disque (probe_cache_path) : durée, images et décodeur des
+        # vidéos lisibles, par chemin, taille et date ; valable tant que les
+        # décodeurs disponibles ne changent pas
+        self.probe_cache = probe_cache
+        self._disk = {}
+        self._disk_dirty = False
+        self.probes = 0                 # vidéos vraiment sondées (pas lues du disque)
+        self._decoders = None
+        if probe_cache:
+            self._load_probes()
+
+    def _decoder_key(self) -> str:
+        if self._decoders is None:
+            self._decoders = video.decoders().describe()
+        return self._decoders
+
+    def _load_probes(self) -> None:
+        try:
+            with open(self.probe_cache, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return
+        if (isinstance(data, dict) and data.get("version") == PROBE_CACHE_VERSION
+                and data.get("decodeurs") == self._decoder_key() and isinstance(data.get("videos"), dict)):
+            self._disk = data["videos"]
+
+    def _save_probes(self, seen) -> None:
+        stale = set(self._disk) - set(seen)
+        if not (self._disk_dirty or stale) or not self.probe_cache:
+            return
+        for path in stale:
+            del self._disk[path]
+        data = {"version": PROBE_CACHE_VERSION, "decodeurs": self._decoder_key(), "videos": self._disk}
+        try:
+            os.makedirs(os.path.dirname(self.probe_cache), exist_ok=True)
+            temporary = self.probe_cache + ".tmp"
+            with open(temporary, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(temporary, self.probe_cache)
+            self._disk_dirty = False
+        except OSError as error:
+            self.log(f"sondages non gardés ({error})")
 
     def _format_for(self, path):
         name = self.fmt_name or video.format_from_name(os.path.basename(path)) or video.DEFAULT_FORMAT
@@ -170,7 +222,16 @@ class Library:
         if cached is not None and cached[0] == key:
             return cached[1]
         try:
-            info = video.probe(path, check_decode=True)
+            known = self._disk.get(path)
+            if known is not None and known.get("cle") == [stat.st_size, stat.st_mtime]:
+                info = {"duration": known.get("duree"), "images": known.get("images"), "decoder": known["decodeur"]}
+            else:
+                info = video.probe(path, check_decode=True)
+                self.probes += 1
+                if self.probe_cache:
+                    self._disk[path] = {"cle": [stat.st_size, stat.st_mtime], "duree": info.get("duration"),
+                                        "images": info.get("images") or 0, "decodeur": info["decoder"]}
+                    self._disk_dirty = True
             if path.lower().endswith(".numv"):
                 from . import numv
                 fmt = numv.read_header(path).fmt
@@ -188,7 +249,7 @@ class Library:
         return result
 
     def scan(self):
-        items, names = [], set()
+        items, names, seen = [], set(), []
         for folder in self.folders:
             if not os.path.isdir(folder):
                 continue
@@ -196,6 +257,7 @@ class Library:
                 path = os.path.join(folder, entry)
                 if entry.startswith(".") or not os.path.isfile(path) or not entry.lower().endswith(EXTENSIONS):
                     continue
+                seen.append(path)
                 item = self._item(path)
                 # Noms uniques (LIRE désigne une vidéo par son nom)
                 base, n = _short_name(item.name, MAX_NAME - 4), 2
@@ -206,6 +268,8 @@ class Library:
                 item.name = name
                 names.add(name)
                 items.append(item)
+        if self.probe_cache:
+            self._save_probes(seen)
         if len(items) > MAX_ENTRIES:
             self.log(f"{len(items)} vidéos : seules les {MAX_ENTRIES} premières sont proposées")
             items = items[:MAX_ENTRIES]

@@ -59,13 +59,15 @@ def test_install_sets_up_the_pi_once_and_for_all():
     assert "Résumé" in script and "pisim selftest" in script
     # P7 : un venv qui n'importe pas les paquets du système est refait
     assert "import PIL, lz4, usb" in script
+    # Démarrage rapide : cloud-init coupé après le premier démarrage, noyau silencieux
+    assert "cloud-init.disabled" in script and "boot-finished" in script and " quiet/" in script
 
 
 def test_num_command_lists_useful_commands():
     import subprocess
     num = _read("num.sh")
     assert "@DOSSIER@" in num and "@UTILISATEUR@" in num
-    for word in ("etat", "wifi", "appairage", "journal", "maj", "selftest"):
+    for word in ("etat", "wifi", "appairage", "journal", "maj", "selftest", "demarrage", "lecture-seule"):
         assert f"num {word}" in num
     out = subprocess.run(["sh", "-n", os.path.join(PI, "num.sh")], capture_output=True)
     assert out.returncode == 0

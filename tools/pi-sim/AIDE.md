@@ -383,6 +383,7 @@ pisim tcp --sans-fil --nom-module NUM-0F0F --relier NUM-2423 --par-bluetooth
 
 **Sur le Pi** : `num aide` liste les commandes (`num etat`, `num wifi`,
 `num appairage`, `num journal`, `num selftest`, `num banc`, `num maj`,
+`num demarrage` (temps de démarrage), `num lecture-seule`,
 `num bluetooth marche|arret`) ; `num-wifi scan|connecter|oublier|creer|
 arreter|etat` pilote le Wi-Fi (le mot de passe est demandé, jamais en
 argument).

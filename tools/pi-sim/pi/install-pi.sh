@@ -308,6 +308,24 @@ if [ "$FAST_BOOT" = 1 ]; then
     # Le service n'a pas besoin du réseau : on ne l'attend pas au boot
     systemctl disable --now NetworkManager-wait-online.service 2>/dev/null || true
     systemctl disable --now systemd-networkd-wait-online.service 2>/dev/null || true
+    # Noyau silencieux : moins de texte sur la console série/HDMI
+    CMDLINE=/boot/firmware/cmdline.txt
+    [ -f "$CMDLINE" ] || CMDLINE=/boot/cmdline.txt
+    if [ -f "$CMDLINE" ] && ! grep -qw quiet "$CMDLINE"; then
+        sed -i '1 s/$/ quiet/' "$CMDLINE"
+    fi
+    # cloud-init (Raspberry Pi OS récent, réglages d'Imager) : utile au
+    # premier démarrage seulement, puis plusieurs secondes à chaque boot
+    if [ -d /etc/cloud ] && [ -f /var/lib/cloud/instance/boot-finished ]; then
+        touch /etc/cloud/cloud-init.disabled
+    fi
+    # Inutile sur un module sans clavier ni modem ; les mises à jour apt
+    # automatiques prennent le CPU pendant une lecture (mise à jour : num maj)
+    for unit in triggerhappy.service triggerhappy.socket ModemManager.service keyboard-setup.service \
+                e2scrub_reap.service apt-daily.timer apt-daily-upgrade.timer man-db.timer; do
+        systemctl disable --now "$unit" 2>/dev/null || true
+    done
+    echo "  mesurer après un redémarrage : num demarrage"
 fi
 
 if [ "$SERVICE" = 1 ]; then

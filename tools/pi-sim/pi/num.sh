@@ -15,6 +15,8 @@
 #   num banc       banc vidéo sur les échantillons (calculatrice branchée,
 #                  service arrêté le temps du banc)
 #   num bluetooth [marche|arret]   Bluetooth du service (BLE) au démarrage
+#   num demarrage  temps de démarrage (systemd-analyze, pi-sim prêt à …)
+#   num lecture-seule   système en lecture seule ou non (étude : docs/pi.md)
 #   num reglages   ouvre /etc/default/num-link, puis redémarre le service
 #   num maj        comment mettre à jour depuis le Mac
 #   num version    version de pi-sim (commit) et de Python
@@ -64,12 +66,44 @@ Vérifications
   num selftest          vérification complète (ok / !! / --)
   num banc              banc vidéo (calculatrice branchée ; service suspendu)
   num version           version de pi-sim et de Python
-  systemd-analyze       temps de démarrage
+  num demarrage         temps de démarrage (objectif : moins de 10 s)
+  num lecture-seule     système en lecture seule : état (voir docs/pi.md)
 
 Réglages et mise à jour
   num reglages          options du service (/etc/default/num-link)
   num maj               mise à jour : depuis le Mac, ./scripts/deploy-pi.sh
 EOF
+}
+
+demarrage() {
+    systemd-analyze 2>/dev/null || echo "systemd-analyze indisponible"
+    echo
+    echo "Les plus lents :"
+    systemd-analyze blame --no-pager 2>/dev/null | head -12
+    echo
+    systemd-analyze critical-chain num-link.service --no-pager 2>/dev/null | head -15
+    # Première ligne de pi-sim prêt (USB ouvert), en secondes depuis le noyau
+    ready=$(journalctl -b -u num-link -o short-monotonic --no-pager 2>/dev/null \
+        | grep -m1 -E 'cherche la calculatrice|écoute sur' | sed -E 's/^\[ *([0-9]+)\.([0-9]).*/\1,\2/')
+    echo
+    if [ -n "$ready" ]; then
+        echo "pi-sim prêt (USB ouvert) : $ready s après le démarrage du noyau, objectif moins de 10 s"
+        echo "(ajouter 2 à 3 s de micrologiciel avant le noyau)"
+    else
+        echo "pi-sim pas encore prêt depuis ce démarrage (num journal)"
+    fi
+    echo "Accélérer : sudo sh $DIR/pi/install-pi.sh --demarrage-rapide"
+}
+
+lecture_seule() {
+    # Étude seulement (docs/pi.md §9) : rien n'est changé ici
+    if grep -q ' / overlay ' /proc/mounts 2>/dev/null || grep -q 'overlayroot' /proc/cmdline 2>/dev/null; then
+        echo "système en lecture seule (overlayfs) : les changements disparaissent au redémarrage"
+    else
+        echo "système en écriture (normal)"
+    fi
+    echo "Activer : sudo raspi-config nonint enable_overlayfs (après lecture de docs/pi.md §9)"
+    echo "Désactiver : sudo raspi-config nonint disable_overlayfs"
 }
 
 etat() {
@@ -169,6 +203,8 @@ case "$command" in
     redemarrer|restart) sudo systemctl restart num-link && systemctl is-active num-link ;;
     bluetooth|ble) bluetooth "$@" ;;
     selftest) pisim selftest "$@" ;;
+    demarrage|démarrage|boot) demarrage ;;
+    lecture-seule) lecture_seule ;;
     banc|bench)
         sudo systemctl stop num-link
         trap 'sudo systemctl start num-link' EXIT INT TERM
