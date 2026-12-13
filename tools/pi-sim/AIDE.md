@@ -362,6 +362,31 @@ pisim sans-fil liste
 pisim sans-fil oublier Mac-de-Martin
 ```
 
+**Deux modules** (calculatrice ↔ Pi ↔ Pi ↔ calculatrice) : un second Pi,
+ou un « Pi virtuel » sur le Mac avec le simulateur NUM comme seconde
+calculatrice. Le code à 4 chiffres s'affiche sur la calculatrice qui
+accueille (Labo > Sans-fil > Modules) ; le saisir de l'autre côté.
+
+- `--relier NOM|HÔTE[:PORT]` : se relie à ce module au démarrage ;
+- `--code NNNN` : le code, sans le demander ;
+- `--nom-module NUM-xxxx` : nom annoncé par ce module (Pi virtuel) ;
+- `--par-bluetooth` : relie en Bluetooth plutôt qu'en Wi-Fi.
+
+Dans Discussion : `/envoyer NOM.py` copie un script vers l'autre
+calculatrice, `/aide` liste les commandes. Pong : la première calculatrice
+qui joue accueille, l'autre prend la raquette de droite.
+
+```
+PISIM_WIFI=simule pisim tcp --sans-fil --nom-module NUM-0F0F --relier NUM-2423
+pisim tcp --sans-fil --nom-module NUM-0F0F --relier NUM-2423 --par-bluetooth
+```
+
+**Sur le Pi** : `num aide` liste les commandes (`num etat`, `num wifi`,
+`num appairage`, `num journal`, `num selftest`, `num banc`, `num maj`,
+`num bluetooth marche|arret`) ; `num-wifi scan|connecter|oublier|creer|
+arreter|etat` pilote le Wi-Fi (le mot de passe est demandé, jamais en
+argument).
+
 
 ### Bench et mesures
 

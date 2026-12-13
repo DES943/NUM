@@ -19,42 +19,55 @@ Lite 64 bits, Python 3.13).
   **PWR**), avec un adaptateur OTG. Le Pi est l'hôte et la calculatrice le
   périphérique.
 
-## 2. Installer
+## 2. Installer ou mettre à jour (une commande)
 
-Depuis le Mac, dans le dossier NUM, remplace `num@num-pi.local` par ton
-identifiant SSH.
-
-```sh
-./scripts/deploy-pi.sh num@num-pi.local
-```
-
-Le script installe `rsync` sur le Pi si nécessaire. Il compare le contenu
-des fichiers et copie les nouveaux ou modifiés dans `~/NUM/tools/pi-sim`.
-`--installer` met en place le service au premier lancement, redémarre
-`num-link` après un changement de code et rejoue l'installateur si ses
-fichiers ou les dépendances ont changé. Pour une copie seule, omettre
-`--installer`. Le script laisse les vidéos et le venv du Pi en place.
-`--essai DOSSIER` montre ce qui partirait, sans se connecter.
-
-Pour passer l'option `--demarrage-rapide` à l'installateur, ajoute
-`-- --demarrage-rapide` à la commande.
-
-Sur le Pi, à la main, depuis n'importe quel dossier :
+Depuis le Mac, dans le dossier NUM :
 
 ```sh
-sudo sh ~/NUM/tools/pi-sim/pi/install-pi.sh --demarrage-rapide
+./scripts/deploy-pi.sh num@num-pi.local      # la première fois
+./scripts/deploy-pi.sh                       # ensuite : cible mémorisée
 ```
 
-Premier lancement sur le vrai Pi : « No such file or directory:
-…/pi-sim/.venv/bin/python3 ». Le `.venv` était inutilisable, soit
-commencé sans `python3-venv`, soit copié depuis le Mac (liens vers le
-Python de Homebrew). Le script installe maintenant `python3-venv` et
-`python3-dev`, refait un `.venv` qui ne marche pas (pas de `python3`,
-autre version de Python, sans les paquets du système), et rend le dossier
-au compte du service.
+La commande fait tout, et peut être relancée autant de fois que voulu :
+1. copie incrémentale (rsync, contenu comparé) de `tools/` dans
+   `~/NUM/tools`, avec un fichier `VERSION` (hash git + date) ; vidéos et
+   venv du Pi laissés en place ;
+2. `install-pi.sh` à chaque fois (il ne refait que ce qui manque ou a
+   changé), puis redémarrage de `num-link` ;
+3. `selftest` et un **Résumé** clair (ok / à voir) en fin de sortie.
 
-Le script peut être relancé pour mettre à jour : il ne perd ni les vidéos
-ni les réglages. Il fait, dans l'ordre :
+Le Pi prend un nom unique **NUM-xxxx** (4 derniers chiffres hexadécimaux
+du numéro de série, gardé dans `/etc/num-link/nom`) : nom d'hôte
+`num-xxxx`, donc `num-xxxx.local`, et annonce mDNS `NUM-xxxx`. Le script
+suit ce changement de nom et mémorise la cible dans
+`~/.config/num-link/deploy-cible`. `--garder-nom-hote` (après `--`)
+conserve le nom d'hôte actuel.
+
+Options : `--copie-seule` (aucune installation), `--complet` (recopie
+tout), `--essai DOSSIER` (montre ce qui partirait, sans se connecter) ;
+après `--`, les options d'`install-pi.sh` : `--demarrage-rapide`,
+`--sans-selftest`, `--garder-nom-hote`, `--videos DOSSIER`.
+
+Sur le Pi, à la main (même effet) :
+
+```sh
+sudo sh ~/NUM/tools/pi-sim/pi/install-pi.sh
+num aide                                     # commandes utiles
+```
+
+Corrections issues du premier essai réel :
+- **venv** (P7) : refait s'il n'importe pas `PIL`, `lz4` et `usb` avec le
+  Python du système (copie depuis le Mac, autre version, sans
+  `--system-site-packages`), puis rendu au compte du service ;
+- **avahi** (P4) : `use-ipv6=no` et `publish-aaaa-on-ipv4=no`, plus de
+  « Host name conflict » ni de renommage en `…-3.local` ;
+- **journal persistant** (P5) : `/var/log/journal` et
+  `/etc/systemd/journald.conf.d/num.conf` (50 Mo max) ;
+- **chemins** (P6) : `/etc/default/num-link` réécrit vers
+  `~/NUM/tools/pi-sim`, l'ancien `~/pi-sim` supprimé (ses vidéos
+  déplacées dans `~/videos`).
+
+Détail des étapes :
 
 | Étape | Détail |
 |---|---|
@@ -66,7 +79,12 @@ ni les réglages. Il fait, dans l'ordre :
 | Sans-fil | `python3-zeroconf`, `avahi-utils` ; économie d'énergie du Wi-Fi coupée (`/etc/NetworkManager/conf.d/num-wifi-powersave.conf`) ; point d'accès de secours `num-wifi-secours` (service au boot) et son mot de passe tiré au hasard dans `/etc/num-link/point-acces` |
 | Service | `pi/num-link.service` dans `/etc/systemd/system/` (lance `python -m pisim library --sans-fil --precalc ~/videos …/samples` ; profil pi automatique) ; réglages dans `/etc/default/num-link` (`PISIM_ARGS`, et `PISIM_SANS_FIL=` pour couper le relais) |
 | Démarrage rapide | (`--demarrage-rapide`) `disable_splash=1` et `boot_delay=0` dans `config.txt`, plus d'attente du réseau au démarrage |
-| Contrôle | `pisim selftest` |
+| Nom unique | `/etc/num-link/nom` (NUM-xxxx), `hostnamectl`, `/etc/hosts` |
+| avahi | `use-ipv6=no`, `publish-aaaa-on-ipv4=no` dans `/etc/avahi/avahi-daemon.conf` |
+| Journal | persistant, 50 Mo max (`/etc/systemd/journald.conf.d/num.conf`) |
+| Commandes | `num` (`/usr/local/bin`), `num-wifi` (`/usr/local/sbin`, code dans `/usr/local/lib/num`), `/etc/sudoers.d/num-wifi` (le compte du service lance `num-wifi` sans mot de passe, et rien d'autre) |
+| Ancienne installation | `~/pi-sim` supprimé, chemins de `/etc/default/num-link` réécrits |
+| Contrôle | `pisim selftest`, puis le Résumé |
 
 Autres options : `--utilisateur NOM` (par défaut, celui qui a lancé sudo)
 et `--sans-service` (tout sauf le service).
@@ -189,16 +207,19 @@ bibliothèque du Pi pendant que le Mac reste connecté. [Conception du relais](s
 **1. Copier et installer** (Mac, dossier NUM) :
 
 ```sh
-./scripts/deploy-pi.sh num@num-pi.local
+./scripts/deploy-pi.sh
 ```
 
-**2. Wi-Fi du Pi** (sur le Pi ; le mot de passe n'est jamais dans git) :
+**2. Wi-Fi du Pi** (sur le Pi, ou depuis Labo > Sans-fil ; le mot de
+passe est demandé, jamais passé en argument ni gardé dans l'historique) :
 
 ```sh
-sudo nmcli device wifi connect "MonRéseau" password "motdepasse"
-nmcli connection show                    # réseaux gardés
-sudo num-wifi-secours etat               # réseau connu ou point d'accès NUM-xxxx
-sudo cat /etc/num-link/point-acces       # mot de passe du point d'accès NUM-xxxx
+num-wifi scan
+sudo num-wifi connecter "MonRéseau"      # mot de passe demandé
+num-wifi etat                            # mode, réseau, IP
+sudo num-wifi creer                      # réseau NUM-xxxx, mot de passe affiché
+sudo num-wifi arreter
+sudo num-wifi oublier "MonRéseau"
 ```
 
 **3. Appairage** : sur le Mac (dans `tools/pi-sim`, venv avec `zeroconf` :
@@ -264,3 +285,43 @@ macOS le demande) :
 Appairages : `pisim sans-fil liste`, `pisim sans-fil oublier NOM` (sur le
 Pi, avec `sudo -u num` si le service tourne sous ce compte : sa liste est
 dans `~num/.config/num-link/sans-fil.json`).
+
+## 8. Essais réels, dans l'ordre
+
+Tout ce qui suit a été essayé sur le Mac (simulateur, Pi virtuel, relais
+local) ; il reste à le refaire avec le vrai Pi. Dans `tools/pi-sim` sur le
+Mac, `P=.venv/bin/python`. `NUM-xxxx` est le nom affiché par le Résumé
+de l'installation.
+
+1. **Mise à jour** (Mac) : `./scripts/deploy-pi.sh num@num-pi.local`
+   la première fois (ensuite `./scripts/deploy-pi.sh`). Lire le Résumé :
+   aucun « !! », nom `NUM-xxxx`.
+2. **Wi-Fi client** (Pi) : `num-wifi scan`, `sudo num-wifi connecter
+   "MaBox"`, `num-wifi etat`.
+3. **Point d'accès** (Pi) : `sudo num-wifi creer` (noter le mot de passe),
+   connecter le Mac au réseau `NUM-xxxx`, puis `$P -m pisim pair --pi
+   10.42.0.1` et `$P -m pisim bench --link wifi`. Revenir :
+   `sudo num-wifi arreter`.
+4. **Labo > Sans-fil** (calculatrice branchée au Pi) : état (réseau, IP,
+   mode, pairs), Se connecter à un réseau (mot de passe saisi sur la
+   calculatrice), Créer un réseau (nom et mot de passe affichés), Arrêter,
+   Oublier.
+5. **Pi virtuel** (Mac, second module) : simulateur NUM ouvert, puis
+   `PISIM_WIFI=simule $P -m pisim tcp --sans-fil --nom-module NUM-0F0F
+   --relier NUM-xxxx` ; le code à 4 chiffres s'affiche sur la calculatrice
+   réelle (Labo > Sans-fil > Modules), le saisir sur le Mac. Ou, depuis
+   la calculatrice : Labo > Sans-fil > Modules, choisir `NUM-0F0F`, saisir
+   dans le simulateur le code affiché.
+6. **Discussion** : ouvrir Discussion des deux côtés, taper sur chacune.
+   **Fichiers** : dans Discussion, `/envoyer essai.py` copie le script de
+   cette calculatrice vers l'autre. **Pong** : ouvrir Pong des deux côtés ;
+   la première calculatrice à jouer héberge, l'autre affiche « Invitée
+   (droite) ».
+7. **Bluetooth** : sur le Pi `num bluetooth marche` (ou Labo > Sans-fil >
+   Bluetooth) ; sur le Mac `$P -m pip install bleak`, `$P -m pisim pair
+   --bluetooth --nouveau`, `$P -m pisim bench --link ble`, `$P -m pisim
+   send essai.py --link ble`. Pi virtuel : ajouter `--par-bluetooth` à la
+   commande du point 5.
+8. **Contrôles** : `num selftest` (aucun « !! »), `num banc` (vidéo, service
+   arrêté le temps du banc), `$P -m pisim bench --link wifi` (aucune perte
+   Pi → calculatrice, fichiers > 150 Ko/s), `num journal`.

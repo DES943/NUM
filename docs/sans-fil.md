@@ -49,19 +49,35 @@ du pair.
 
 - **TCP**, port 5560 sur le Pi (`--port-sans-fil`).
 - **Découverte** : mDNS/Bonjour, service `_numlink._tcp`, nom `NUM-xxxx`
-  (xxxx : fin de l'adresse MAC du Wi-Fi du Pi), TXT `id=` (identifiant du
+  (xxxx : 4 derniers chiffres hexadécimaux du numéro de série du Pi, gardés
+  dans `/etc/num-link/nom` ; le nom d'hôte devient `num-xxxx`, donc
+  `num-xxxx.local`), TXT `id=` (identifiant du
   Pi, 16 octets en hex), `v=1`. Le Pi l'annonce avec `avahi-publish` (déjà
   sur Raspberry Pi OS) ou la bibliothèque `zeroconf` ; le Mac le cherche
   avec `zeroconf`. Sans mDNS (réseau qui le filtre) : `--pi ADRESSE[:PORT]`.
+  Sinon, `pisim pair` et `--link wifi` essaient la dernière adresse
+  connue du Pi (si elle répond), puis 10.42.0.1 (réseau créé par un Pi).
+  avahi est réglé en IPv4 seulement (`use-ipv6=no`, `install-pi.sh`) :
+  avec IPv6, l'arrivée d'une adresse publique faisait croire à un conflit
+  de nom et avahi renommait le Pi (`…-3.local`).
 - **Reconnexion automatique** : le Mac réessaie toutes les 2 s, en
   cherchant de nouveau le Pi (son adresse a pu changer). Chaque bout envoie
   un PING chiffré après 1 s de silence ; 5 s sans rien reçu = liaison
   perdue. La session NUM Link reprend par un nouveau HELLO ; Discussion
   garde son historique.
 - **Canaux** : ceux de NUM Link, inchangés (0 contrôle, 1 fiable, 2 normal,
-  3 rapide), puisque les trames passent telles quelles. Le canal 3 garde sa
-  règle « dernière valeur » : le Pi jette une trame du canal 3 quand 4
-  attendent déjà l'USB.
+  3 rapide), puisque les trames passent telles quelles.
+- **Canal 3 : contrôle de flux de bout en bout** (compte rendu P2 : 39 % de
+  trames perdues vers la calculatrice). À la connexion, le Pi annonce une
+  fenêtre (`REC_FLOW`, 48 trames) ; le Mac n'a jamais plus de 48 trames du
+  canal 3 en route et attend que le Pi rende des crédits (`REC_CREDIT`, par
+  lots de 4 ou toutes les 5 ms) à mesure que l'USB les prend. Le Pi les
+  garde en attendant l'USB au lieu de les jeter ; un pair d'avant (sans
+  crédits) garde l'ancien comportement (les plus récentes).
+- **Canal 1 : fenêtre adaptée** (P3) : en Wi-Fi, le HELLO du Mac propose
+  une fenêtre de 24 trames au lieu de 4 (20 ms d'aller-retour × 4 trames
+  de 512 octets plafonnaient vers 100 Ko/s) ; la calculatrice accepte
+  jusqu'à 24 (`Link::Session::k_reliableWindow`). L'USB direct garde 4.
 - **Contre-pression** : chaque bout garde au plus 64 enregistrements reçus
   et pas encore traités ; au-delà, son fil de lecture attend et ne lit plus
   la socket, et TCP freine l'émetteur. Le Pi traite au plus 32
@@ -84,7 +100,8 @@ du pair.
 3. **Enregistrements chiffrés**, dans chaque sens : type u8, longueur u16,
    données chiffrées, étiquette 16 octets. Types : `0` octets NUM Link,
    `1` PING, `2` calculatrice présente, `3` calculatrice absente, `4` au
-   revoir. Le numéro d'ordre n'est pas transmis : il est compté de chaque
+   revoir, `5` fenêtre du canal 3 (u16, Pi → pair), `6` crédits du canal 3
+   (u16, Pi → pair). Le numéro d'ordre n'est pas transmis : il est compté de chaque
    côté et entre dans l'étiquette, donc un enregistrement rejoué, retiré ou
    déplacé est refusé, et la liaison est coupée.
 
@@ -172,43 +189,69 @@ git.
   system-connections/`, root).
 - **Oublier un pair** : `pisim sans-fil oublier NOM` sur chaque machine.
 
-## 5. Mobilité : réseaux Wi-Fi et point d'accès de secours
+## 5. Mobilité : réseaux Wi-Fi et réseau du Pi
 
-- **Ajouter un réseau** (Raspberry Pi OS Bookworm : NetworkManager) :
-  ```sh
-  sudo nmcli device wifi connect "MonRéseau" password "motdepasse"
-  ```
-  ou `sudo nmtui`. NetworkManager garde chaque réseau et s'y reconnecte
-  seul ; `nmcli connection show` les liste, `sudo nmcli connection modify
-  "MonRéseau" connection.autoconnect-priority 10` choisit l'ordre. Le mot
-  de passe n'est jamais dans le dépôt.
-- **Point d'accès de secours** (`pi/num-wifi-secours.sh`, installé en
-  `/usr/local/sbin/num-wifi-secours` avec `num-wifi-secours.service`) : au
-  démarrage, si le Pi n'a rejoint aucun réseau connu en 45 s, il crée la
-  connexion NetworkManager `NUM-secours` : réseau `NUM-xxxx` (4 derniers
-  chiffres hexadécimaux de l'adresse MAC du Wi-Fi), WPA2, mode `shared`
-  (le Pi donne les adresses). Le mot de passe est tiré au hasard par
-  `install-pi.sh` dans `/etc/num-link/point-acces` (12 caractères, lisible
-  par root seulement, jamais dans git) : `sudo cat
-  /etc/num-link/point-acces`. Le Mac (ou un autre Pi) rejoint `NUM-xxxx` ;
-  le Pi est en 10.42.0.1 et mDNS marche sur ce réseau.
-  ```sh
-  sudo num-wifi-secours etat      # ce qui est actif
-  sudo num-wifi-secours marche    # point d'accès tout de suite
-  sudo num-wifi-secours arret     # retour aux réseaux connus
-  sudo systemctl disable num-wifi-secours   # plus de point d'accès au boot
-  ```
-  Le choix ne se fait qu'au démarrage : un réseau connu qui revient
-  ensuite n'arrête pas le point d'accès (`arret`, ou redémarrer le Pi).
+Tout passe par `num-wifi` (`pi/num_wifi.py`, installé par `install-pi.sh`
+dans `/usr/local/lib/num`, lancé par `/usr/local/sbin/num-wifi`, à root,
+bibliothèque standard seulement). Les mots de passe ne sont jamais sur une
+ligne de commande (visible dans `ps`), ni dans l'historique, ni dans git :
+`connecter` les demande (ou les lit sur l'entrée standard) et les écrit
+dans un fichier de connexion NetworkManager en mode 600.
 
-## 6. Pi à Pi (plus tard)
+```sh
+num-wifi scan                     # réseaux visibles (signal, sécurité, mémorisé)
+sudo num-wifi connecter "Box"     # mot de passe demandé
+sudo num-wifi oublier "Box"
+sudo num-wifi creer               # réseau NUM-xxxx du Pi, mot de passe tiré au hasard et affiché
+sudo num-wifi arreter             # retour aux réseaux mémorisés
+num-wifi etat                     # client, point d'accès ou aucun ; adresse
+num-wifi connus                   # réseaux mémorisés
+```
 
-Un Pi peut être le pair d'un autre Pi : il fait tourner `pisim pair` à la
-place du Mac. Pour relier deux calculatrices, il faudra un mode où chacun
-des deux Pi garde sa session locale et transmet seulement les messages de
-Discussion (port 1) et de Fichiers (port 2) à l'autre. Les deux sessions ne
-peuvent pas être de bout en bout : chacune des deux calculatrices est un
-« côté calculatrice ».
+- **Réseau du Pi** (`creer`) : connexion NetworkManager `NUM-secours`,
+  SSID `NUM-xxxx`, WPA2 (CCMP), mode `shared` : le Pi est en 10.42.0.1 et
+  donne les adresses. Mot de passe dans `/etc/num-link/point-acces`
+  (12 caractères sans l, i, o, 0, 1 ; root seulement) ; `creer` en tire un
+  nouveau, `creer --garder` garde l'actuel. Le Mac ou un autre Pi
+  rejoint `NUM-xxxx` ; mDNS y marche, et `pisim pair` essaie 10.42.0.1
+  si mDNS ne répond pas : aucun réglage à la main.
+- **Point d'accès de secours** (service `num-wifi-secours`, inchangé) : au
+  démarrage, si aucun réseau connu n'est joint en 45 s, `num-wifi auto` crée
+  le réseau du Pi avec le mot de passe gardé. `num-wifi-secours
+  marche|arret|etat` reste accepté.
+- **Depuis la calculatrice** : Labo > Sans-fil (§8).
+
+## 6. Pi à Pi : deux calculatrices reliées
+
+```
+calculatrice A ─USB─ Pi A (relais habituel) ══Wi-Fi ou BLE══ Pi B (pont) ─USB─ calculatrice B
+```
+
+- Le Pi qui propose la session (B) se connecte au Pi A **comme le Mac** :
+  même découverte (mDNS, ou BLE), même appairage par code, même
+  chiffrement. Quand la calculatrice A ouvre Discussion, Fichiers ou Pong,
+  le relais de A la confie à B. B confie de même sa propre calculatrice à
+  un pair local (`bridge.LocalPeer`, sans réseau). Le pont
+  (`pisim/bridge.py`) tient deux sessions NUM Link, une par calculatrice.
+- **Discussion** : messages relayés tels quels (port 1). **Fichiers** :
+  `/envoyer NOM.py` tapé dans Discussion copie ce script de cette
+  calculatrice vers l'autre (service fichiers des deux côtés) ; `/aide`
+  le rappelle. **Pong** : la première calculatrice qui envoie un ÉTAT mène
+  la partie ; l'autre reçoit cet ÉTAT, passe en invitée (« Invitée
+  (droite) »), joue la raquette de droite et répond par une RAQUETTE,
+  comme pi-sim ; après 3 s sans ÉTAT, elle redevient hôte. La **vidéo**
+  reste locale (la bibliothèque n'est pas relayée).
+- **Appairage** : le code à 4 chiffres est tiré au hasard par le Pi A et
+  affiché sur la calculatrice A (avis d'appairage, dans Discussion ou
+  Sans-fil) ; on le tape sur la calculatrice B (Labo > Sans-fil > Modules
+  NUM, écran « Code d'appairage »). Les deux Pi mémorisent ensuite la clé.
+  Sans code, un module inconnu est refusé (`tests/test_bridge.py`).
+- **Lancement** : Labo > Sans-fil > Modules NUM sur la calculatrice B, ou
+  `pisim … --sans-fil --relier NUM-xxxx [--code NNNN] [--par-bluetooth]`.
+- **Pi virtuel** (un seul vrai Pi) : sur le Mac, `pisim tcp --sans-fil
+  --nom-module NUM-0F0F` joue un second module, le simulateur NUM sa
+  calculatrice ; il se relie au vrai Pi exactement comme un second Pi
+  (commandes : docs/pi.md §8).
 
 ## 7. Préparation d'Internet : le service « requête » (non codé)
 
@@ -228,21 +271,43 @@ peuvent pas être de bout en bout : chacune des deux calculatrices est un
   hors git.
 - Première extension : la météo (TODO.md, « Extension météo »).
 
-## 8. État
+## 8. Labo > Sans-fil (calculatrice)
+
+App `apps/wireless` (LaboOnly), service du port 6 (docs/protocole.md
+§8.8), servi par pi-sim (`pisim/wifi_service.py`) dans le relais du Pi.
+Onglet Sans-fil du Labo : Wi-Fi du Pi, Modules NUM, Bluetooth.
+
+- **État** : nom NUM-xxxx, mode (client, réseau du Pi, aucun), réseau,
+  signal, adresse, pair connecté ou module relié, Bluetooth.
+- **Se connecter à un réseau** : liste du scan du Pi ; mot de passe tapé
+  sur la calculatrice (alpha), envoyé au Pi par la liaison, effacé de la
+  mémoire dès l'envoi et en quittant l'app, jamais stocké. Un réseau
+  ouvert ou déjà mémorisé ne demande rien.
+- **Créer un réseau** : le Pi crée `NUM-xxxx` ; nom, mot de passe et
+  adresse s'affichent. **Arrêter le réseau**, **Oublier un réseau**.
+- **Modules NUM à proximité** : modules vus en mDNS (et en BLE si le
+  Bluetooth est activé) ; « + » déjà appairé, « * » relié.
+- **Bluetooth** : activé ou coupé à chaud (jusqu'au redémarrage du
+  service ; au démarrage : `num bluetooth marche`).
+- Hors du Pi (Mac, Pi virtuel), le Wi-Fi est simulé (`PISIM_WIFI=simule`,
+  par défaut hors Linux) ; captures `docs/captures/sans-fil-*.png`.
+
+## 9. État
 
 | | État |
 |---|---|
 | Canal sécurisé, appairage à 4 chiffres (`pisim/secure.py`) | fait, testé (`tests/test_secure.py`) |
-| Relais du Pi (`--sans-fil` sur `usb`, `tcp`, `library` ; service num-link) | fait, testé en local (`tests/test_wireless.py`, et trois processus sur le Mac) |
-| `pisim pair` (console : discussion, `/send`, `/get`, `/ls`, `/rm`), `--link wifi` pour `send`, `get`, `ls`, `rm`, `bench`… | fait |
-| mDNS `_numlink._tcp` (avahi-publish ou zeroconf), `--pi` sinon | fait (vu sur le réseau local du Mac) |
-| Reconnexion automatique | faite : coupure vue en 3 à 5 s, reprise dès que le Pi répond |
-| Point d'accès de secours `NUM-xxxx` | écrit (`num-wifi-secours`), à essayer sur le vrai Pi |
-| Essais sur le vrai Pi | à faire (commandes dans docs/pi.md §7) |
-| Bluetooth (BLE) : `pisim/ble.py`, `--bluetooth` (Pi), `pair --bluetooth`, `--link ble` (Mac) | codé, testé sans radio (`tests/test_ble.py` : paquets ≤ MTU, appairage, discussion, fichier, perte radio et reconnexion) ; pas encore essayé en radio (un Mac ne se connecte pas à lui-même, et le scan CoreBluetooth demande l'autorisation Bluetooth du Terminal) |
-| Calculatrice | aucun changement : pas de reflash |
+| Relais du Pi (`--sans-fil` ; service num-link) | fait ; essayé sur le vrai Pi (compte rendu du 13 décembre) |
+| `pisim pair`, `--link wifi` | fait ; essayé sur le vrai Pi |
+| mDNS, nom unique NUM-xxxx, IPv4 seulement, repli sur la dernière adresse et 10.42.0.1 | fait ; nom et avahi à revérifier sur le Pi |
+| Contrôle de flux du canal 3 (P2), fenêtre 24 du canal 1 en Wi-Fi (P3) | fait, testé en local (relais avec 10 ms de délai par sens) |
+| `num-wifi` (scan, connecter, oublier, creer, arreter, etat) | écrit et testé sans NetworkManager ; à essayer sur le Pi |
+| Labo > Sans-fil (port 6) | fait, essayé avec le simulateur (Wi-Fi simulé) |
+| Deux modules reliés (Discussion, `/envoyer`, Pong) | fait, testé (`tests/test_bridge.py`) et essayé sur le Mac avec deux simulateurs et deux pi-sim |
+| Bluetooth (BLE) : Mac ↔ Pi, Pi ↔ Pi, activation depuis le Labo et `num bluetooth` | codé, testé avec une radio simulée ; jamais essayé en radio |
 
-## 9. Mesures
+## 10. Mesures
+
 
 **Mac seul, 12 décembre 2026** : simulateur (Discussion) ↔ `pisim tcp
 --sans-fil` (le « Pi ») ↔ `pisim bench --link wifi --pi 127.0.0.1:5560`,
@@ -264,11 +329,40 @@ est borné par le chiffrement en Python et la contre-pression, bien
 au-dessus de l'USB réel (608 Ko/s). Coupure (Pi suspendu) : session perdue
 au bout de 3 s, liaison au bout de 5 s ; reconnexion dès la reprise.
 
-**Bluetooth** : à mesurer sur le vrai Pi (docs/pi.md §7). Attendu
-(§3) : 30 à 90 ms d'aller-retour, 50 à 150 Ko/s. Le banc (`pisim bench
---link ble`) donne les deux ; son test de débit vers la calculatrice ne
-dépassera pas le Bluetooth.
+**Vrai Pi, 13 décembre 2026** (compte rendu ; Pi Zero 2 WH, même box que
+le Mac) : `bench --link wifi` : aller-retour 20,3 ms en moyenne (médiane
+17,9, max 78,4), 0 perte sur 100 ; calculatrice → Pi 1035 Ko/s sans perte ;
+Pi → calculatrice 319 Ko/s **avec 39 % de trames perdues** (4168 sur
+10601) ; canal 3 en écho 22 ms, 1,9 % de pertes seul, 0 % pendant des
+transferts ; fichiers 66,8 Ko/s en envoi, 52 Ko/s en lecture.
 
-**Vrai Pi** : à mesurer (docs/pi.md §7). Attendu : 5 à 20 ms d'aller-retour
-en plus du Wi-Fi (économie d'énergie coupée), débit borné par l'USB
-(environ 600 Ko/s) ou par le Wi-Fi 2,4 GHz du Pi Zero 2 W (1 à 3 Mo/s).
+
+**Après P2 et P3, Mac seul** (relais local, `tests/delay_proxy.py` :
+10 ms par sens, 31 ms d'aller-retour, plus lent que la box) :
+
+| Mesure | Avant | Après |
+|---|---|---|
+| Pi → calculatrice (canal 3) | session perdue en local ; 319 Ko/s et 39 % de pertes sur le vrai Pi | 966 Ko/s, 0 perte |
+| Fichiers, envoi | 56,5 Ko/s | 237 Ko/s |
+| Fichiers, lecture | 41,7 Ko/s | 195 Ko/s |
+| Canal 3 en écho | — | 0 % de pertes |
+
+À refaire sur le vrai Pi (docs/pi.md §8) : la cible est ≥ 300 Ko/s sans
+perte vers la calculatrice (l'USB plafonne vers 560–600 Ko/s) et
+> 150 Ko/s pour les fichiers.
+
+**Deux modules, Mac seul** : deux simulateurs, deux pi-sim, Pong :
+l'invitée reçoit 31 ÉTAT/s, aller-retour 19 ms (pont compris).
+
+**Bluetooth** : rien de mesuré en radio (un Mac ne se connecte pas à
+lui-même). Estimation, pas une mesure : BLE 4.2 du Pi Zero 2 W, écriture
+sans réponse, paquets de 182 octets, intervalle de connexion 15 ms (macOS)
+à 30 ms (BlueZ par défaut), 4 à 6 paquets par intervalle : 25 à 70 Ko/s,
+aller-retour 30 à 90 ms avec de la gigue, et moins quand le Wi-Fi du même
+circuit (antenne partagée) travaille. Verdict attendu : **Discussion oui**
+(quelques octets) ; **fichiers oui pour des scripts** (10 Ko en moins d'une
+seconde, mais 4 à 10 fois plus lent que le Wi-Fi) ; **Pong jouable mais
+moins net** (30 ÉTAT/s de 29 octets passent, la gigue est absorbée par le
+retard de `PaddleTrack` jusqu'à 150 ms) ; **vidéo non** (et elle reste
+locale). Mesure : `pisim pair --bluetooth`, puis `pisim bench --link ble`
+(docs/pi.md §8).

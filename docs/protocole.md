@@ -207,7 +207,7 @@ attente. Les `ACK` partent toujours en priorité contrôle.
 | 1 | version du protocole (`1`) |
 | 1 | rôle : `1` calculatrice, `2` Pi |
 | 2 | MTU maximal accepté en réception |
-| 1 | fenêtre du canal 1 acceptée en réception (1 à 8) |
+| 1 | fenêtre du canal 1 acceptée en réception (1 à 24 ; chaque côté émet avec le plus petit des deux : 4 en USB direct, 24 proposé par pi-sim en Wi-Fi et en Bluetooth, docs/sans-fil.md §2) |
 | 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage ; autres à 0) |
 | 1 + n | nom lisible (longueur puis UTF-8, ≤ 32 octets), ex. `NUM 1.1` |
 
@@ -787,6 +787,7 @@ temps est mesuré au cycle près (compteur DWT).
 | 3 | console / commandes (`ping`, version, infos) | 2 |
 | 4 | banc de mesure (§8.5) | 2 (commandes) et 3 (données) |
 | 5 | requête Internet (prévu, non codé : docs/sans-fil.md §7) | 1 |
+| 6 | Sans-fil : Wi-Fi du Pi, modules, Bluetooth (§8.8) | 2 |
 | 16–31 | jeux et flux (choisis par l'application) : 16 Pong (§8.4), 17 Vidéo (§8.6), 18 catalogue vidéo (§8.7) | 3 (et 2 pour les messages de contrôle de la Vidéo et le catalogue) |
 | 32–63 | scripts Python (module `link`, plus tard) | 1, 2 ou 3 |
 | 64–255 | libres pour la suite | — |
@@ -1111,6 +1112,7 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 | `0x12` PALETTE | Pi → calculatrice | premier index u8, nombre n u8, puis n couleurs RGB565 u16 (premier + n ≤ 256 ; 100 couleurs au plus par message, donc 3 messages pour 256) ; s'applique aux tuiles qui suivent |
 | `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms), images sautées u32 (facultatif, @13) |
 | `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) ; depuis la partie 3, 45 octets : images sautées u32 @33 (selon le Pi), décodage u32 @37 et écran u32 @41 (µs par image reçue) ; 49 octets : service USB u32 @45 (µs par image reçue, interruption comprise ; décodage + écran + USB = temps de la calculatrice par image, affiché dans le Bilan et la colonne « calc. » des bancs). `pi-sim` lit aussi les BILAN de 33 et 45 octets |
+| `0x13` BILAN ? | Pi → calculatrice | vide : renvoyer le BILAN du dernier flux (pi-sim le demande chaque seconde tant qu'il ne l'a pas reçu après la FIN, 6 s au plus ; la calculatrice le renvoie aussi d'elle-même tant qu'il n'est pas confirmé) |
 | `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) ; avec haut u16 et bas u16 (lignes de l'écran, bas exclu), seulement les tuiles de cette bande (barre de lecture cachée) ; un Pi d'avant renvoie tout l'écran |
 
 - `pi-sim` attend l'accusé de réception du DÉBUT avant la première tuile.
@@ -1592,6 +1594,54 @@ Python seul. Petit-boutiste :
 - Échantillonnage de `prepare` : une demi-période d'avance, pour ne pas
   perdre d'images d'une source à 60/70 ms par image.
 
+### 8.8 Sans-fil (port 6, canal 2)
+
+App Sans-fil du Labo (calculatrice) ↔ pi-sim (`pisim/wifi_service.py`,
+dans le relais du Pi, `--sans-fil`). La calculatrice demande, le Pi
+répond ; une liste arrive en ENTRÉE puis FIN DE LISTE. Chaînes UTF-8
+finies par `\0`, en NFKD (les polices n'ont pas les lettres accentuées
+précomposées) ; pi-sim retrouve le vrai nom quand la calculatrice le
+renvoie. Messages ≤ 255 octets.
+
+| Demande | Code | Contenu |
+|---|---|---|
+| ÉTAT ? | `0x01` | — |
+| SCAN | `0x02` | — (réponse : ENTRÉE ×n, FIN DE LISTE, genre 0) |
+| CONNECTER | `0x03` | réseau `\0`, mot de passe `\0` (vide : ouvert ou déjà mémorisé) |
+| OUBLIER | `0x04` | réseau `\0` |
+| CRÉER | `0x05` | — (réponse : RÉSEAU CRÉÉ, puis ÉTAT) |
+| ARRÊTER | `0x06` | — |
+| MÉMORISÉS | `0x07` | — (liste, genre 1) |
+| MODULES | `0x08` | — (liste, genre 2 : mDNS, et BLE si le Bluetooth est actif) |
+| RELIER | `0x09` | drapeaux u8 (bit 0 : par Bluetooth), nom du module `\0` |
+| DÉLIER | `0x0A` | — |
+| BLUETOOTH | `0x0B` | u8 : 1 activer, 0 couper |
+| CODE | `0x0C` | 4 chiffres ASCII (appairage demandé par RELIER) |
+
+| Réponse | Code | Contenu |
+|---|---|---|
+| ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
+| ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth), nom |
+| FIN DE LISTE | `0x83` | genre u8, nombre u8, erreur u8 (0 ou 1), texte de l'erreur |
+| RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu), texte |
+| RÉSEAU CRÉÉ | `0x85` | nom, mot de passe, adresse du Pi |
+
+- Le mot de passe ne fait que passer : la calculatrice l'efface dès
+  l'envoi et en quittant l'app ; pi-sim le donne à `sudo -n num-wifi
+  --json connecter RÉSEAU` sur l'entrée standard, jamais en argument ni
+  dans le journal. `num-wifi` l'écrit dans un fichier de connexion
+  NetworkManager en mode 600.
+- RELIER vers un module pas encore appairé : le Pi hôte tire un code et
+  l'affiche sur sa calculatrice ; le Pi invité répond RÉSULTAT « code
+  attendu », la calculatrice demande le code et l'envoie (CODE). Le
+  résultat final de RELIER suit (fait : « relié à … », ou erreur).
+- Les demandes lentes (scan, connexion, création, modules) tournent dans
+  un fil de pi-sim ; une seule à la fois (sinon RÉSULTAT erreur « une
+  autre opération est en cours »). Sans réponse : la calculatrice abandonne
+  après 15 s (80 s pour connecter, créer, relier).
+- Une demande faite avant que la session soit établie attend la
+  connexion, puis part.
+
 ---
 
 ## 9. Implémentation prévue
@@ -1656,6 +1706,8 @@ CRC-16/CCITT-FALSE de `"123456789"` = `0x29B1`.
 | Chat `DATA`, port 1, seq 0, `FIRST|LAST`, « Salut » | `4e 4d 01 02 01 03 01 00 05 00 53 61 6c 75 74 4c 98` |
 | Chat `ACK`, port 1, prochain attendu 1, crédit 1 | `4e 4d 01 02 02 00 01 01 01 00 01 13 c6` |
 | `PING` | `4e 4d 01 00 12 00 00 00 00 00 2a 7d` |
+
+---
 
 ---
 

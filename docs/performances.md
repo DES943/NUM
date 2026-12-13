@@ -514,3 +514,66 @@ animé 320x240 16 bits).
   natives pour tous les formats ; la conversion en YUV est faite par
   ffmpeg et la palette par Pillow (en C). Le surcoût du Pi venait du fil
   Pillow dans le processus principal, pas de ces étapes.
+
+## Essais réels sur le Pi Zero 2 WH (calculatrice reflashée, Mac et Pi sur la même box)
+
+### Constaté (compte rendu)
+
+| Mesure | Valeur |
+|---|---|
+| Selftest, pic mémoire (1080p → 320x240, `h264_v4l2m2m`) | 102 Mo |
+| Banc vidéo 160x120, tous formats | 15 i/s sans perte ; pi-sim 79 à 125 Mo ; `available` ≥ 170 Mo ; pas de swap ni de throttling |
+| Banc vidéo 320x240 | 7,3 à 13,8 i/s, limité par l'USB (« liaison » 50 à 95 ms par image, 556 à 579 Ko/s) |
+| `bench --link wifi`, latence | 20,3 ms en moyenne (médiane 17,9, max 78,4), 0 perte sur 100 |
+| Calculatrice → Pi en Wi-Fi | 1035 Ko/s sans perte |
+| Pi → calculatrice en Wi-Fi (P2) | 319 Ko/s, **4168 trames perdues sur 10601 (39 %)** |
+| Canal 3 en écho, Wi-Fi | 22 ms aller-retour, 1,9 % de pertes seul, 0 % pendant des transferts |
+| Fichiers en Wi-Fi (P3) | envoi 66,8 Ko/s, lecture 52 Ko/s |
+| Conversion (P8), 160x120-16bits | 52,5 i/s directe, 18,8 à 24,9 avec 1 processus, 38,7 avec 2 |
+| Conversion (P8), 320x240-16bits / -yuv420 | 19,4 / 13,3 i/s directe, 12,6 / 10,2 en processus |
+| Reconnexion après coupure du Wi-Fi | ~15 s |
+
+### P8 — conversion en processus
+
+Causes : processus démarrés en `spawn` (PyAV, numpy et Pillow réimportés
+à chaque démarrage et à chaque recyclage), processus inactif entre deux
+morceaux, décodeur matériel ré-essayé dans chaque processus, morceaux de
+2 s. Corrections : `forkserver` avec les modules préchargés sous Linux
+(`PISIM_DEMARRAGE`), un morceau d'avance dans la file, choix du décodeur
+transmis, morceaux de 4 s en profil pi. `pisim selftest` mesure ensuite
+la conversion directe, 1 et 2 processus, et retient le plus rapide
+(`~/.cache/pisim/calibration.json`) ; la conversion directe n'est choisie
+que si elle dépasse de 15 % le meilleur mode à processus, car elle partage
+le GIL avec l'envoi USB. Les formats 320x240 sont jugés face à ce que
+l'USB porte (~12 i/s), donc plus de « !! ».
+
+Mac, profil pi, 1 processus (avant → après, images/s) :
+
+| Source → format | Avant | Après |
+|---|---|---|
+| 1080p → 160x120-16bits | 199,5 | 254 |
+| 1080p → 320x240-16bits | 165 | 196 |
+| 640x360 → 160x120 | 579 | 887 |
+| 640x360 → YUV | 289 | 416 |
+
+À mesurer sur le Pi : `num selftest` (ligne « conversion : mode retenu »).
+
+### P2 et P3 — Wi-Fi
+
+P2 : le Pi annonce une fenêtre de 48 trames (`REC_FLOW`) et rend un
+crédit par trame partie vers l'USB (`REC_CREDIT`) ; plus aucune trame
+jetée. P3 : fenêtre du canal 1 de 24 trames en Wi-Fi et en Bluetooth (4
+en USB et en TCP, l'USB direct ne change pas).
+
+Banc local (simulateur, relais pi-sim, 10 ms de retard par sens avec
+`tests/delay_proxy.py`, donc ~20 ms d'aller-retour comme sur la box) :
+
+| Mesure | Avant | Après | Objectif |
+|---|---|---|---|
+| Pi → calculatrice | session perdue (files pleines) | 966 Ko/s, 0 perte | ≥ 300 Ko/s sans perte |
+| Fichiers, envoi | 56,5 Ko/s | 237 Ko/s | > 150 Ko/s |
+| Fichiers, lecture | 41,7 Ko/s | 195 Ko/s | > 150 Ko/s |
+| Canal 3 en écho | — | 0 % de pertes | — |
+
+Sur le vrai Pi, le débit vers la calculatrice reste plafonné par l'USB
+(~570 Ko/s mesurés) : attendre 300 à 550 Ko/s sans perte.

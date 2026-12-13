@@ -77,7 +77,16 @@ Statut : **à faire**, **en cours** ou **fait**.
 ### P13 — Sans fil : calculatrice ↔ Pi ↔ Mac (partie B)
 - [x] **Conception** (B7) — fait : `docs/sans-fil.md`. Le Pi relaie les trames NUM Link entre l'USB et un TCP chiffré ; le Mac fait tourner la session hôte (tous les outils de pi-sim marchent à travers le Pi). mDNS `_numlink._tcp`, reconnexion automatique, appairage par code à 4 chiffres affiché sur la calculatrice, BLE plutôt que RFCOMM, point d'accès de secours `NUM-xxxx`, service « requête » (port 5) décrit.
 - [x] **Wi-Fi** (B8) — fait et essayé sur le Mac (simulateur ↔ relais ↔ `pisim pair`, trois processus) : `--sans-fil` (service num-link), `pisim pair`, `--link wifi`, `pisim sans-fil liste|oublier`, mDNS, reconnexion, contre-pression, point d'accès de secours `num-wifi-secours`. Banc local : 8,6 ms d'aller-retour (comme en direct), 4,5 Mo/s vers la calculatrice, fichier 208 Ko/s. Calculatrice inchangée.
-- [ ] **Wi-Fi sur le vrai Pi** — à faire : commandes dans `docs/pi.md` §7 ; mesurer aller-retour et débit, couper le Wi-Fi, essayer le point d'accès de secours ; reporter les mesures dans `docs/sans-fil.md` §9.
+- [x] **Wi-Fi sur le vrai Pi** — essayé : appairage, Discussion, fichiers, reconnexion en ~15 s, banc (20,3 ms, calculatrice → Pi 1035 Ko/s). Mesures dans `docs/sans-fil.md` §10 et `docs/performances.md`.
+- [x] **Retours des essais réels** (P1 à P9) — fait et testé sur Mac, à refaire sur le Pi (`docs/pi.md` §8) :
+  - P1 BILAN renvoyé sur demande (BILAN ? `0x13`) ; P9 clavier sans rebond ni touche fantôme (« tonst ») ;
+  - P2 contrôle de flux de bout en bout (966 Ko/s sans perte en banc local) ; P3 fenêtre de 24 trames en Wi-Fi (fichiers 237 / 195 Ko/s) ;
+  - P4 à P7 : `deploy-pi.sh` en une commande idempotente (avahi sans IPv6, journal persistant, chemins réécrits, ancien `~/pi-sim` supprimé, venv vérifié), `pair` se rabat sur la dernière IP connue ;
+  - P8 conversion en processus (forkserver, calibration par `selftest`).
+- [x] **Nom unique NUM-xxxx et commande `num`** — fait : nom tiré du numéro de série, nom d'hôte `num-xxxx`, `num aide`.
+- [x] **`num-wifi` et Labo > Sans-fil** — fait, testé sur le simulateur : scan, connecter (mot de passe jamais en argument ni stocké sur la calculatrice), oublier, créer NUM-xxxx, arrêter, état ; service du port 6 (`docs/protocole.md` §8.8).
+- [x] **Deux modules reliés** — fait, testé avec le Pi virtuel : Pi ↔ Pi par code à 4 chiffres, Discussion, `/envoyer` d'un script, Pong à deux. À essayer avec le vrai Pi.
+- [x] **Bluetooth entre modules** — codé et testé sur radio simulée ; à mesurer en vrai (`pisim bench --link ble`).
 - [x] **Bluetooth** (B9) — codé : BLE (`pisim/ble.py`), `--bluetooth` sur le Pi (bless, BlueZ), `pair --bluetooth` et `--link ble` sur le Mac (bleak), même canal chiffré que le Wi-Fi ; testé sans radio (`tests/test_ble.py`).
 - [ ] **Bluetooth en radio** — à faire : essai réel Pi ↔ Mac (`docs/pi.md` §7, point 6) ; mesurer aller-retour et débit (attendu 30–90 ms, 50–150 Ko/s), reporter dans `docs/sans-fil.md` §9. Si BlueZ perd des notifications à plein débit, ralentir `BlePeripheral._notify`.
 - [ ] **Extension météo** — à faire après le Wi-Fi : service « requête » (port 5, `docs/sans-fil.md` §7), d'abord la météo d'une ville.
@@ -88,6 +97,12 @@ Statut : **à faire**, **en cours** ou **fait**.
 ### P7 — Apps en ligne
 - [ ] **App ChatGPT** — à faire : API OpenAI avec une clé stockée sur le Pi, pas de connexion au compte.
 - [ ] **App YouTube** — à étudier, en particulier les conditions d'utilisation de YouTube.
+
+### Idées (après les essais réels)
+- [ ] Écran d'état du Pi dans le Labo (température, CPU, mémoire, throttling, version de pi-sim).
+- [ ] Heure du Pi envoyée à la calculatrice ; nom NUM-xxxx dans À propos.
+- [ ] Démarrage < 10 s mesuré (`systemd-analyze`), système en lecture seule.
+- [ ] `/envoyer` entre calculatrices sans bloquer le pont ; liste des pairs dans le Labo.
 
 ### P8 — Plus tard
 - [ ] **Son** — à faire : Bluetooth ou carte I2S sur le Pi.
