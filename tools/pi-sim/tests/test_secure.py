@@ -39,15 +39,24 @@ def _run(server_fn, client_fn):
 
 def _pair(mac, pi, guard, typed):
     shown = {}
+    displayed = threading.Event()
 
     def show(code, name):
         shown["code"] = code
+        displayed.set()
 
     def server(pipe):
         return secure.server_handshake(pipe, pi, guard, show_code=show)
 
+    def client_code():
+        # Comme une personne : on tape le code une fois affiché (avec des fils
+        # qui basculent vite, le client pouvait le demander avant l'affichage)
+        if not displayed.wait(5):
+            return None
+        return typed(shown["code"])
+
     def client(pipe):
-        return secure.client_handshake(pipe, mac, pair_code=lambda: typed(shown["code"]))
+        return secure.client_handshake(pipe, mac, pair_code=client_code)
     return _run(server, client), shown
 
 

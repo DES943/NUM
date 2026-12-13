@@ -422,7 +422,7 @@ def run_bench(args) -> int:
     link, session = _open(args.link, args.host, args.port, args)
     try:
         return bench.run(link, session, _log, pings=args.pings, duration=args.duration,
-                         file_size=args.file_size)
+                         file_size=args.file_size, batches=args.lots)
     except KeyboardInterrupt:
         return 1
     finally:
@@ -643,6 +643,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="durée de chaque mesure de débit, en s (10)")
     measure.add_argument("--file-size", type=int, default=32768,
                          help="taille du fichier de test, en octets (32768 ; 0 = pas de mesure)")
+    measure.add_argument("--lots", action="store_true",
+                         help="USB : débit Pi -> calculatrice avec des écritures de 4, 16 et 64 Ko")
     measure.add_argument("--host", default=DEFAULT_HOST)
     measure.add_argument("--port", type=int, default=DEFAULT_PORT)
 

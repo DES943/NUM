@@ -71,6 +71,10 @@ PREPARE_BUFFER = 3.0            # s converties d'avance avant de lire (convert.B
 PREPARATION_PERIOD = 0.25       # s entre deux PRÉPARATION
 USAGE_PERIOD = 0.5              # s entre deux CONSO
 UPLOAD_QUEUE = 64               # trames en attente côté pi-sim (USB : un lot bulk part pendant que le suivant se prépare)
+# File de la liaison pendant une lecture, en octets : de quoi remplir deux
+# écritures bulk de 64 Ko (link_usb.BULK_BATCH) sans trou ; sans fil, la
+# fenêtre de crédits du Pi (flow_window) borne en plus le nombre de trames
+LINK_QUEUE_BYTES = 128 * 1024
 MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
 STRIDE_STEP = 0.125             # paliers de l'écart entre deux images envoyées (en images de la source)
 STRIDE_DOWN_PERIOD = 0.5        # s au moins entre deux baisses de l'écart
@@ -1533,12 +1537,31 @@ class Streamer:
     def _skipped(source) -> int:
         return min(getattr(source, "skipped", 0), 0xFFFFFFFF)
 
+    def wait_link(self) -> None:
+        """File de la liaison pleine : on sert la session, puis on attend
+        qu'un lot parte (link.wait_space) au lieu de tourner à vide (la
+        boucle garderait le GIL loin des fils USB)."""
+        self.pump()
+        wait = getattr(self.link, "wait_space", None)
+        if wait is not None:
+            wait(0.002)
+        else:
+            time.sleep(0.0002)
+
+    def queue_limit(self, mtu: int) -> int:
+        """Trames au plus dans la file de la liaison."""
+        limit = max(8, LINK_QUEUE_BYTES // max(mtu, DEFAULT_MTU))
+        window = getattr(self.link, "flow_window", None)
+        if isinstance(window, int) and window > 0:
+            limit = min(limit, window)      # sans fil : jamais plus que les crédits du Pi
+        return limit
+
     def send_palette(self, colors) -> bool:
         """PALETTE (§8.6) : les tuiles déjà parties sont d'abord dessinées
         avec l'ancienne (file vidée), les suivantes attendent l'accusé de
         réception, donc la nouvelle."""
         while self.link.queued_frames:
-            self.pump()
+            self.wait_link()
             if not self.session.connected or self.stopped:
                 return False
         for message in palette_messages(colors or fixed_palette565()):
@@ -1565,14 +1588,13 @@ class Streamer:
                 return False
         payloads = list(payloads)
         mtu = self.session.mtu
-        # Même quantité en attente qu'avec des trames de 512 octets
-        limit = max(8, UPLOAD_QUEUE * DEFAULT_MTU // max(mtu, DEFAULT_MTU))
+        limit = self.queue_limit(mtu)
         for frame_payload in batch_tiles(payloads, mtu):
             if self.link.queued_frames >= limit:
                 # La liaison ne suit pas : on attend qu'un lot parte
                 began = time.perf_counter()
                 while self.link.queued_frames >= limit:
-                    self.pump()
+                    self.wait_link()
                     if not self.session.connected or self.stopped:
                         return False
                 stages["link"] += time.perf_counter() - began
@@ -1697,6 +1719,8 @@ class Streamer:
         self.end_note = None
         self.stages = stages = new_stages()
         self._calc_palette = None
+        link_stats = getattr(self.link, "stats", None)
+        usb_mark = link_stats.mark() if hasattr(link_stats, "mark") else None
         if not self._send_normal(start_message(self.fmt, name, self.delta, loop, self.fps)):
             raise VideoError("DÉBUT non confirmé par la calculatrice")
         # Les tuiles attendent la confirmation du DÉBUT, qui remet à zéro les
@@ -1921,7 +1945,7 @@ class Streamer:
                 # Ce qui attend encore part, puis la FIN et le BILAN en retour
                 end = clock() + 2.0
                 while self.link.queued_frames and clock() < end:
-                    self.pump()
+                    self.wait_link()
                 if self.summary is None:
                     self.end_note = self._finish_stream(
                         end_message(self.images, self.tiles, int(sent_seconds * 1000), self._skipped(source)))
@@ -1944,9 +1968,39 @@ class Streamer:
             "quality_max": getattr(self, "quality_max", 0), "held": getattr(source, "held", 0),
             "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
             "usage": self.usage_summary(), "stages": stage_report(stages),
+            "usb_host": usb_host_report(link_stats.since(usb_mark), sent_seconds, self.images)
+            if usb_mark is not None else None,
         }
         self.source = None
         return result
+
+
+def usb_host_report(usb, seconds: float, images: int):
+    """Où part le temps de l'écriture USB côté pi-sim (bulk) : débit, taille
+    des lots, temps dans libusb, trous entre deux écritures (fil d'écriture
+    sans la main) et attente de données (pi-sim trop lent)."""
+    if usb is None or getattr(usb, "transport", "") != "bulk" or not usb.requests.get("write"):
+        return None
+    seconds = max(seconds, 1e-6)
+    writes = usb.requests["write"]
+    return {
+        "kbps": usb.bytes_written / seconds / 1024,
+        "batch_kb": usb.bytes_written / writes / 1024,
+        "write_percent": 100 * usb.seconds["write"] / seconds,
+        "gap_percent": 100 * usb.gap_seconds / seconds,
+        "gap_ms": 1000 * usb.gap_seconds / max(usb.gaps, 1),
+        "starved_percent": 100 * usb.starved_seconds / seconds,
+        "write_ms_per_image": 1000 * usb.seconds["write"] / max(images, 1),
+    }
+
+
+def usb_host_text(report) -> str:
+    if not report:
+        return ""
+    return (f"USB côté pi-sim : {report['kbps']:.0f} Ko/s écrits en lots de {report['batch_kb']:.0f} Ko, "
+            f"libusb occupé {report['write_percent']:.0f} % du temps ({report['write_ms_per_image']:.1f} ms/image), "
+            f"trous entre écritures {report['gap_percent']:.0f} % ({report['gap_ms']:.2f} ms chacun), "
+            f"rien à écrire {report['starved_percent']:.0f} %")
 
 
 def print_result(result: dict, log) -> None:
@@ -1974,6 +2028,9 @@ def print_result(result: dict, log) -> None:
     stages = stage_text(result.get("stages"))
     if stages:
         log(f"         par image envoyée : {stages} ; écart final {stride_text(result.get('stride', 1))}")
+    usb_text = usb_host_text(result.get("usb_host"))
+    if usb_text:
+        log("         " + usb_text)
     s = result["summary"]
     if s is None:
         note = result.get("end_note")

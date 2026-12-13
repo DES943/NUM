@@ -176,14 +176,26 @@ class Bench:
         mark = self._usb_mark()
         sent_frames = 0
         start = self._clock()
+        # Sans fil : jamais plus de trames en route que la fenêtre de crédits
+        # du Pi (au-delà, il jette les plus anciennes)
+        ready = getattr(self.link, "fast_ready", None) or (lambda: True)
+        wait = getattr(self.link, "wait_space", None)
         while self._clock() - start < duration:
-            while self.link.queued_frames < UPLOAD_QUEUE:
+            sent_now = 0
+            while self.link.queued_frames < UPLOAD_QUEUE and ready():
                 if not self.session.send_fast(PORT_BENCH, payload):
                     raise BenchError("session perdue pendant l'envoi")
                 sent_frames += 1
+                sent_now += 1
                 if self.link.queued_frames == 0:
                     break         # TCP : envoi direct, pas de file
             self.pump()
+            if not sent_now:
+                # File pleine : attendre qu'elle se vide sans tourner à vide
+                if wait is not None:
+                    wait(0.002)
+                else:
+                    self._sleep(0.0002)
         elapsed = self._clock() - start
         unsent = self.link.queued_frames
         self.link.drop_queued()   # ce qui n'est pas parti ne compte pas
@@ -360,6 +372,11 @@ def usb_report(result: dict, log) -> None:
                 f"lectures {reads / seconds:.0f}/s ({usb.bytes_read / max(reads, 1):.0f} octets chacune)")
             log(f"        {usb.bytes_written / seconds / 1024:.1f} Ko/s écrits, "
                 f"{usb.bytes_read / seconds / 1024:.1f} Ko/s lus (en-têtes compris)")
+            if writes:
+                log(f"        écriture : libusb occupé {100 * usb.seconds['write'] / seconds:.0f} % du temps, "
+                    f"trous entre deux lots {100 * usb.gap_seconds / seconds:.0f} % "
+                    f"({1000 * usb.gap_seconds / max(usb.gaps, 1):.2f} ms chacun), "
+                    f"rien à écrire {100 * usb.starved_seconds / seconds:.0f} %")
         else:
             log(f"  USB : {usb.exchanges / seconds:.0f} échanges/s ; ÉCRIRE {writes / seconds:.0f}/s, "
                 f"LIRE {reads / seconds:.0f}/s ({full_reads / seconds:.0f}/s non vides), "
@@ -382,8 +399,33 @@ def usb_report(result: dict, log) -> None:
                 f"attente de l'écran {100 * wait_ms / (seconds * 1000):.0f} % du temps")
 
 
+BATCH_SIZES = (4096, 16384, 65536)
+
+
+def batch_sweep(bench, link, log, duration: float) -> list:
+    """USB bulk : débit Pi -> calculatrice selon la taille des écritures
+    (une écriture = plusieurs trames ; libusb la découpe en URB en vol)."""
+    rows = []
+    if not hasattr(link, "batch_bytes"):
+        log("  (--lots : USB seulement)")
+        return rows
+    kept = link.batch_bytes
+    try:
+        for size in BATCH_SIZES:
+            link.batch_bytes = size
+            result = bench.upload(duration)
+            rate = result["bytes"] / result["seconds"] / 1024
+            rows.append((size, rate))
+            usb = result.get("usb")
+            gaps = f", trous {100 * usb.gap_seconds / max(result['seconds'], 1e-6):.0f} %" if usb else ""
+            log(f"  lots de {size // 1024:>2} Ko : {rate:7.1f} Ko/s utiles{gaps}")
+    finally:
+        link.batch_bytes = kept
+    return rows
+
+
 def run(link, session, log, pings: int = 100, duration: float = 10.0,
-        connect_timeout: float = 15.0, file_size: int = 32768) -> int:
+        connect_timeout: float = 15.0, file_size: int = 32768, batches: bool = False) -> int:
     bench = Bench(link, session, log=log)
     process = ProcessMeter()
 
@@ -413,6 +455,12 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
             f"{up['lost']} perdues (trous de numérotation)")
         usb_report(up, log)
         timeouts(before)
+
+        if batches:
+            log(f"débit Pi -> calculatrice selon la taille des écritures USB ({duration:g} s chacune)…")
+            before = link.timeouts
+            batch_sweep(bench, link, log, duration)
+            timeouts(before)
 
         log(f"débit calculatrice -> Pi ({duration:g} s, trames de {session.mtu} octets)…")
         before = link.timeouts

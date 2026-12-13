@@ -45,8 +45,14 @@ MAX_TRANSFER = 2048
 
 BULK_OUT = 0x01
 BULK_IN = 0x81
-BULK_BATCH = 16384         # octets de trames par écriture bulk (la calculatrice en reçoit 24 Ko)
+# Octets de trames par écriture bulk. Un gros transfert garde le bus occupé
+# sans trou : libusb le découpe en plusieurs URB en vol à la fois (Linux :
+# 16 Ko chacun), et la calculatrice freine par NAK quand son tampon de 24 Ko
+# est plein. Entre deux écritures, le fil d'écriture doit reprendre la main
+# (GIL) : avec des lots de 16 Ko sur le Pi Zero, ces trous coûtaient cher.
+BULK_BATCH = 65536
 BULK_DEPTH = 2             # lots confiés au fil d'écriture : le suivant part dès la fin du précédent
+SWITCH_INTERVAL = 0.001    # s : les fils USB reprennent le GIL vite (Python : 5 ms par défaut)
 BULK_READ_SIZE = 16384     # une lecture rend un transfert de la calculatrice (8191 au plus)
 BULK_READ_TIMEOUT_MS = 100
 BULK_WRITE_TIMEOUT_MS = 3000
@@ -90,6 +96,12 @@ class UsbStats:
         self.empty_reads = 0
         self.bytes_written = 0
         self.bytes_read = 0
+        # Bulk : temps entre deux écritures alors que le lot suivant attendait
+        # déjà (le fil d'écriture n'a pas eu la main tout de suite), et temps
+        # sans rien à écrire (pi-sim ne fournit pas assez vite)
+        self.gap_seconds = 0.0
+        self.gaps = 0
+        self.starved_seconds = 0.0
         self._lock = threading.Lock()
 
     def note(self, name: str, seconds: float) -> None:
@@ -110,6 +122,9 @@ class UsbStats:
             other.empty_reads = self.empty_reads
             other.bytes_written = self.bytes_written
             other.bytes_read = self.bytes_read
+            other.gap_seconds = self.gap_seconds
+            other.gaps = self.gaps
+            other.starved_seconds = self.starved_seconds
         return other
 
     def mark(self) -> "UsbStats":
@@ -133,7 +148,18 @@ class UsbStats:
         delta.empty_reads = now.empty_reads - before.empty_reads
         delta.bytes_written = now.bytes_written - before.bytes_written
         delta.bytes_read = now.bytes_read - before.bytes_read
+        delta.gap_seconds = now.gap_seconds - before.gap_seconds
+        delta.gaps = now.gaps - before.gaps
+        delta.starved_seconds = now.starved_seconds - before.starved_seconds
         return delta
+
+    def note_gap(self, seconds: float, starved: bool) -> None:
+        with self._lock:
+            if starved:
+                self.starved_seconds += seconds
+            else:
+                self.gap_seconds += seconds
+                self.gaps += 1
 
 
 def _fine_timer() -> None:
@@ -323,6 +349,7 @@ class BulkChannel:
         self._lock = threading.Lock()
         self._pending = deque()    # (données, trames) : en cours d'écriture, puis en attente
         self._wake = threading.Event()
+        self.progress = threading.Event()   # un lot vient de partir (UsbHostLink.wait_space)
         self._stop = False
         self._zlp_ok = True
         self.error = None          # message, si la calculatrice a disparu
@@ -391,15 +418,21 @@ class BulkChannel:
 
     def _write_loop(self) -> None:
         priority.set_thread("maximale")
+        last_end = None             # fin de la dernière écriture de données
+        starved = False             # rien à écrire depuis
         while not self._stop:
             with self._lock:
                 item = self._pending[0] if self._pending else None
             if item is None:
+                starved = True
                 self._wake.wait(0.1)
                 self._wake.clear()
                 continue
             data = item[0]
             start = self._clock()
+            if data and last_end is not None:
+                self._stats.note_gap(start - last_end, starved)
+            starved = False
             try:
                 if data:
                     self._device.bulk_write(data, BULK_WRITE_TIMEOUT_MS)
@@ -419,6 +452,9 @@ class BulkChannel:
                 return
             with self._lock:
                 self._pending.popleft()
+            if data:
+                last_end = self._clock()
+            self.progress.set()
 
     def _keepalive(self) -> None:
         """Paquet vide ; si le pilote le refuse, un octet nul, que le
@@ -492,7 +528,12 @@ class UsbHostLink:
         self._free = 0             # place libre estimée dans la calculatrice
         self.timeouts = 0          # requêtes expirées (calculatrice occupée)
         self.stats = UsbStats()
+        self.batch_bytes = BULK_BATCH   # banc : --lots
         _fine_timer()
+        if sys.getswitchinterval() > SWITCH_INTERVAL:
+            # Les fils de lecture et d'écriture rendent vite la main au bus
+            # même quand la boucle principale calcule (conversion, tuiles)
+            sys.setswitchinterval(SWITCH_INTERVAL)
 
     # Branchés sur la session
 
@@ -534,6 +575,16 @@ class UsbHostLink:
 
     def drop_queued(self) -> None:
         self._frames.clear()
+
+    def wait_space(self, timeout: float = 0.002) -> None:
+        """La file est pleine : attendre qu'un lot parte (au plus timeout)
+        sans tourner à vide, ce qui garderait le GIL loin des fils USB."""
+        bulk = self._bulk
+        if bulk is not None and bulk.writing:
+            bulk.progress.wait(timeout)
+            bulk.progress.clear()
+        else:
+            time.sleep(min(timeout, 0.0005))
 
     # Boucle principale
 
@@ -631,7 +682,7 @@ class UsbHostLink:
             self.timeouts += bulk.write_timeouts
             bulk.write_timeouts = 0
         while not bulk.busy and self._frames:
-            taken = self._frames.take(BULK_BATCH)
+            taken = self._frames.take(self.batch_bytes)
             if not taken:
                 break
             batch = b"".join(frame for _, frame in taken)

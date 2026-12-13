@@ -417,3 +417,43 @@ def test_bulk_unplug_drops_the_link():
         assert not rig.link.is_open and not rig.pi.connected
     finally:
         rig.close()
+
+
+def test_bulk_wait_space_and_gap_measures():
+    """La boucle principale attend qu'un lot parte (wait_space) au lieu de
+    tourner à vide ; les trous entre écritures et l'attente de données sont
+    comptés (où part le temps côté pi-sim)."""
+    rig = Rig(bcd=BCD_LINK_V2)
+    try:
+        rig.run(0.3)
+        assert rig.link.batch_bytes == link_usb.BULK_BATCH == 65536
+        mark = rig.link.stats.mark()
+        for i in range(60):
+            assert rig.pi.send_fast(16, bytes([i]) * 500)
+        rig.link.poll()                           # premier lot confié au fil d'écriture
+        start = time.monotonic()
+        rig.link.wait_space(0.5)                  # rend la main dès qu'un lot est parti
+        assert time.monotonic() - start < 0.4
+        deadline = time.monotonic() + 5
+        while rig.link.queued_frames and time.monotonic() < deadline:
+            rig.run(0.01)
+        delta = rig.link.stats.since(mark)
+        assert delta.bytes_written >= 60 * 512
+        assert delta.starved_seconds >= 0 and delta.gap_seconds >= 0
+        assert rig.link.wait_space(0.001) is None  # rien en cours : courte pause
+    finally:
+        rig.close()
+
+
+def test_streamer_queue_limit_follows_bytes_and_wireless_window():
+    from pisim import video
+
+    class Link:
+        queued_frames = 0
+
+    streamer = video.Streamer.__new__(video.Streamer)
+    streamer.link = Link()
+    assert streamer.queue_limit(2036) == video.LINK_QUEUE_BYTES // 2036
+    assert streamer.queue_limit(512) == video.LINK_QUEUE_BYTES // 512
+    streamer.link.flow_window = 48                 # Wi-Fi : crédits du Pi
+    assert streamer.queue_limit(512) == 48
