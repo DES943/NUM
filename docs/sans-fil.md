@@ -172,10 +172,20 @@ Réalisation (`pisim/ble.py`) :
   reconnecte comme en Wi-Fi.
 - **Annonce relancée** (`ble.AdvertisingKeeper`, pur et testé) : BlueZ
   coupe l'annonce pendant une connexion et ne la relance pas ; pi-sim la
-  relance 0,5 s après une déconnexion ou une liaison fermée (poignée de
-  main ratée, pair muet 5 s), dès que BlueZ ne l'a plus, et toutes les 60 s
-  sans connexion ; après un échec, nouvel essai à 2 s, 4, 8… 30 s. Avant,
+  relance 0,5 s après le départ d'un central BLE ou une liaison fermée
+  (poignée de main ratée, pair muet 5 s), et dès que BlueZ ne l'a plus ;
+  après un échec, nouvel essai à 2 s, 4, 8… 30 s. Plus de relance « de
+  précaution » toutes les 60 s : seulement en cas de besoin réel. Avant,
   « aucun Pi NUM en Bluetooth » jusqu'au redémarrage du service.
+- **Bluetooth classique jamais touché** (incident des AirPods, essais de
+  27260731f) : un casque connecté n'est pas un central
+  (`ble.classify_devices` : classe d'appareil, profils audio, porteur
+  BR/EDR), donc ni sa connexion, ni son départ, ni son appairage ne
+  déclenchent de reconstruction ; une relance réellement due attend 20 s
+  de calme du côté classique (`CLASSIC_QUIET_S`). bless réécrivait l'alias
+  de l'adaptateur (`Adapter1.Alias`, le nom Bluetooth classique) à chaque
+  annonce : `ble.freeze_alias` l'en empêche, le nom vu par le Mac vient de
+  l'annonce elle-même.
 - **Relance = serveur reconstruit** (essais de 7067ed02e) : relancer
   seulement l'annonce sur le même serveur bless la laissait « active » pour
   BlueZ (`ActiveInstances: 0x01`) mais invisible pour le Mac (« service non

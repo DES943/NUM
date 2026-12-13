@@ -171,14 +171,84 @@ def test_keeper_relaunches_after_disconnect_failure_and_disappearance():
     clock.now += ble.READVERTISE_RETRY_S[0]
     assert keeper.step(False, False)
     keeper.done(True)
-    # Demande explicite (liaison fermée), et relance de précaution sans connexion
+    # Demande explicite (liaison fermée)
     keeper.request()
     clock.now += 1
     assert keeper.step(None, None)
     keeper.done(True)
+    # Plus de relance « de précaution » : annonce active, personne, rien à faire
     assert not keeper.step(False, True)
-    clock.now += ble.READVERTISE_IDLE_S
-    assert keeper.step(False, True)
+    clock.now += 3600
+    assert not keeper.step(False, True)
+
+
+def test_keeper_never_rebuilds_for_a_classic_headset():
+    """Incident des AirPods : un casque qui se connecte, s'appaire puis part
+    ne déclenche aucune reconstruction ; une demande réelle (le Mac part)
+    attend que le Bluetooth classique soit calme."""
+    clock = _Clock()
+    keeper = ble.AdvertisingKeeper(clock)
+    quiet = ()
+    pairing = (("/org/bluez/hci0/dev_00_81_2A_ED_48_33", True, False, False),)
+    paired = (("/org/bluez/hci0/dev_00_81_2A_ED_48_33", True, True, True),)
+    gone = (("/org/bluez/hci0/dev_00_81_2A_ED_48_33", False, True, True),)
+    assert not keeper.step(False, True, quiet)
+    for state in (pairing, paired, gone):
+        clock.now += 2
+        assert not keeper.step(False, True, state)             # le casque n'est pas un central
+    assert keeper.relaunches == 0 and keeper.deferred == 0
+    # Le Mac part pendant qu'un casque se connecte : la relance attend
+    keeper.step(True, False, gone)
+    clock.now += 1
+    assert not keeper.step(False, False, paired)               # casque reconnecté à l'instant
+    clock.now += ble.READVERTISE_AFTER_S
+    assert not keeper.step(False, False, paired)
+    assert keeper.deferred >= 1
+    clock.now += ble.CLASSIC_QUIET_S
+    assert keeper.step(False, False, paired)                   # calme revenu : relance
+    keeper.done(True)
+    assert not keeper.step(False, True, paired)
+
+
+def test_classify_devices_keeps_headsets_apart():
+    from types import SimpleNamespace as V
+    objects = {
+        "/org/bluez/hci0": {"org.bluez.Adapter1": {}},
+        "/org/bluez/hci0/dev_AIRPODS": {"org.bluez.Device1": {
+            "Connected": V(value=True), "Paired": V(value=True), "Class": V(value=0x240418),
+            "UUIDs": V(value=["0000110b-0000-1000-8000-00805f9b34fb"])}},
+        "/org/bluez/hci0/dev_ENCEINTE": {"org.bluez.Device1": {
+            "Connected": V(value=True), "UUIDs": V(value=["0000110d-0000-1000-8000-00805f9b34fb"])}},
+        "/org/bluez/hci0/dev_MAC": {"org.bluez.Device1": {
+            "Connected": V(value=False), "AddressType": V(value="random")}},
+        "/org/bluez/hci1/dev_AUTRE": {"org.bluez.Device1": {"Connected": V(value=True)}},
+    }
+    connected, classic = ble.classify_devices(objects, "/org/bluez/hci0")
+    assert connected is False                                    # casque et enceinte ne comptent pas
+    assert [path for path, *_ in classic] == ["/org/bluez/hci0/dev_AIRPODS", "/org/bluez/hci0/dev_ENCEINTE"]
+    objects["/org/bluez/hci0/dev_MAC"]["org.bluez.Device1"]["Connected"] = V(value=True)
+    assert ble.classify_devices(objects, "/org/bluez/hci0")[0] is True
+    assert ble.is_classic({"PreferredBearer": "bredr"})
+
+
+def test_alias_is_never_changed(monkeypatch):
+    """bless réécrit l'alias de l'adaptateur à chaque annonce : plus maintenant."""
+    import asyncio
+    calls = []
+
+    class App:
+        async def set_name(self, adapter, name):
+            calls.append(name)
+
+        async def start_advertising(self, adapter):
+            await self.set_name(adapter, "NUM-5B12")
+
+    server = type("S", (), {})()
+    server.app = App()
+    assert ble.freeze_alias(server)
+    asyncio.run(server.app.start_advertising(None))
+    assert calls == []
+    assert not ble.freeze_alias(type("S", (), {})())
 
 
 def test_hub_reports_idle_when_link_closes():

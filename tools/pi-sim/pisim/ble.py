@@ -40,11 +40,18 @@ PKT_CLOSE = 0x02
 MIN_PACKET = 20             # ATT par défaut (MTU 23 - 3)
 # Annonce du Pi (BlePeripheral) : BlueZ l'arrête quand un central se connecte
 # et ne la relance pas toujours après son départ ; AdvertisingKeeper la
-# relance après chaque déconnexion ou échec, et si elle a disparu
+# relance après chaque déconnexion d'un central BLE, ou si elle a disparu.
+# Jamais pour un appareil Bluetooth classique (casque) : ni sa connexion, ni
+# son départ, ni son appairage ne déclenchent de reconstruction, qui attend
+# CLASSIC_QUIET_S après le dernier changement d'un tel appareil.
 KEEPER_PERIOD_S = 2.0       # vérification de l'annonce et des connexions
-READVERTISE_AFTER_S = 0.5   # après une déconnexion : relance
-READVERTISE_IDLE_S = 60.0   # sans connexion : relance de précaution (BlueZ peut se tromper sur son état)
+READVERTISE_AFTER_S = 0.5   # après le départ d'un central BLE : relance
 READVERTISE_RETRY_S = (2.0, 30.0)   # échec : nouvel essai, délai doublé jusqu'au maximum
+CLASSIC_QUIET_S = 20.0      # casque en cours de connexion ou d'appairage : on ne touche à rien
+# Profils audio et téléphonie du Bluetooth classique (UUID 16 bits) :
+# A2DP source/puits, AVRCP, HSP, HFP
+CLASSIC_AUDIO_UUIDS = ("0000110a", "0000110b", "0000110c", "0000110d", "0000110e", "0000110f",
+                       "00001108", "00001112", "0000111e", "0000111f")
 DEFAULT_NOTIFY = 182        # MTU 185 de macOS, si le Mac n'en dit rien
 NOTIFY_TIMEOUT_S = 5.0
 NOTIFY_QUEUE = 64           # paquets confiés à la boucle Bluetooth, pas encore notifiés (~11 Ko)
@@ -178,44 +185,92 @@ class PeripheralHub:
         self._on_idle()
 
 
+def is_classic(properties: dict) -> bool:
+    """Un appareil BlueZ (propriétés de org.bluez.Device1) est-il du
+    Bluetooth classique (BR/EDR : casque, enceinte, téléphone) ? Un central
+    BLE (le Mac) n'a ni classe d'appareil ni profil audio."""
+    def value(key):
+        item = properties.get(key)
+        return getattr(item, "value", item)
+    if value("Class") is not None:
+        return True
+    bearer = value("PreferredBearer")       # BlueZ 5.77 et plus, appareils bi-mode
+    if bearer in ("bredr", "last-used-bredr"):
+        return True
+    uuids = [str(u).lower() for u in (value("UUIDs") or [])]
+    return any(u.startswith(prefix) for u in uuids for prefix in CLASSIC_AUDIO_UUIDS)
+
+
+def classify_devices(objects: dict, adapter_path: str = None):
+    """Appareils de l'adaptateur (GetManagedObjects de BlueZ) -> (un central
+    BLE est connecté, signature des appareils classiques). La signature
+    change dès qu'un casque se connecte, s'appaire ou part."""
+    le_connected = False
+    classic = []
+    for object_path, interfaces in objects.items():
+        device = interfaces.get("org.bluez.Device1")
+        if device is None or (adapter_path and not object_path.startswith(adapter_path + "/")):
+            continue
+        def value(key):
+            item = device.get(key)
+            return getattr(item, "value", item)
+        connected = bool(value("Connected"))
+        if is_classic(device):
+            classic.append((object_path, connected, bool(value("Paired")), bool(value("ServicesResolved"))))
+        elif connected:
+            le_connected = True
+    return le_connected, tuple(sorted(classic))
+
+
 class AdvertisingKeeper:
     """Quand relancer l'annonce du Pi (pur, testé sans radio).
 
-    step(connecté, annonce_active) est appelé toutes les KEEPER_PERIOD_S avec
-    ce que BlueZ dit (None : on ne sait pas) et rend True s'il faut relancer
-    l'annonce maintenant ; done(ok) donne le résultat. request() : relance
-    demandée (liaison fermée, poignée de main ratée)."""
+    step(central_connecté, annonce_active, classique) est appelé toutes les
+    KEEPER_PERIOD_S avec ce que BlueZ dit (None : on ne sait pas) et rend
+    True s'il faut reconstruire maintenant ; done(ok) donne le résultat.
+    request() : relance demandée (liaison BLE fermée, poignée de main ratée).
+    classique : signature des appareils Bluetooth classiques
+    (classify_devices) ; tant qu'elle a changé il y a moins de
+    CLASSIC_QUIET_S, rien n'est reconstruit (la demande attend)."""
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
         self.connected = False
         self._due = None
-        self._last = clock()
         self._retry = READVERTISE_RETRY_S[0]
+        self._classic = None
+        self._classic_at = None
         self.relaunches = 0
         self.failures = 0
+        self.deferred = 0
 
     def request(self, delay: float = None) -> None:
         due = self._clock() + (READVERTISE_AFTER_S if delay is None else delay)
         self._due = due if self._due is None else min(self._due, due)
 
-    def step(self, connected, advertising) -> bool:
+    def classic_busy(self) -> bool:
+        return self._classic_at is not None and self._clock() - self._classic_at < CLASSIC_QUIET_S
+
+    def step(self, connected, advertising, classic=None) -> bool:
         now = self._clock()
+        if classic is not None:
+            if self._classic is not None and classic != self._classic:
+                self._classic_at = now      # casque connecté, appairé ou parti
+            self._classic = classic
         if connected is not None:
             if self.connected and not connected:
-                self.request()              # le central est parti
+                self.request()              # le central BLE est parti
             self.connected = connected
         if self.connected:
             return False                    # BlueZ n'annonce pas pendant une connexion : normal
-        if self._due is not None:
-            return now >= self._due
-        if advertising is False:
-            return True                     # l'annonce a disparu
-        return now - self._last >= READVERTISE_IDLE_S
+        wanted = (self._due is not None and now >= self._due) or (self._due is None and advertising is False)
+        if wanted and self.classic_busy():
+            self.deferred += 1
+            return False                    # on attend que le Bluetooth classique soit calme
+        return wanted
 
     def done(self, ok: bool) -> None:
         now = self._clock()
-        self._last = now
         if ok:
             self._due = None
             self._retry = READVERTISE_RETRY_S[0]
@@ -353,6 +408,24 @@ async def _power_on(server) -> None:
                            "bluetoothctl power on (ou sudo num bluetooth marche)") from error
 
 
+async def _keep_alias(adapter, name) -> None:
+    """Remplace BlueZGattApplication.set_name de bless, qui réécrit l'alias
+    de l'adaptateur (Adapter1.Alias, le nom Bluetooth classique du Pi) à
+    chaque annonce : l'alias n'est plus jamais touché. Le nom vu par le Mac
+    vient de l'annonce elle-même (LocalName)."""
+    return None
+
+
+def freeze_alias(server) -> bool:
+    """L'application GATT de ce serveur ne changera pas l'alias ; False si
+    bless n'a pas (ou plus) cette méthode."""
+    app = getattr(server, "app", None)
+    if app is None or not hasattr(app, "set_name"):
+        return False
+    app.set_name = _keep_alias
+    return True
+
+
 async def _dispose(server) -> None:
     """Retire un serveur bless : annonce, application GATT, puis sa
     connexion D-Bus (BlueZ libère tout ce qu'un client déconnecté avait
@@ -391,6 +464,7 @@ class BlePeripheral:
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(NOTIFY_QUEUE)
         self._last_error = None
+        self._waiting_classic = False
 
         self._name = name
         self._bless = (BlessServer, GATTAttributePermissions, GATTCharacteristicProperties)
@@ -412,7 +486,8 @@ class BlePeripheral:
         annonce avec l'UUID du service et le nom."""
         BlessServer, permissions, properties = self._bless
         server = BlessServer(name=self._name, loop=self._runner.loop)
-        await _power_on(server)
+        await _power_on(server)             # attend aussi la mise en place (server.app)
+        freeze_alias(server)
         server.read_request_func = lambda characteristic, **kwargs: characteristic.value
         server.write_request_func = self._on_write
         await server.add_new_service(SERVICE_UUID)
@@ -444,12 +519,18 @@ class BlePeripheral:
             if self._stopping:
                 return
             try:
-                connected, advertising = self._runner.run(self._radio_state(), timeout=10)
+                connected, advertising, classic = self._runner.run(self._radio_state(), timeout=10)
             except Exception:
-                connected, advertising = None, None
+                connected, advertising, classic = None, None, None
             if connected is False and self._hub.busy:
                 self._hub.disconnected()    # radio coupée sans FERME : la liaison est perdue tout de suite
-            if not self._keeper.step(connected, advertising):
+            deferred = self._keeper.deferred
+            relaunch = self._keeper.step(connected, advertising, classic)
+            waiting = self._keeper.deferred > deferred
+            if waiting and not self._waiting_classic:
+                self.log("Bluetooth : relance de l'annonce reportée (appareil Bluetooth classique en cours)")
+            self._waiting_classic = waiting
+            if not relaunch:
                 continue
             try:
                 self._runner.run(self._readvertise(), timeout=15)
@@ -465,12 +546,13 @@ class BlePeripheral:
                 self.log(f"Bluetooth : annonce impossible ({error}) ; nouvel essai")
 
     async def _radio_state(self):
-        """(un central est connecté ?, l'annonce est active ?) d'après BlueZ ;
-        None quand on ne sait pas."""
+        """(un central BLE est connecté ?, l'annonce est active ?, signature
+        des appareils classiques) d'après BlueZ ; None quand on ne sait pas.
+        Un casque connecté n'est pas un central : il ne compte pas."""
         server = self._server
         if server is None:
-            return self._hub.busy, False    # relance précédente ratée : à refaire
-        connected = advertising = None
+            return self._hub.busy, False, None  # relance précédente ratée : à refaire
+        connected = advertising = classic = None
         try:
             advertising = bool(await server.is_advertising())
         except Exception:
@@ -478,25 +560,18 @@ class BlePeripheral:
         bus = getattr(server, "bus", None)
         adapter = getattr(server, "adapter", None)
         path = getattr(adapter, "path", None)
-        if bus is not None:
+        if bus is not None and hasattr(bus, "introspect"):
             try:
                 introspection = await bus.introspect("org.bluez", "/")
                 manager = bus.get_proxy_object("org.bluez", "/", introspection).get_interface(
                     "org.freedesktop.DBus.ObjectManager")
                 objects = await manager.call_get_managed_objects()
-                connected = False
-                for object_path, interfaces in objects.items():
-                    device = interfaces.get("org.bluez.Device1")
-                    if device is None or (path and not object_path.startswith(path + "/")):
-                        continue
-                    value = device.get("Connected")
-                    if getattr(value, "value", value):
-                        connected = True
+                connected, classic = classify_devices(objects, path)
             except Exception:
-                connected = None
+                connected = classic = None
         if connected is None:
             connected = self._hub.busy
-        return connected, advertising
+        return connected, advertising, classic
 
     async def _readvertise(self):
         """Relance identique à la première annonce. Relancer seulement
@@ -505,7 +580,9 @@ class BlePeripheral:
         « service non vu ») jusqu'au redémarrage du service : on refait donc
         ce que fait un redémarrage, sans quitter pi-sim. L'ancien serveur
         est retiré (annonce, application GATT, connexion D-Bus : BlueZ
-        oublie tout ce qu'elle avait enregistré), puis un neuf est construit."""
+        oublie tout ce qu'elle avait enregistré), puis un neuf est construit.
+        Rien du Bluetooth classique n'est touché : ni l'alias de
+        l'adaptateur (freeze_alias), ni les appareils connectés ou appairés."""
         if self._hub.busy:
             return                          # une liaison est ouverte : on n'y touche pas
         old, self._server = self._server, None
