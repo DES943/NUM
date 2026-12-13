@@ -536,6 +536,37 @@ class PairStore:
             entry.update(extra)
             self._save()
 
+    def seen(self, ident: bytes, name: str):
+        """Le pair s'est présenté (poignée de main réussie) : son nom actuel
+        remplace l'ancien, l'identifiant (stable) reste la clé. -> ancien nom
+        s'il a changé, sinon None."""
+        entry = self.data["pairs"].get(ident.hex())
+        if entry is None:
+            return None
+        old = entry.get("nom")
+        entry["vu"] = time.strftime("%Y-%m-%d %H:%M")
+        if name:
+            entry["nom"] = name
+        self._save()
+        return old if name and old != name else None
+
+    def tidy(self) -> list:
+        """Plusieurs pairs du même nom (appairé à nouveau après une
+        réinstallation) : garde le plus récent -> [(identifiant hex, nom)]
+        oubliés."""
+        def recent(item):
+            return item[1].get("vu") or item[1].get("depuis") or ""
+        best = {}
+        for ident, entry in sorted(self.data["pairs"].items(), key=recent, reverse=True):
+            best.setdefault(entry.get("nom"), ident)
+        gone = [(ident, entry.get("nom")) for ident, entry in self.data["pairs"].items()
+                if best.get(entry.get("nom")) != ident]
+        for ident, _ in gone:
+            del self.data["pairs"][ident]
+        if gone:
+            self._save()
+        return gone
+
     def forget(self, name_or_id: str) -> list:
         gone = [ident for ident, entry in self.data["pairs"].items()
                 if ident == name_or_id or entry.get("nom") == name_or_id]

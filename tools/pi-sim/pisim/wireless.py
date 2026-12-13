@@ -993,6 +993,7 @@ class RelayLink:
         self.server.offer_udp(connection)
         if connection.transport == "Wi-Fi" and connection.address:
             self.server.store.note(connection.ident, adresse=connection.address[0])
+        self.server.store.seen(connection.ident, connection.name)
         self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})")
         if self._relaying:
             self._offered = True
@@ -1261,7 +1262,15 @@ class WifiClientLink:
             raise
         self._pair_code = None              # appairé : les reconnexions n'en ont plus besoin
         self.store.note(channel.peer_id, adresse=host, port=port)
+        self._seen(channel)
         return PeerConnection(secure.SocketPipe(sock), channel, (host, port))
+
+    def _seen(self, channel) -> None:
+        """Le Pi a pu être renommé (NUM-2423 -> NUM-5B12) : le pair mémorisé
+        suit, retrouvé par son identifiant, pas par son nom."""
+        old = self.store.seen(channel.peer_id, channel.peer_name)
+        if old:
+            self._log(f"{self.label} : « {old} » s'appelle maintenant « {channel.peer_name} » (pair mis à jour)")
 
     def _connect_ble(self) -> PeerConnection:
         connect = self._ble_connect
@@ -1286,4 +1295,5 @@ class WifiClientLink:
             pipe.close()
             raise
         self._pair_code = None
+        self._seen(channel)
         return PeerConnection(pipe, channel, ("Bluetooth", 0))

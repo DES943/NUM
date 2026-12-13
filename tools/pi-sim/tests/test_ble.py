@@ -567,7 +567,7 @@ def test_choose_peer_and_diagnosis():
     phone = dev("iPhone", [])
     assert ble.choose_peer([phone, pi], "NUM-5B12") == (pi, "")
     entry, note = ble.choose_peer([pi], "NUM-AAAA")              # un seul Pi, autre nom : pris
-    assert entry is pi and "attendu « NUM-AAAA »" in note
+    assert entry is pi and "pair mémorisé : « NUM-AAAA »" in note
     entry, note = ble.choose_peer([pi, other], "NUM-AAAA")
     assert entry is None and "plusieurs Pi" in note
     entry, note = ble.choose_peer([dev("NUM-5B12", [])], "NUM-5B12")
@@ -654,3 +654,28 @@ def test_ble_flow_control_both_ways_under_load(setup):
     # Le canal 2 passe toujours
     assert setup.mac_session.send_chat("toujours là")
     setup.until(lambda: "toujours là" in setup.calc.chat)
+
+
+def test_renamed_pi_updates_the_remembered_pair(setup):
+    """Point 3 : le Pi renommé (NUM-2423 -> NUM-5B12) garde son identifiant ;
+    le Mac met à jour le nom mémorisé à la reconnexion."""
+    _pair(setup)
+    setup.server.store.rename("NUM-NOUVEAU")
+    setup.radio.drop()
+    setup.until(lambda: setup.mac_link.connections == 2 and setup.mac_session.connected)
+    names = [name for _, name, _ in setup.mac_store.pairs()]
+    assert names == ["NUM-NOUVEAU"]
+    assert any("s'appelle maintenant « NUM-NOUVEAU »" in line for line in setup.log)
+
+
+def test_tidy_keeps_the_most_recent_pair_of_a_name(tmp_path):
+    from pisim.secure import PairStore
+    store = PairStore(str(tmp_path / "p.json"), "Mac")
+    store.remember(b"\x01" * 16, "NUM-5B12", b"k" * 32)
+    store.remember(b"\x02" * 16, "NUM-5B12", b"k" * 32)
+    store.data["pairs"][(b"\x01" * 16).hex()]["vu"] = "2026-01-01 10:00"
+    store.data["pairs"][(b"\x02" * 16).hex()]["vu"] = "2026-12-01 10:00"
+    store.remember(b"\x03" * 16, "NUM-AAAA", b"k" * 32)
+    gone = store.tidy()
+    assert gone == [((b"\x01" * 16).hex(), "NUM-5B12")]
+    assert sorted(name for _, name, _ in store.pairs()) == ["NUM-5B12", "NUM-AAAA"]

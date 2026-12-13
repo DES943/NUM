@@ -624,14 +624,21 @@ def run_wireless_admin(args) -> int:
             print(f"{label} : « {store.name} » ({path})")
             for ident, name, entry in store.pairs():
                 where = f", vu en {entry['adresse']}" if entry.get("adresse") else ""
-                print(f"  {name}  id {ident.hex()[:8]}…  appairé le {entry.get('depuis', '?')}{where}")
+                last = f", dernière connexion {entry['vu']}" if entry.get("vu") else ""
+                print(f"  {name}  id {ident.hex()[:8]}…  appairé le {entry.get('depuis', '?')}{last}{where}")
             if not store.pairs():
                 print("  aucun pair")
+        elif args.action == "nettoyer":
+            for ident, name in store.tidy():
+                removed += 1
+                _log(f"{label} : ancien pair « {name} » oublié ({ident[:8]}…), le plus récent est gardé")
         elif args.nom:
             gone = store.forget(args.nom)
             removed += len(gone)
             for ident in gone:
                 _log(f"{label} : {args.nom} oublié ({ident[:8]}…)")
+    if args.action == "nettoyer" and not removed:
+        _log("aucun pair en double")
     if args.action == "oublier" and not removed:
         _log("oublier NOM : nom ou identifiant inconnu (python -m pisim sans-fil liste)")
         return 1
@@ -898,8 +905,8 @@ def build_parser() -> argparse.ArgumentParser:
     scanning.add_argument("--bluetooth", action="store_true", help="appareils Bluetooth vus par le Mac")
     scanning.add_argument("--tout", action="store_true", help="--bluetooth : tous les appareils, pas seulement NUM")
     scanning.add_argument("--secondes", type=float, default=5.0, help="durée de la recherche (5)")
-    admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM")
-    admin.add_argument("action", choices=["liste", "oublier"])
+    admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM, nettoyer (doublons)")
+    admin.add_argument("action", choices=["liste", "oublier", "nettoyer"])
     admin.add_argument("nom", nargs="?", metavar="NOM", help="oublier : nom ou identifiant du pair")
     checking = sub.add_parser("selftest", parents=[engine_options],
                               help="vérifier l'installation sans calculatrice (modules, moteurs, décodage "

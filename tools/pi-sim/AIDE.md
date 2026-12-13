@@ -367,11 +367,15 @@ Pour comparer : `PISIM_UDP=0 pisim bench --link wifi` (TCP seul). En USB,
 (par défaut 2036 avec une calculatrice récente).
 
 **pisim sans-fil liste** : appairages de cette machine ;
-**pisim sans-fil oublier NOM** : en retire un.
+**pisim sans-fil oublier NOM** : en retire un ;
+**pisim sans-fil nettoyer** : retire les doublons du même nom (garde le plus
+récent). Un Pi renommé est reconnu par son identifiant : son nouveau nom
+remplace l'ancien à la connexion suivante.
 
 ```
 pisim sans-fil liste
 pisim sans-fil oublier Mac-de-Martin
+pisim sans-fil nettoyer
 ```
 
 **Deux modules** (calculatrice ↔ Pi ↔ Pi ↔ calculatrice) : un second Pi,

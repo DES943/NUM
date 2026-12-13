@@ -776,7 +776,8 @@ def choose_peer(devices: list, name=None):
             return exact[0], ""
     if len(services) == 1:
         found = services[0]
-        note = "" if name is None else f"service NUM Link vu sous le nom « {found['name']} » (attendu « {name} »)"
+        note = "" if name is None else (f"service NUM Link vu sous le nom « {found['name']} » (pair mémorisé : "
+                                        f"« {name} ») ; le pair est mis à jour s'il s'agit du même Pi")
         return found, note
     if len(services) > 1:
         names = ", ".join(str(d["name"]) for d in services)
