@@ -298,7 +298,8 @@ def test_calculator_unplugged_while_peer_connected(setup):
 def test_fast_channel_is_flow_controlled_end_to_end(setup):
     """P2 : à travers le relais, le Mac n'a jamais plus de FAST_WINDOW
     trames du canal 3 en route, et le Pi n'en jette aucune quand l'USB est
-    lente : il les garde et rend un crédit par trame partie."""
+    lente : il les garde et rend un crédit par trame partie. Trames plus
+    grosses que UDP_FAST_MAX : en TCP même quand l'UDP répond."""
     _pair(setup)
     received = []
     setup.calc.session.on_fast = lambda frame: received.append(frame.seq)
@@ -308,7 +309,7 @@ def test_fast_channel_is_flow_controlled_end_to_end(setup):
     sent = 0
     for _ in range(200):
         while setup.mac_link.queued_frames < 64 and setup.mac_link.fast_ready():
-            assert setup.mac_session.send_fast(4, bytes(100))
+            assert setup.mac_session.send_fast(4, bytes(BIG))
             sent += 1
         setup.pump()
     # Bloqué à la fenêtre, rien de perdu
@@ -319,13 +320,78 @@ def test_fast_channel_is_flow_controlled_end_to_end(setup):
     end = time.monotonic() + 10
     while (sent < total or len(received) < total) and time.monotonic() < end:
         while sent < total and setup.mac_link.fast_ready():
-            assert setup.mac_session.send_fast(4, bytes(100))
+            assert setup.mac_session.send_fast(4, bytes(BIG))
             sent += 1
         setup.pump()
         time.sleep(0.001)
     assert len(received) == total and setup.relay.dropped_fast == 0
     assert received == [n & 0xFF for n in range(received[0], received[0] + total)]   # sans trou
     setup.until(lambda: setup.mac_link.queued_frames == 0)
+
+
+BIG = wireless.UDP_FAST_MAX + 44
+
+
+def test_small_fast_frames_go_over_udp_both_ways(setup):
+    """Canal 3 en UDP : les petites trames passent par datagrammes chiffrés
+    dans les deux sens, sans crédit ; les autres canaux restent en TCP."""
+    _pair(setup)
+    setup.until(lambda: setup.mac_link.conn.udp_alive())
+    assert any("canal 3 en UDP" in str(line) for line in setup.log)
+    conn = setup.mac_link.conn
+    received = []
+    setup.calc.session.on_fast = lambda frame: received.append(bytes(frame.payload))
+    before = conn.udp_sent
+    for n in range(20):
+        assert setup.mac_session.send_fast(4, bytes([n]) * 13)
+        setup.pump()
+    setup.until(lambda: len(received) == 20)
+    assert received == [bytes([n]) * 13 for n in range(20)]
+    assert conn.udp_sent - before >= 20 and setup.mac_link.fast_outstanding == 0
+    # Calculatrice -> Mac : aussi en UDP (le relais découpe le flux en trames)
+    got = []
+    setup.mac_session.on_fast = lambda frame: got.append(bytes(frame.payload))
+    before = conn.udp_received
+    for n in range(10):
+        assert setup.calc.session.send_fast(5, bytes([0xA0 + n]) * 29)
+        setup.calc.poll()
+    setup.until(lambda: len(got) >= 10)
+    assert got == [bytes([0xA0 + n]) * 29 for n in range(10)]
+    assert conn.udp_received - before >= 10
+    # Le chat reste en TCP et arrive toujours
+    assert setup.mac_session.send_chat("après UDP")
+    setup.until(lambda: "après UDP" in setup.calc.chat)
+
+
+def test_fast_frames_fall_back_to_tcp_without_udp(setup, monkeypatch):
+    """Pi sans UDP (port pris, ancien pi-sim) : tout le canal 3 en TCP."""
+    monkeypatch.setattr(setup.server, "offer_udp", lambda connection: False)
+    _pair(setup)
+    received = []
+    setup.calc.session.on_fast = lambda frame: received.append(frame.seq)
+    for _ in range(10):
+        assert setup.mac_session.send_fast(4, bytes(13))
+        setup.pump()
+    setup.until(lambda: len(received) == 10)
+    assert setup.mac_link.conn.udp is None and setup.mac_link.conn.udp_sent == 0
+
+
+def test_fast_frames_return_to_tcp_when_udp_stops(setup, monkeypatch):
+    """L'UDP ne répond plus (pare-feu, réseau) : après UDP_ALIVE_S, retour
+    au TCP, sans rien perdre ensuite."""
+    monkeypatch.setattr(wireless, "UDP_ALIVE_S", 0.3)
+    _pair(setup)
+    setup.until(lambda: setup.mac_link.conn.udp_alive())
+    setup.server.udp.close()                               # plus rien ne passe en UDP
+    setup.server.udp = None
+    setup.until(lambda: not setup.mac_link.conn.udp_alive())
+    setup.until(lambda: any("UDP sans réponse" in str(line) for line in setup.log))
+    received = []
+    setup.calc.session.on_fast = lambda frame: received.append(frame.seq)
+    for _ in range(10):
+        assert setup.mac_session.send_fast(4, bytes(13))
+        setup.pump()
+    setup.until(lambda: len(received) == 10)
 
 
 def test_old_peer_without_credits_keeps_latest_fast_frames(setup):

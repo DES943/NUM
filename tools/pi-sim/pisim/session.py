@@ -265,6 +265,13 @@ class Session:
             self._last_rx = self._clock()
             self._handle(frame)
 
+    def feed_datagram(self, data: bytes) -> None:
+        """Trames entières reçues à part (canal 3 en UDP) : décodées sans
+        toucher au flux de feed, qui peut être au milieu d'une trame."""
+        for frame in Decoder(max(self.local_hello.mtu, DEFAULT_MTU)).feed(data):
+            self._last_rx = self._clock()
+            self._handle(frame)
+
     def _handle(self, frame: Frame) -> None:
         if frame.channel == Channel.CONTROL:
             self._handle_control(frame)

@@ -74,6 +74,22 @@ du pair.
   lots de 4 ou toutes les 5 ms) à mesure que l'USB les prend. Le Pi les
   garde en attendant l'USB au lieu de les jeter ; un pair d'avant (sans
   crédits) garde l'ancien comportement (les plus récentes).
+- **Canal 3 en UDP** (Wi-Fi) : en TCP, un paquet perdu retient tout ce
+  qui le suit jusqu'à sa retransmission (100 à 200 ms) : c'étaient les pics
+  du canal 3 en Wi-Fi (22 ms en moyenne, jusqu'à 115 ms). Le Pi écoute aussi
+  en UDP, sur le même numéro de port que TCP (5560), et le dit au Mac après
+  la poignée de main (`REC_UDP`). Le Mac envoie une sonde chiffrée chaque
+  seconde vers l'adresse TCP du Pi ; le Pi répond à l'adresse d'où vient la
+  sonde. Tant qu'un datagramme valide est arrivé depuis moins de 3 s, chaque
+  bout envoie ses **petites trames du canal 3** (charge ≤ 256 octets : Pong,
+  écho du banc) en datagrammes, sans crédit ; les grosses (débit, vidéo
+  plus tard) restent en TCP avec leurs crédits. Sinon (pare-feu, ancien
+  pi-sim, Bluetooth), tout reste en TCP, sans réglage. Le Pi découpe en
+  trames le flux de la calculatrice vers un pair qui sait faire UDP, pour
+  en sortir le canal 3. Un datagramme perdu ou arrivé après un plus récent
+  est simplement absent, comme une trame remplacée dans la file courte du
+  canal 3 (§5.4 du protocole). `PISIM_UDP=0` sur le Mac : TCP seul (pour
+  comparer).
 - **Canal 1 : fenêtre adaptée** (P3) : en Wi-Fi, le HELLO du Mac propose
   une fenêtre de 24 trames au lieu de 4 (20 ms d'aller-retour × 4 trames
   de 512 octets plafonnaient vers 100 Ko/s) ; la calculatrice accepte
@@ -101,9 +117,17 @@ du pair.
    données chiffrées, étiquette 16 octets. Types : `0` octets NUM Link,
    `1` PING, `2` calculatrice présente, `3` calculatrice absente, `4` au
    revoir, `5` fenêtre du canal 3 (u16, Pi → pair), `6` crédits du canal 3
-   (u16, Pi → pair). Le numéro d'ordre n'est pas transmis : il est compté de chaque
+   (u16, Pi → pair), `7` « je sais faire UDP » (vide, chaque sens). Le numéro d'ordre n'est pas transmis : il est compté de chaque
    côté et entre dans l'étiquette, donc un enregistrement rejoué, retiré ou
    déplacé est refusé, et la liaison est coupée.
+
+4. **Datagrammes UDP** (canal 3) : `NWD1`, session (8 octets), numéro u64,
+   données chiffrées, étiquette 16 octets (BLAKE2b sur tout ce qui
+   précède). Clés et numéro de session tirés de la même poignée de main que
+   les enregistrements, par une dérivation à part (`numw datagrammes`) :
+   rien à appairer en plus. Chaque sens numérote ses datagrammes ; un
+   numéro déjà vu ou plus ancien que le dernier accepté est refusé (rejeu).
+   Données : `1` sonde, `2` réponse, `3` trame NUM Link entière du canal 3.
 
 ## 3. Transport Bluetooth : BLE plutôt que RFCOMM
 
@@ -353,6 +377,25 @@ perte vers la calculatrice (l'USB plafonne vers 560–600 Ko/s) et
 
 **Deux modules, Mac seul** : deux simulateurs, deux pi-sim, Pong :
 l'invitée reçoit 31 ÉTAT/s, aller-retour 19 ms (pont compris).
+
+**Canal 3 en UDP, Mac seul, 13 décembre 2026** : simulateur (Discussion) ↔
+Pi virtuel (`pisim tcp --sans-fil`) ↔ `tests/net_emulator.py` (Wi-Fi
+imité : 10 ms par sens, gigue 0 à 5 ms ; une perte coûte en TCP une
+reprise de 100 ms pour tout ce qui suit, en UDP le datagramme) ↔ `pisim
+bench --link wifi`. L'écho traverse deux fois le Wi-Fi imité.
+
+| Canal 3 en écho, 100 trames/s | TCP seul (avant) | UDP |
+|---|---|---|
+| 2 % de pertes, gigue 5 ms | 62,6 ms, max 237,6, 0 perte | **34,9 ms, max 44,3**, 6,6 % de trames absentes |
+| idem, pendant des transferts | 72,3 ms, max 231,5 | **34,6 ms, max 50,5**, 7,5 % |
+| sans pertes, gigue 5 ms | 34,8 ms, max 50,0, 0 perte | 35,0 ms, max 61,6, 3,4 % (croisées par la gigue) |
+| sans pertes ni gigue | — | 29,6 ms, max 39,7, 0 perte |
+
+En UDP, une trame perdue n'en retient plus aucune autre : le maximum suit
+la moyenne. Les trames absentes sont les datagrammes perdus et ceux que
+la gigue a fait passer derrière un plus récent ; le canal 3 ne garde de
+toute façon que le plus récent (Pong redessine avec l'ÉTAT suivant, 33 ms
+après). PING/PONG, fichiers et débits ne changent pas (TCP).
 
 **Bluetooth** : rien de mesuré en radio (un Mac ne se connecte pas à
 lui-même). Estimation, pas une mesure : BLE 4.2 du Pi Zero 2 W, écriture

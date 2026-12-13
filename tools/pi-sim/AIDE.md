@@ -354,6 +354,12 @@ pisim pair --bluetooth
 pisim bench --link ble
 ```
 
+En Wi-Fi, les petites trames du canal 3 (Pong, écho du banc) passent en
+UDP quand le Pi répond (« canal 3 en UDP » dans le journal), sinon en TCP.
+Pour comparer : `PISIM_UDP=0 pisim bench --link wifi` (TCP seul). En USB,
+`PISIM_MTU=512 pisim library --bench` reprend les trames de 512 octets
+(par défaut 2036 avec une calculatrice récente).
+
 **pisim sans-fil liste** : appairages de cette machine ;
 **pisim sans-fil oublier NOM** : en retire un.
 

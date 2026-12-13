@@ -48,6 +48,13 @@ FAST_WAITING = 4            # canal 3 : trames au plus en attente de l'USB (sino
 FAST_WINDOW = 48            # 24 Ko en route : ~1 Mo/s possible avec 20 ms d'aller-retour
 CREDIT_BATCH = 4            # crédits rendus par paquets (ou toutes les CREDIT_DELAY s)
 CREDIT_DELAY = 0.005
+# Canal 3 en UDP (Wi-Fi) : petites trames seulement (Pong, écho du banc) ;
+# les grosses (débit, vidéo) restent en TCP avec leurs crédits
+UDP_FAST_MAX = 256          # charge maximale d'une trame du canal 3 envoyée en UDP
+UDP_PROBE_S = 1.0           # Mac : sonde UDP toutes les secondes (et maintien)
+UDP_ALIVE_S = 3.0           # UDP utilisé tant qu'un datagramme valide est arrivé depuis
+D_PROBE, D_ACK, D_FRAME = 1, 2, 3   # premier octet (chiffré) d'un datagramme
+KIND_DATAGRAM = -1          # événement local : trames reçues en UDP
 PAIRING_HISTORY = 16        # demandes gardées en mémoire tant que Discussion est fermée
 PAIRING_TIMEOUT = 60.0      # temps pour ouvrir Discussion et saisir le code
 PAIRING_RETRY = 1.0         # délai de renvoi en l'absence de réponse de Discussion
@@ -281,6 +288,14 @@ class PeerConnection:
         now = time.monotonic()
         self._last_rx = self._last_tx = now
         self.bytes_in = self.bytes_out = 0
+        # Canal 3 en UDP : socket (celle du serveur sur le Pi), destination,
+        # dernier datagramme valide reçu
+        self.udp = None
+        self.udp_target = None
+        self.udp_seen = 0.0
+        self.udp_own_socket = False
+        self.udp_sent = self.udp_received = 0
+        self._probe_at = 0.0
         pipe.settimeout(None)
         sock = getattr(pipe, "sock", None)
         if sock is not None:
@@ -336,6 +351,80 @@ class PeerConnection:
             self.close(f"envoi impossible ({error})")
             return False
 
+    # --- Canal 3 en UDP ---
+
+    def udp_alive(self) -> bool:
+        return (self.udp is not None and self.udp_target is not None and not self.closed
+                and time.monotonic() - self.udp_seen < UDP_ALIVE_S)
+
+    def datagram(self, kind: int, payload: bytes = b"") -> bool:
+        cipher = self.channel.datagram_send
+        if self.udp is None or self.udp_target is None or cipher is None or self.closed:
+            return False
+        try:
+            datagram = cipher.seal(bytes([kind]) + payload)
+            if self.udp_own_socket:
+                self.udp.send(datagram)         # socket connectée (macOS refuse sendto)
+            else:
+                self.udp.sendto(datagram, self.udp_target)
+        except OSError:
+            return False
+        self.udp_sent += 1
+        return True
+
+    def on_datagram(self, data: bytes, source=None) -> None:
+        """Un datagramme pour cette connexion (fil de réception UDP)."""
+        cipher = self.channel.datagram_receive
+        payload = cipher.open(data) if cipher is not None else None
+        if not payload:
+            return
+        self.udp_seen = time.monotonic()
+        self.udp_received += 1
+        kind = payload[0]
+        if kind == D_PROBE:
+            if source is not None:
+                self.udp_target = source        # Pi : on répond d'où vient la sonde
+            self.datagram(D_ACK)
+        elif kind == D_FRAME:
+            try:
+                self._events.put_nowait((KIND_DATAGRAM, payload[1:]))
+            except queue.Full:
+                pass                            # canal 3 : la suivante la remplace
+
+    def start_udp_client(self) -> bool:
+        """Mac : le Pi sait faire UDP, sur le port de la liaison TCP."""
+        if self.udp is not None or self.transport != "Wi-Fi" or not self.address:
+            return False
+        if os.environ.get("PISIM_UDP", "") == "0":
+            return False                        # comparaison : canal 3 en TCP seulement
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.connect(self.address)
+        except OSError:
+            return False
+        self.udp, self.udp_target, self.udp_own_socket = sock, self.address, True
+        threading.Thread(target=self._udp_loop, daemon=True, name=f"sans-fil UDP {self.name}").start()
+        self.probe(force=True)
+        return True
+
+    def _udp_loop(self):
+        sock = self.udp
+        while not self.closed:
+            try:
+                data = sock.recv(65536)
+            except OSError:
+                if self.closed:
+                    return
+                time.sleep(0.05)                # port pas encore ouvert en face (ICMP)
+                continue
+            self.on_datagram(data)
+
+    def probe(self, force=False) -> None:
+        now = time.monotonic()
+        if self.udp_own_socket and (force or now >= self._probe_at):
+            self._probe_at = now + UDP_PROBE_S
+            self.datagram(D_PROBE)
+
     def tick(self) -> bool:
         """PING si on n'a rien envoyé depuis 1 s ; False si plus rien n'est
         reçu depuis 5 s (Wi-Fi coupé)."""
@@ -361,6 +450,8 @@ class PeerConnection:
         self.closed = True
         self.reason = reason
         self.pipe.close()
+        if self.udp_own_socket and self.udp is not None:
+            self.udp.close()
 
 
 # --- Pi : serveur ---
@@ -403,6 +494,15 @@ class PeerServer:
         self._sock.listen(4)
         self.port = self._sock.getsockname()[1]
         self._stop = False
+        # Canal 3 en UDP sur le même port ; sans lui (port pris), tout reste en TCP
+        self._udp_peers = {}
+        try:
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.udp.bind((host, self.port))
+            threading.Thread(target=self._udp_loop, daemon=True, name="sans-fil : UDP").start()
+        except OSError as error:
+            log(f"sans fil : pas d'UDP sur le port {self.port} ({error}), canal 3 en TCP")
+            self.udp = None
         self._advertiser = Advertiser(store.name, self.port, store.ident, log) if advertise else None
         threading.Thread(target=self._accept_loop, daemon=True, name="sans-fil : écoute").start()
         if self._advertiser is not None:
@@ -464,8 +564,38 @@ class PeerServer:
         except queue.Empty:
             return None
 
+    def offer_udp(self, connection: "PeerConnection") -> bool:
+        """Le relais garde cette connexion : ses datagrammes sont acceptés, et
+        on lui dit qu'on sait faire UDP (REC_UDP)."""
+        channel = getattr(connection, "channel", None)       # bridge.LocalPeer : pas de réseau
+        cipher = getattr(channel, "datagram_receive", None)
+        if self.udp is None or cipher is None or getattr(connection, "transport", "") != "Wi-Fi":
+            return False
+        self._udp_peers = {k: c for k, c in self._udp_peers.items() if not c.closed}
+        self._udp_peers[cipher.session_id] = connection
+        connection.udp = self.udp
+        return connection.send(secure.REC_UDP)
+
+    def _udp_loop(self):
+        sock = self.udp
+        while not self._stop:
+            try:
+                data, source = sock.recvfrom(65536)
+            except OSError:
+                if self._stop or sock.fileno() < 0:
+                    return                      # socket fermée
+                continue
+            connection = self._udp_peers.get(secure.DatagramCipher.session_of(data))
+            if connection is not None and not connection.closed:
+                connection.on_datagram(data, source)
+
     def close(self):
         self._stop = True
+        if self.udp is not None:
+            try:
+                self.udp.close()
+            except OSError:
+                pass
         try:
             self._sock.close()
         except OSError:
@@ -490,6 +620,7 @@ class RelayLink:
         self._relaying = False    # le pair possède la session NUM Link de l'app ouverte
         self._decoder = Decoder(LARGE_MTU)
         self._calc_decoder = Decoder(LARGE_MTU)
+        self._up_decoder = Decoder(LARGE_MTU)   # calculatrice -> pair : trames, pour router le canal 3 en UDP
         self._calc_hello = None
         self._pairings = deque(maxlen=PAIRING_HISTORY)
         self._notice = None
@@ -517,9 +648,31 @@ class RelayLink:
         if self._calc_hello is None or self._notice is not None:
             self._observe_calculator(data)
         if self._relaying:
-            self.peer.send(secure.REC_DATA, bytes(data))
+            self._to_peer(data)
         else:
             self.local.feed(data)
+
+    def _to_peer(self, data: bytes) -> None:
+        """Octets de la calculatrice vers le pair : les petites trames du canal
+        3 partent en UDP s'il répond, le reste en TCP, dans l'ordre."""
+        peer = self.peer
+        if getattr(peer, "udp", None) is None:
+            peer.send(secure.REC_DATA, bytes(data))     # pair sans UDP : octets tels quels
+            return
+        # Pair qui sait faire UDP : découpé en trames depuis le début du relais
+        udp = peer.udp_alive()
+        stream = bytearray()
+        for frame in self._up_decoder.feed(data):
+            raw = encode(frame)
+            if udp and frame.channel == Channel.FAST and len(frame.payload) <= UDP_FAST_MAX:
+                if stream:
+                    peer.send(secure.REC_DATA, bytes(stream))
+                    stream.clear()
+                peer.datagram(D_FRAME, raw)
+            else:
+                stream += raw
+        if stream:
+            peer.send(secure.REC_DATA, bytes(stream))
 
     def link_opened(self) -> None:
         self.calc_up = True
@@ -621,9 +774,15 @@ class RelayLink:
                         # Seul le Pi envoie les notifications d'appairage et MODULE.
                         continue
                     if frame.channel == Channel.FAST:
-                        self._hold_fast(frame)
+                        self._hold_fast(frame, credit=True)
                         continue
                     self.inner.send(encode(frame))
+            elif kind == KIND_DATAGRAM:
+                # Canal 3 en UDP : seulement des trames du canal 3, sans crédit
+                if self._relaying:
+                    for frame in Decoder(LARGE_MTU).feed(data):
+                        if frame.channel == Channel.FAST:
+                            self._hold_fast(frame, credit=False)
             elif kind in (secure.REC_BYE, None):
                 self._detach(f"« {peer.name} » parti" if kind == secure.REC_BYE else f"« {peer.name} » : {data}")
                 return
@@ -634,21 +793,24 @@ class RelayLink:
 
     # --- Canal 3 du pair : gardé jusqu'à ce que l'USB le prenne (P2) ---
 
-    def _hold_fast(self, frame) -> None:
-        self._fast_hold.append(frame)
+    def _hold_fast(self, frame, credit=True) -> None:
+        """credit : trame venue en TCP (le pair attend son crédit) ; celles
+        venues en UDP n'en consomment pas (un datagramme peut se perdre)."""
+        self._fast_hold.append((frame, credit))
         # Un pair d'avant (sans crédits) peut en envoyer plus : on garde les
         # plus récentes, comme la file courte du canal 3
         while len(self._fast_hold) > FAST_WINDOW + FAST_WAITING:
-            self._fast_hold.popleft()
+            _, counted = self._fast_hold.popleft()
             self.dropped_fast += 1
-            self._credits += 1
+            self._credits += counted
         self._push_fast()
 
     def _push_fast(self) -> None:
         while self._fast_hold and self._fast_ready():
-            self.inner.send(encode(self._fast_hold.popleft()))
+            frame, counted = self._fast_hold.popleft()
+            self.inner.send(encode(frame))
             self.relayed_fast += 1
-            self._credits += 1
+            self._credits += counted
 
     def _return_credits(self, force=False) -> None:
         if not self._credits or self.peer is None:
@@ -660,7 +822,7 @@ class RelayLink:
             self._credit_at = now
 
     def _drop_fast_hold(self) -> None:
-        self._credits += len(self._fast_hold)
+        self._credits += sum(counted for _, counted in self._fast_hold)
         self.dropped_fast += len(self._fast_hold)
         self._fast_hold.clear()
 
@@ -733,6 +895,7 @@ class RelayLink:
         self._credits = 0
         # Ce pair n'envoie pas plus de FAST_WINDOW trames du canal 3 d'avance
         connection.send(secure.REC_FLOW, FAST_WINDOW.to_bytes(2, "little"))
+        self.server.offer_udp(connection)
         if connection.transport == "Wi-Fi" and connection.address:
             self.server.store.note(connection.ident, adresse=connection.address[0])
         self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})")
@@ -741,6 +904,7 @@ class RelayLink:
 
     def _offer_calculator(self) -> None:
         self._decoder = Decoder(LARGE_MTU)
+        self._up_decoder = Decoder(LARGE_MTU)
         self.peer.send(secure.REC_CALC_UP)
 
     def _detach(self, reason: str) -> None:
@@ -786,13 +950,20 @@ class WifiClientLink:
         # (None : Pi d'avant, sans contrôle de flux)
         self.flow_window = None
         self.fast_outstanding = 0
+        self._udp_logged = False
         session.fast_ready = self.fast_ready
         threading.Thread(target=self._connect_loop, daemon=True, name="sans-fil : connexion").start()
 
     # Interface de liaison
     def send(self, data: bytes) -> None:
         if self.conn is not None and self.calc_up:
-            if self.flow_window is not None and data[:2] == b"NM" and len(data) > 3 and data[3] == Channel.FAST:
+            fast = data[:2] == b"NM" and len(data) > 3 and data[3] == Channel.FAST
+            if (fast and len(data) >= 12 and len(data) == 12 + int.from_bytes(data[8:10], "little")
+                    and len(data) - 12 <= UDP_FAST_MAX and self.conn.udp_alive()):
+                # Une petite trame du canal 3 : UDP, sans crédit (pas de file en tête)
+                if self.conn.datagram(D_FRAME, bytes(data)):
+                    return
+            if self.flow_window is not None and fast:
                 self.fast_outstanding += 1
             self.conn.send(secure.REC_DATA, bytes(data))
 
@@ -818,7 +989,8 @@ class WifiClientLink:
             return f"{self.label}, pas encore connecté"
         if self.transport == "ble":
             return f"Bluetooth via « {self.conn.name} »"
-        return f"Wi-Fi via « {self.conn.name} » ({self.conn.address[0]})"
+        udp = ", canal 3 en UDP" if self.conn.udp_alive() else ""
+        return f"Wi-Fi via « {self.conn.name} » ({self.conn.address[0]}){udp}"
 
     def close(self) -> None:
         self._stop.set()
@@ -837,15 +1009,29 @@ class WifiClientLink:
             self.connections += 1
             self.flow_window = None
             self.fast_outstanding = 0
+            self._udp_logged = False
             where = "" if self.transport == "ble" else f" ({connection.address[0]}:{connection.address[1]})"
             self._log(f"{self.label} : connecté à « {connection.name} »{where}")
         connection = self.conn
         if connection is None:
             return
+        connection.probe()
+        udp = connection.udp_alive()
+        if udp != self._udp_logged:
+            self._udp_logged = udp
+            if udp:
+                self._log(f"{self.label} : canal 3 en UDP")
+            elif connection.udp is not None:
+                self._log(f"{self.label} : UDP sans réponse, canal 3 en TCP")
         for kind, data in connection.events():
             if kind == secure.REC_DATA:
                 if self.calc_up:
                     self.session.feed(data)
+            elif kind == KIND_DATAGRAM:
+                if self.calc_up:
+                    self.session.feed_datagram(data)
+            elif kind == secure.REC_UDP:
+                connection.start_udp_client()
             elif kind == secure.REC_CALC_UP:
                 self.calc_up = True
                 self._reopen_at = None

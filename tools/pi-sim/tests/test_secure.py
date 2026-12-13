@@ -140,3 +140,23 @@ def test_forget(tmp_path):
     _pair(mac, pi, secure.PairingGuard(), lambda code: code)
     assert mac.forget("NUM-1a2b") == [pi.ident.hex()]
     assert mac.key_for(pi.ident) is None
+
+
+def test_datagrams_are_authenticated_and_never_replayed():
+    from pisim.secure import DatagramCipher, _datagrams
+    send, _ = _datagrams(b"s" * 32, b"k" * 32, b"t" * 32, True)
+    _, receive = _datagrams(b"s" * 32, b"k" * 32, b"t" * 32, False)
+    a, b = send.seal(b"\x03premier"), send.seal(b"\x03second")
+    assert b"premier" not in a                          # chiffré
+    assert receive.open(b) == b"\x03second"
+    assert receive.open(a) is None                      # plus ancien que le dernier accepté
+    assert receive.open(b) is None                      # rejoué
+    c = bytearray(send.seal(b"\x03trois"))
+    c[25] ^= 1
+    assert receive.open(bytes(c)) is None               # altéré
+    other, _ = _datagrams(b"S" * 32, b"k" * 32, b"t" * 32, True)
+    assert receive.open(other.seal(b"\x03x")) is None   # autre session
+    assert DatagramCipher.session_of(b"court") is None
+    # Les deux sens n'ont pas les mêmes clés
+    back, _ = _datagrams(b"s" * 32, b"k" * 32, b"t" * 32, False)
+    assert receive.open(back.seal(b"\x03retour")) is None

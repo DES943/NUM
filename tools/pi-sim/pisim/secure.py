@@ -21,6 +21,7 @@ import os
 import secrets
 import socket
 import struct
+import threading
 import time
 
 MAGIC = b"NUMW"
@@ -50,8 +51,11 @@ REC_BYE = 4
 # ignore ces enregistrements : sans REC_FLOW, le Mac envoie comme avant.
 REC_FLOW = 5                # Pi -> pair : crédits actifs, fenêtre u16 (trames du canal 3)
 REC_CREDIT = 6              # Pi -> pair : u16 trames du canal 3 parties vers l'USB (ou jetées)
+REC_UDP = 7                 # chaque sens : « je sais faire UDP » (sur le port TCP de la liaison)
 
 MAX_RECORD = 16384
+DMAGIC = b"NWD1"            # datagramme UDP (DatagramCipher)
+DATAGRAM_OVERHEAD = 4 + 8 + 8 + 16
 TAG_SIZE = 16
 CODE_BITS = 14              # 0000 à 9999 < 2^14
 ID_SIZE = 16
@@ -149,6 +153,65 @@ class RecordCipher:
         return header[0], payload
 
 
+class DatagramCipher:
+    """Datagrammes UDP d'un sens (canal 3 en Wi-Fi) : mêmes clés de session
+    que les enregistrements, dérivées à part. Chaque datagramme porte son
+    numéro (ils peuvent se perdre ou se croiser) : DMAGIC, session u64,
+    numéro u64, données chiffrées, étiquette de 16 octets sur le tout. Un
+    numéro déjà vu ou plus ancien que le dernier accepté est rejeté (rejeu ;
+    le canal 3 ne garde de toute façon que le plus récent)."""
+
+    def __init__(self, enc_key: bytes, mac_key: bytes, session_id: bytes):
+        self.enc_key, self.mac_key, self.session_id = enc_key, mac_key, session_id
+        self.counter = 0
+        self.last = -1
+        self._lock = threading.Lock()
+
+    def _stream(self, counter: int, length: int) -> bytes:
+        prefix = b"D" + counter.to_bytes(8, "little")
+        blocks = [hashlib.blake2b(prefix + i.to_bytes(4, "little"), key=self.enc_key, digest_size=64).digest()
+                  for i in range((length + 63) // 64)]
+        return b"".join(blocks)[:length]
+
+    def _xor(self, counter: int, data: bytes) -> bytes:
+        if not data:
+            return b""
+        stream = self._stream(counter, len(data))
+        return (int.from_bytes(data, "little") ^ int.from_bytes(stream, "little")).to_bytes(len(data), "little")
+
+    def _tag(self, head: bytes, body: bytes) -> bytes:
+        return hashlib.blake2b(head + body, key=self.mac_key, digest_size=TAG_SIZE).digest()
+
+    def seal(self, payload: bytes) -> bytes:
+        with self._lock:
+            counter = self.counter
+            self.counter += 1
+        head = DMAGIC + self.session_id + counter.to_bytes(8, "little")
+        body = self._xor(counter, payload)
+        return head + body + self._tag(head, body)
+
+    @staticmethod
+    def session_of(datagram: bytes):
+        if len(datagram) < DATAGRAM_OVERHEAD or datagram[:len(DMAGIC)] != DMAGIC:
+            return None
+        return datagram[len(DMAGIC):len(DMAGIC) + 8]
+
+    def open(self, datagram: bytes):
+        """Les données, ou None (étranger, altéré, rejoué ou en retard)."""
+        if self.session_of(datagram) != self.session_id:
+            return None
+        head_size = len(DMAGIC) + 16
+        head, body, tag = datagram[:head_size], datagram[head_size:-TAG_SIZE], datagram[-TAG_SIZE:]
+        if not hmac.compare_digest(self._tag(head, body), tag):
+            return None
+        counter = int.from_bytes(head[-8:], "little")
+        with self._lock:
+            if counter <= self.last:
+                return None
+            self.last = counter
+        return self._xor(counter, body)
+
+
 # --- Prise ---
 
 class SocketPipe:
@@ -218,10 +281,12 @@ class Channel:
     """Liaison établie : enregistrements chiffrés dans les deux sens."""
 
     def __init__(self, pipe, send: RecordCipher, receive: RecordCipher, peer_id: bytes, peer_name: str,
-                 paired_now=False):
+                 paired_now=False, datagrams=None):
         self.pipe, self._send, self._receive = pipe, send, receive
         self.peer_id, self.peer_name = peer_id, peer_name
         self.paired_now = paired_now
+        # (DatagramCipher d'envoi, de réception) : canal 3 en UDP
+        self.datagram_send, self.datagram_receive = datagrams or (None, None)
 
     def send(self, kind: int, payload: bytes = b"") -> None:
         for start in range(0, max(1, len(payload)), MAX_RECORD):
@@ -246,6 +311,16 @@ def _session(shared: bytes, key: bytes, transcript: bytes, is_client: bool):
     keys = hkdf(shared + key, transcript, b"numw cles de session", 128)
     c2s = RecordCipher(keys[0:32], keys[32:64])
     s2c = RecordCipher(keys[64:96], keys[96:128])
+    return (c2s, s2c) if is_client else (s2c, c2s)
+
+
+def _datagrams(shared: bytes, key: bytes, transcript: bytes, is_client: bool):
+    """Clés des datagrammes UDP, à part de celles des enregistrements (un
+    même flux de clé ne sert jamais aux deux)."""
+    keys = hkdf(shared + key, transcript, b"numw datagrammes", 136)
+    session_id = keys[128:136]
+    c2s = DatagramCipher(keys[0:32], keys[32:64], session_id)
+    s2c = DatagramCipher(keys[64:96], keys[96:128], session_id)
     return (c2s, s2c) if is_client else (s2c, c2s)
 
 
@@ -328,7 +403,8 @@ def client_handshake(pipe, store: "PairStore", pair_code=None, expect_id: bytes 
             raise SecureError(f"{theirs.name} n'est pas appairé : pisim pair")
     _prove(pipe, shared, key, transcript, b"client", b"server")
     send, receive = _session(shared, key, transcript, True)
-    return Channel(pipe, send, receive, theirs.ident, theirs.name, paired_now=mode == MODE_PAIR)
+    return Channel(pipe, send, receive, theirs.ident, theirs.name, paired_now=mode == MODE_PAIR,
+                   datagrams=_datagrams(shared, key, transcript, True))
 
 
 class PairingGuard:
@@ -396,7 +472,8 @@ def server_handshake(pipe, store: "PairStore", guard: PairingGuard, show_code=No
         store.remember(theirs.ident, theirs.name, key)
     _prove(pipe, shared, key, transcript, b"server", b"client")
     send, receive = _session(shared, key, transcript, False)
-    return Channel(pipe, send, receive, theirs.ident, theirs.name, paired_now=theirs.code == MODE_PAIR)
+    return Channel(pipe, send, receive, theirs.ident, theirs.name, paired_now=theirs.code == MODE_PAIR,
+                   datagrams=_datagrams(shared, key, transcript, False))
 
 
 # --- Clés d'appairage, hors git ---
