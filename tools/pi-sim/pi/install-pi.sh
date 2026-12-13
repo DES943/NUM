@@ -452,13 +452,18 @@ if [ "$SELFTEST" = 1 ]; then
     say "Vérification (pisim selftest)"
     LOG=$(mktemp)
     sudo -u "$USER_NAME" sh -c "cd '$DIR' && .venv/bin/python3 -m pisim selftest" 2>&1 | tee "$LOG" || true
-    bad=$(grep -c '^ *!!' "$LOG" || true)
-    good=$(grep -c '^ *ok' "$LOG" || true)
-    if [ "$bad" = 0 ]; then
-        SELFTEST_TEXT="$good ok, aucun « !! »"
+    # Lignes « [HH:MM:SS]   ok … » : l'heure devant est tolérée ; le compte
+    # vient de la ligne « bilan selftest : N ok, M !!, K -- » quand elle existe
+    tally=$(grep -m1 'bilan selftest :' "$LOG" | sed -E 's/.*bilan selftest : //')
+    good=$(grep -cE '^(\[[0-9:]+\])? +ok ' "$LOG" || true)
+    bad=$(grep -cE '^(\[[0-9:]+\])? +!! ' "$LOG" || true)
+    if [ -z "$tally" ] && [ "$good" = 0 ] && [ "$bad" = 0 ]; then
+        SELFTEST_TEXT="n'a pas tourné (voir la sortie ci-dessus)"
+    elif [ "$bad" = 0 ]; then
+        SELFTEST_TEXT="${tally:-$good ok}, aucun « !! »"
     else
-        SELFTEST_TEXT="$good ok, $bad « !! » :"
-        grep '^ *!!' "$LOG" | sed 's/^ */    /' > "$BAD"
+        SELFTEST_TEXT="${tally:-$good ok, $bad !!} :"
+        grep -E '^(\[[0-9:]+\])? +!! ' "$LOG" | sed -E 's/^(\[[0-9:]+\])? +/    /' > "$BAD"
     fi
     rm -f "$LOG"
 fi

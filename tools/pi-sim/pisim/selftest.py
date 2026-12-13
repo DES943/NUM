@@ -35,11 +35,19 @@ class Report:
     def __init__(self, log):
         self.log = log
         self.problems = 0
+        self.counts = {OK: 0, BAD: 0, SKIP: 0}
 
     def line(self, state, text):
         if state == BAD:
             self.problems += 1
+        self.counts[state] = self.counts.get(state, 0) + 1
         self.log(f"  {state} {text}")
+
+    def tally(self) -> str:
+        """Ligne finale lue par install-pi.sh (les lignes du journal portent
+        une heure devant, d'où un compte explicite plutôt qu'un grep)."""
+        return (f"bilan selftest : {self.counts[OK]} ok, {self.counts[BAD]} !!, "
+                f"{self.counts[SKIP]} --")
 
     def title(self, text):
         self.log("")
@@ -493,6 +501,7 @@ def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed
     check_usb(report)
     check_bluetooth(report)
     log("")
+    log(report.tally())
     log("tout est prêt" if report.problems == 0 else
         f"{report.problems} point{'s' if report.problems > 1 else ''} à corriger (lignes « !! »)")
     return 0 if report.problems == 0 else 1

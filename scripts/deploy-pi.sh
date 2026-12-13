@@ -80,11 +80,21 @@ SRC="$ROOT/tools/pi-sim"
 # Version copiée avec pi-sim (num version, résumé d'install-pi.sh)
 VERSION_DIR=$(mktemp -d /tmp/num-version.XXXXXX)
 trap 'rm -rf "$VERSION_DIR"' EXIT
+# Fichiers non commités qui partent quand même (modifiés, nouveaux non
+# ignorés) : signalés clairement, la version du Pi porte « +modifs »
+CHANGED=$(git -C "$ROOT" status --porcelain --untracked-files=all -- tools/pi-sim 2>/dev/null \
+    | sed -E 's#^(..) tools/pi-sim/#\1 #')
 {
     hash=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "?")
-    if [ -n "$(git -C "$ROOT" status --porcelain -- tools/pi-sim 2>/dev/null)" ]; then hash="$hash+modifs"; fi
+    if [ -n "$CHANGED" ]; then hash="$hash+modifs"; fi
     printf '%s %s\n' "$hash" "$(date '+%Y-%m-%d %H:%M')"
 } > "$VERSION_DIR/VERSION"
+if [ -n "$CHANGED" ]; then
+    echo "ATTENTION : $(printf '%s\n' "$CHANGED" | wc -l | tr -d ' ') fichier(s) non commité(s) partent sur le Pi (version « +modifs ») :" >&2
+    printf '%s\n' "$CHANGED" | sed -e 's/^??/nouveau/' -e 's/^ M/modifié/' -e 's/^M /modifié/' \
+        -e 's/^ D/supprimé/' -e 's/^A /ajouté /' -e 's/^/    /' >&2
+    echo "  (commitez-les, ou continuez si c'est voulu)" >&2
+fi
 
 # Archive sans métadonnées macOS (COPYFILE_DISABLE : pas de fichiers ._*,
 # --no-xattrs : pas d'en-têtes que le tar du Pi signale)

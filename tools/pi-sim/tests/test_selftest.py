@@ -11,7 +11,9 @@ def test_selftest_quick():
     text = "\n".join(lines)
     for title in ("Python et modules", "Moteurs", "Mémoire", "USB"):
         assert title in text
-    assert code == (0 if "!!" not in text else 1)
+    bad = [line for line in lines if line.lstrip().startswith("!! ")]
+    assert code == (1 if bad else 0)
+    assert "bilan selftest : " in text and f", {len(bad)} !!," in text
 
 
 def test_selftest_conversion_lines():
