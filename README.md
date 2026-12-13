@@ -76,85 +76,97 @@ Captures : `docs/captures/labo-*.png` (refaites avec `scripts/sim-capture.py`).
 
 ---
 
-## 2. Installation (Mac)
+## 2. Installation sur le Mac
 
-### Outils (une seule fois)
-```bash
-xcode-select --install
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-brew install numworks/tap/arm-none-eabi-gcc libpng freetype pkg-config imagemagick python3 gh
-gh auth login
-```
+### Récupérer NUM
 
-### Récupérer le projet
-```bash
-cd ~/Desktop
-git clone --recursive https://github.com/DES943/NUM.git
+Si Git manque sur le Mac ou si tu veux compiler NUM, installe d'abord les outils en ligne de commande d'Apple avec `xcode-select --install`. Attends la fin de l'installation, puis ouvre le Terminal dans le dossier où tu veux ranger le projet.
+
+```sh
+git clone --recurse-submodules --branch upsilon-dev https://github.com/DES943/NUM.git
 cd NUM
-git remote add upstream https://github.com/UpsilonNumworks/Upsilon.git
-python3 -m venv .venv
-source .venv/bin/activate
-pip install lz4 pypng stringcase
-chmod +x scripts/*.sh
 ```
 
-> `--recursive` est indispensable : Upsilon utilise des sous-modules Git.
-> Si le dossier `NUM` est déplacé, supprimer `.venv` et refaire les 3 dernières commandes Python (le venv contient des chemins absolus).
-> Le projet est dans `~/Desktop/NUM` (Bureau). Vérifier que le Bureau **n'est pas synchronisé par iCloud** (Réglages Système > ton nom > iCloud > iCloud Drive > « Dossiers Bureau et Documents » décoché), sinon iCloud ralentit tout et peut abîmer le dépôt Git.
+Si tu as déjà le dépôt, ouvre son dossier dans le Terminal et lance `git pull`.
+
+### Lancer les scripts dans le Finder
+
+Ouvre le dossier `NUM/scripts` et double-clique sur le fichier correspondant à l'étape que tu veux faire. Le Finder ouvre une fenêtre de Terminal pour afficher la progression ou demander une saisie. Les mêmes scripts se lancent aussi depuis le Terminal.
+
+| Lanceur | Usage |
+|---|---|
+| [`build-device.command`](scripts/build-device.command) | Compile `epsilon.A.bin` pour le slot A. Prépare l'environnement Python du build si nécessaire. |
+| [`deploy-pi.command`](scripts/deploy-pi.command) | Installe ou met à jour `pi-sim` sur le Pi choisi en SSH. |
+| [`pair-pi.command`](scripts/pair-pi.command) | Lance un nouvel appairage Wi-Fi et ouvre Discussion sur le Mac. Prépare l'environnement Python de `pi-sim` si nécessaire. |
+
+Le dépôt contient déjà [un firmware compilé](builds/device/slotA/epsilon.A.bin). Pour installer cette version, [passe directement au flash du slot A](#5-installer-sur-la-calculatrice). Pour utiliser le Pi, [installe son service](#installer-pi-sim-sur-le-raspberry-pi), puis [lance l'appairage](#appairer-le-mac-et-tester-discussion).
+
+### Prérequis selon l'usage
+
+Pour les commandes `brew` ci-dessous, installe Homebrew si besoin et applique les instructions qu'il affiche pour le rendre disponible dans le Terminal. [Installation de Homebrew](https://brew.sh/)
+
+- **Ouvrir Discussion via le Pi** demande Python 3.10 ou plus sur le Mac. Si besoin, installe Python avec `brew install python3`. Au premier lancement, `pair-pi.command` peut télécharger la dépendance de découverte du Pi.
+- **Compiler NUM** demande aussi les outils ci-dessous.
+
+```sh
+brew install python3 libpng freetype pkgconf
+brew install numworks/tap/arm-none-eabi-gcc  # firmware de la calculatrice
+brew install imagemagick                  # simulateur macOS
+```
+
+`pkgconf` fournit la commande `pkg-config` utilisée par le build. Le compilateur ARM du dépôt Homebrew de NumWorks est disponible pour Mac Intel et Apple Silicon. [Formule pkgconf](https://formulae.brew.sh/formula/pkgconf), [compilateur NumWorks](https://github.com/numworks/homebrew-tap/blob/master/arm-none-eabi-gcc.rb)
 
 ---
 
 ## 3. Routine de travail
 
-```bash
-cd ~/Desktop/NUM
-source .venv/bin/activate      # à faire dans CHAQUE nouveau terminal → (.venv) s'affiche
-git pull                       # récupérer le travail poussé depuis un autre PC
-code .                         # ouvrir dans VS Code (brew install --cask visual-studio-code)
-```
+1. Depuis le dossier `NUM`, lancer `git pull` pour récupérer le travail de l'autre. Ouvrir le dossier dans ton éditeur. Pour VS Code, `code .` ouvre le dossier courant si la commande est installée.
+2. Modifier le code et tester dans le simulateur avec `./scripts/build-simu.sh --run`. Voir la préparation du simulateur au premier lancement dans la section suivante.
+3. Si les changements concernent la calculatrice, ouvrir `scripts/build-device.command` et [flasher le slot A](#5-installer-sur-la-calculatrice). Si les changements concernent `tools/pi-sim`, ouvrir `scripts/deploy-pi.command` pour [mettre à jour le Pi](#installer-pi-sim-sur-le-raspberry-pi).
+4. Après les essais, enregistrer le travail sur GitHub.
 
-1. Modifier le code.
-2. Tester dans le simulateur : `./scripts/build-simu.sh --run`
-3. Sauvegarder sur GitHub quand ça marche :
    ```bash
    git add -A
    git commit -m "Chat : description courte du changement"
    git push
    ```
-4. Installer sur la calculatrice : `./scripts/build-device.sh` puis flash (voir §5).
 
 ---
 
 ## 4. Compiler
 
-### Avec les scripts (recommandé)
-| Commande | Effet |
-|---|---|
-| `./scripts/build-simu.sh` | compile le simulateur macOS et le zippe dans `builds/simulator/` (sans envoyer sur GitHub) |
-| `./scripts/build-simu.sh --run` | idem, puis lance le simulateur |
-| `./scripts/build-simu.sh --push` | compile, puis commit + push sur GitHub (combinable avec `--run`) |
-| `./scripts/build-device.sh` | compile l'OS pour le **slot A** (`epsilon.A.bin`) et le copie dans `builds/device/slotA/` (sans envoyer sur GitHub) |
-| `./scripts/build-device.sh --push` | idem, puis commit + push sur GitHub |
+### Firmware de la calculatrice
 
-Par défaut, rien n'est envoyé sur GitHub : il faut ajouter `--push`.
-
-Sur macOS, `scripts/build-device.command` se lance par double-clic dans le Finder ou depuis le Terminal. Avec les outils de la section 2 installés, il prépare le venv si nécessaire, compile et écrit `builds/device/slotA/epsilon.A.bin`.
-
-Pour mettre à jour le Pi depuis le Mac, ouvrir `scripts/deploy-pi.command` et entrer l'identifiant SSH du Pi. Depuis le Terminal, on peut aussi fournir directement l'identifiant.
+Avec les outils de compilation de la section 2 installés, ouvre `scripts/build-device.command` dans le Finder ou exécute-le depuis le dossier `NUM`.
 
 ```sh
-./scripts/deploy-pi.command num@num-pi.local
+./scripts/build-device.command
 ```
 
-Le lanceur compare les fichiers par contenu et transfère uniquement ceux qui sont nouveaux ou différents. Il installe `rsync` sur le Pi au besoin. Il installe le service au premier lancement, relance l'installateur si ses fichiers ou les dépendances ont changé et redémarre simplement `num-link` après une modification du code. Les vidéos, le venv et les réglages existants sont conservés.
+Le lanceur crée `.venv` à la racine du dépôt si nécessaire, vérifie les dépendances de compilation et écrit `builds/device/slotA/epsilon.A.bin`. La fenêtre affiche `Terminé.` quand le fichier est prêt. [Installer le firmware sur la calculatrice](#5-installer-sur-la-calculatrice)
 
-Le nom affiché sur la calculatrice se règle dans `scripts/build-device.sh` (variable `USERNAME`, 15 caractères max).
-Les scripts sont écrits pour **macOS**.
+Le nom affiché sur la calculatrice se règle avec `OMEGA_USERNAME` (15 caractères au plus). Le script prend `Martin` par défaut. Depuis le Terminal, utilise par exemple `OMEGA_USERNAME="Alex" ./scripts/build-device.command`.
+
+### Simulateur macOS
+
+Depuis le dossier `NUM`, prépare le venv de compilation au premier lancement si tu n'as pas déjà utilisé `build-device.command`.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install lz4 pypng stringcase
+```
+
+Le simulateur se compile depuis le Terminal. `./scripts/build-simu.sh` produit le ZIP dans `builds/simulator/`. Ajoute `--run` pour ouvrir le simulateur à la fin.
+
+Les scripts de compilation font normalement un build local. Si tu veux aussi publier le build depuis le Terminal, les options existantes sont `./scripts/build-device.sh --push` et `./scripts/build-simu.sh --push`. Pour le simulateur, `--push` peut se combiner avec `--run`.
 
 L'OS est compilé **uniquement en français** (`EPSILON_I18N ?= fr` dans `build/config.mak`). Pour remettre d'autres langues, les ajouter à cette ligne (ex. `fr en`), puis supprimer les fichiers `i18n.*` dans `output/` pour forcer leur régénération.
 
 ### À la main
-```bash
+
+Les commandes `make` ci-dessous utilisent l'environnement Python de compilation. Depuis le dossier `NUM`, active-le avec `source .venv/bin/activate`.
+
+```sh
 make PLATFORM=simulator -j8                              # simulateur
 make MODEL=bootloader OMEGA_USERNAME="Martin" epsilon.A.bin -j8   # OS pour le slot A
 make MODEL=bootloader clean                              # nettoyer le firmware
@@ -173,11 +185,12 @@ La première compilation prend plusieurs minutes ; les suivantes ne recompilent 
 ### Tester le Chat avec pi-sim (simulateur)
 `tools/pi-sim/` est un programme Python qui joue le rôle du module Raspberry Pi. Il parle le protocole **NUM Link** (`docs/protocole.md`) avec l'app Chat du simulateur, en TCP sur `127.0.0.1:5555`.
 
-**Installation (une seule fois)** :
-```bash
+Pour les essais du simulateur, les commandes USB ou les outils vidéo, installe les dépendances de `pi-sim` dans son propre venv. Si `pair-pi.command` l'a déjà créé, passe directement à la ligne qui installe les dépendances.
+
+```sh
 cd tools/pi-sim
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt
 ```
 
 **Lancer une discussion** (deux terminaux) :
@@ -259,7 +272,7 @@ Dans le simulateur, ouvrir **Labo > Médias > Vidéo**. Avec `library`, l'app af
 - **Réglages** : taille (160x120 agrandie ×2, ou 320x240), couleurs (16 bits, 256 couleurs, YUV 4:2:0), images/s max (10, 15, 20, 30), delta (oui/non), tramage (256 couleurs : aucun, léger, fort), mesures affichées au début ; ↑/↓ choisit, ←/→ change, la phrase en bas explique. Ils restent jusqu'à la réinitialisation de la calculatrice ; « Valeurs par défaut » remet 160x120, 16 bits, 15 images/s, delta.
 - **Vidéos** : la liste de pi-sim (nom, durée) ; une vidéo grisée dit pourquoi (pas de décodeur, fichier illisible). OK la lit avec les réglages.
 
-**Une seule source par film** : mettre le film tel quel dans `tools/pi-sim/videos/` (MP4, MOV, MKV, GIF, PNG animé…), un seul fichier, sans le convertir. À la lecture, pi-sim le convertit selon les réglages de la calculatrice : bandes noires retirées et image agrandie au maximum sans déformer (comme `scripts/make-videos.sh`), taille, couleurs, images/s, delta, tramage. La lecture commence dès que ~3 s sont prêtes et la conversion continue pendant ce temps ; si elle prend du retard, la calculatrice affiche « Préparation n % » au lieu de sauter des images. Les versions converties restent en mémoire seulement (jamais sur le disque, sauf avec `--precalc`), 200 Mo au plus par défaut (`--cache-mo`, moins si la machine a peu de mémoire) : relire avec les mêmes réglages part tout de suite. Les vraies vidéos (PyAV) sont recadrées, mises à l'échelle et converties en couleurs par les filtres C de ffmpeg, sur plusieurs processus (`--workers N`, par défaut cœurs − 1, 3 au plus), en priorité basse : l'envoi USB passe avant, et pendant la lecture la conversion ne court pas plus de 30 s devant. Une source tramée (GIF « bayer ») est détectée et lissée avant conversion (`--lisser auto|oui|non`) ; une tuile presque identique à ce que montre la calculatrice n'est pas renvoyée (`--tolerance N`, 3 par défaut) ; les tuiles sont comprimées en LZ4 HC (`--lz4 hc|rapide`). Si la liaison ne suit pas, pi-sim baisse d'abord les images/s (régulièrement, par paliers de 1/8 d'image ajustés au coût moyen de la dernière seconde, jusqu'à 7,5 i/s), puis la qualité (les petits changements attendent, 2 s au plus). Les bancs affichent aussi où passe le temps de pi-sim pour chaque image (source, envoi, attente de la liaison, palette, marge, reprises, préparation). `scripts/make-videos.sh --sans-tramage` produit des GIF sans trame. `profile FICHIER` dit où part le temps, étape par étape, et combien d'images/s la machine convertit, puis compare les moteurs de tuiles Python, numpy et natif. Le **module natif** (`pisim/native`, C chargé par ctypes) est compilé tout seul au premier usage sur Mac et Linux s'il y a un compilateur (`--natif auto|oui|non`) ; sans compilateur (Windows, clé portable), pi-sim prend numpy s'il est installé, sinon Python : la sortie est la même, octet pour octet. `--profil pi` règle pi-sim pour le Pi Zero 2 W (cache 64 Mo, 3 processus au plus, moins de 150 Mo en tout). Sur le Pi, le H.264 est décodé par le matériel (`h264_v4l2m2m`) quand ffmpeg le propose et qu'il marche sur le fichier (`--materiel auto|oui|non`), sinon par logiciel, avec le même résultat. `--precalc` convertit d'avance, en arrière-plan et sur le disque (`DOSSIER/.precalc/`), chaque vidéo aux réglages par défaut de l'app : la lecture part alors tout de suite. Le précalcul se met en pause pendant une lecture. `selftest` vérifie une installation sans calculatrice : modules, moteurs, décodage matériel, images/s converties par format, mémoire et USB. Installation sur le Pi (service lancé au démarrage, règle udev) : `sudo sh tools/pi-sim/pi/install-pi.sh`, voir [docs/pi.md](docs/pi.md). Mesures avant/après : [docs/performances.md](docs/performances.md). `--limiter-cpu 8` ralentit la conversion pour voir sur un PC ce que ferait le Pi. La charge de pi-sim (CPU, mémoire, cache, ms de conversion par image, avance sur la lecture) s'affiche dans sa console, part deux fois par seconde vers la calculatrice (ligne de mesures, Bilan) et s'ajoute aux tableaux de `bench`, `stream --bench` et `library --bench`. `scripts/make-videos.sh` et `prepare` (`.numv`) restent pour préparer à la main ; un `.numv` est lu tel quel, dans son format.
+**Une seule source par film** : mettre le film tel quel dans `tools/pi-sim/videos/` (MP4, MOV, MKV, GIF, PNG animé…), un seul fichier, sans le convertir. À la lecture, pi-sim le convertit selon les réglages de la calculatrice : bandes noires retirées et image agrandie au maximum sans déformer (comme `scripts/make-videos.sh`), taille, couleurs, images/s, delta, tramage. La lecture commence dès que ~3 s sont prêtes et la conversion continue pendant ce temps ; si elle prend du retard, la calculatrice affiche « Préparation n % » au lieu de sauter des images. Les versions converties restent en mémoire seulement (jamais sur le disque, sauf avec `--precalc`), 200 Mo au plus par défaut (`--cache-mo`, moins si la machine a peu de mémoire) : relire avec les mêmes réglages part tout de suite. Les vraies vidéos (PyAV) sont recadrées, mises à l'échelle et converties en couleurs par les filtres C de ffmpeg, sur plusieurs processus (`--workers N`, par défaut cœurs − 1, 3 au plus), en priorité basse : l'envoi USB passe avant, et pendant la lecture la conversion ne court pas plus de 30 s devant. Une source tramée (GIF « bayer ») est détectée et lissée avant conversion (`--lisser auto|oui|non`) ; une tuile presque identique à ce que montre la calculatrice n'est pas renvoyée (`--tolerance N`, 3 par défaut) ; les tuiles sont comprimées en LZ4 HC (`--lz4 hc|rapide`). Si la liaison ne suit pas, pi-sim baisse d'abord les images/s (régulièrement, par paliers de 1/8 d'image ajustés au coût moyen de la dernière seconde, jusqu'à 7,5 i/s), puis la qualité (les petits changements attendent, 2 s au plus). Les bancs affichent aussi où passe le temps de pi-sim pour chaque image (source, envoi, attente de la liaison, palette, marge, reprises, préparation). `scripts/make-videos.sh --sans-tramage` produit des GIF sans trame. `profile FICHIER` dit où part le temps, étape par étape, et combien d'images/s la machine convertit, puis compare les moteurs de tuiles Python, numpy et natif. Le **module natif** (`pisim/native`, C chargé par ctypes) est compilé tout seul au premier usage sur Mac et Linux s'il y a un compilateur (`--natif auto|oui|non`) ; sans compilateur (Windows, clé portable), pi-sim prend numpy s'il est installé, sinon Python : la sortie est la même, octet pour octet. `--profil pi` règle pi-sim pour le Pi Zero 2 W (cache 64 Mo, 3 processus au plus, moins de 150 Mo en tout). Sur le Pi, le H.264 est décodé par le matériel (`h264_v4l2m2m`) quand ffmpeg le propose et qu'il marche sur le fichier (`--materiel auto|oui|non`), sinon par logiciel, avec le même résultat. `--precalc` convertit d'avance, en arrière-plan et sur le disque (`DOSSIER/.precalc/`), chaque vidéo aux réglages par défaut de l'app : la lecture part alors tout de suite. Le précalcul se met en pause pendant une lecture. `selftest` vérifie une installation sans calculatrice : modules, moteurs, décodage matériel, images/s converties par format, mémoire et USB. Sur le Pi, le service démarre automatiquement après le déploiement depuis le Mac. [Installation de pi-sim sur le Raspberry Pi](#installer-pi-sim-sur-le-raspberry-pi) Mesures avant/après : [docs/performances.md](docs/performances.md). `--limiter-cpu 8` ralentit la conversion pour voir sur un PC ce que ferait le Pi. La charge de pi-sim (CPU, mémoire, cache, ms de conversion par image, avance sur la lecture) s'affiche dans sa console, part deux fois par seconde vers la calculatrice (ligne de mesures, Bilan) et s'ajoute aux tableaux de `bench`, `stream --bench` et `library --bench`. `scripts/make-videos.sh` et `prepare` (`.numv`) restent pour préparer à la main ; un `.numv` est lu tel quel, dans son format.
 
 Pendant la lecture : OK met en pause ou reprend ; **OK tenu** lit en **2x** tant qu'on le tient (badge « 2x » en haut, comme YouTube ; commande VITESSE, `docs/protocole.md` §8.7), ←/→ recule ou avance de 5 s (tenues, les sauts s'enchaînent), Boîte à outils garde la barre de lecture affichée (ou la laisse se cacher), ↑/↓ masque ou affiche la ligne de mesures (images/s, Ko/s, tuiles perdues, images sautées, % USB, % CPU de pi-sim ; sur deux lignes ou plus quand tout ne tient pas, sans couper une mesure), Retour arrête et revient à la liste. La **barre de lecture** (comme sur YouTube : temps écoulé, partie lue en rouge, partie déjà convertie en gris clair, temps restant et durée) apparaît 3 s au début, après une reprise et à chaque ←/→, et reste pendant la pause. À la fin (ou après Retour), l'écran **Bilan** reste jusqu'à un appui, puis la liste revient ; pi-sim affiche ce bilan à côté de ses propres chiffres, même quand on quitte l'app (Home). Sans bibliothèque (`video`, `stream`), l'app attend le flux. Un **cercle de chargement** tourne pendant la préparation et avant la première image. Partout sur la calculatrice, une flèche tenue se répète après 0,2 s, même quand une app à liaison est ouverte : toutes les 50 ms dans les apps d'origine, toutes les 125 ms (2,5 fois plus lentement) dans les apps NUM (Labo, Discussion, Fichiers, Pong, Vidéo).
 - Formats : `160x120-palette` (par défaut ; 256 couleurs, LZ4, agrandi ×2), `320x240-palette` (256 couleurs, plein écran), `160x120-16bits` (agrandi ×2), `320x240-16bits` (plein écran, très lourd en USB), `160x120-yuv420` et `320x240-yuv420` (couleurs vraies à 12 bits par pixel, ~25 % de moins que le 16 bits, converties par la calculatrice). Essayer un échantillon 16 bits en YUV : `video samples/test-320x240-16bits.png --format 320x240-yuv420`.
@@ -279,31 +292,17 @@ make PLATFORM=simulator test.bin -j8 && ./output/release/simulator/macos/$(uname
 
 
 ### Tester le Chat avec la vraie calculatrice (USB, Windows / Mac)
-1. Flasher `builds/device/slotA/epsilon.A.bin` dans le slot A (voir partie 5).
-2. Sur l'ordinateur, il faut Python 3.10 ou plus et le dossier `tools/pi-sim` du dépôt (`git clone`, ou copie du dossier). Installer pi-sim une seule fois : sous Windows, voir « pi-sim sous Windows » ci-dessous ; sur Mac, comme pour le simulateur (`requirements.txt` contient aussi pyusb et libusb).
-3. Brancher la calculatrice et ouvrir **Labo > Liaison > Discussion** : elle devient un périphérique **NUM Link**. Windows installe le pilote WinUSB tout seul (la première fois, cela peut prendre quelques secondes).
-4. Lancer pi-sim (depuis `tools\pi-sim`) :
-   ```bat
-   py -m pisim usb
-   ```
-   pi-sim affiche `liaison USB ouverte`, puis `connecté à « NUM »`. On discute comme avec le simulateur ; les options `--echo`, `--say`, `--no-input` et `--duration` marchent aussi.
+1. [Installer NUM dans le slot A](#5-installer-sur-la-calculatrice).
+2. Sur l'ordinateur, installer Python 3.10 ou plus et récupérer le dossier `tools/pi-sim` du dépôt. Sur macOS, suivre la préparation du venv décrite dans [le test avec le simulateur](#tester-le-chat-avec-pi-sim-simulateur). Sous Windows, suivre [l'installation Windows](#pi-sim-sous-windows).
+3. Brancher la calculatrice directement à l'ordinateur et ouvrir **Labo > Liaison > Discussion**. La calculatrice apparaît comme périphérique **NUM Link**. Windows installe WinUSB au premier branchement.
+4. Depuis `tools/pi-sim`, lancer `.venv/bin/python -m pisim usb` sur macOS ou `py -m pisim usb` sous Windows. Attendre `liaison USB ouverte`, puis `connecté à « NUM »`. Les options `--echo`, `--say`, `--no-input` et `--duration` sont aussi disponibles.
 
 En quittant Discussion, la calculatrice se déconnecte de l'USB (elle charge seulement ; pour webDFU : Labo > Outils > Flash) ; pi-sim l'attend et se reconnecte tout seul à la prochaine ouverture.
 
-Sur l'écran de la calculatrice :
-- La **pastille rouge** indique qu'aucune liaison NUM Link ne répond.
-- La **pastille orange** confirme la liaison USB avec le Raspberry Pi. Discussion peut échanger avec `pi-sim` lancé en mode Discussion sur le Pi.
-- La **pastille verte** indique qu'un correspondant est connecté. Il peut s'agir d'un ordinateur relié directement ou d'un appareil qui passe par le relais sans fil. Quand il ferme sa session, la pastille redevient orange si le Pi répond toujours.
+La pastille est verte quand l'ordinateur est connecté et rouge quand aucune liaison NUM Link ne répond. Si la calculatrice passe par le Raspberry Pi, voir [le test avec le relais Wi-Fi](#appairer-le-mac-et-tester-discussion).
+
 - « Pas de liaison : message non envoyé » : rien n'est parti, le texte reste dans la saisie ;
 - « Message non remis » dans le fil : le message est parti mais n'a jamais été confirmé (3 renvois sans réponse, ou liaison coupée).
-
-**Ouvrir Discussion sur le Mac via le Pi.** Une fois le Mac et le Pi sur le même Wi-Fi, double-cliquer sur `scripts/pair-pi.command` dans le Finder. Le lanceur prépare le venv si nécessaire, cherche le Pi et démarre un nouvel appairage à chaque ouverture. Depuis le Terminal, on peut aussi préciser l'adresse du Pi.
-
-```sh
-./scripts/pair-pi.command --pi num-pi.local
-```
-
-Le lanceur peut démarrer avant d'ouvrir **Labo > Liaison > Discussion**. Pour un nouvel appairage, le Pi garde la demande en mémoire et affiche le code à l'ouverture de l'app si le Mac attend encore. Saisir le code dans la console du Mac. Discussion affiche le résultat, même si la demande s'est terminée pendant que l'app était fermée. Pour terminer la liaison depuis le Mac, saisir `/quit` ou appuyer sur Ctrl+C. L'essai complet de la pastille est **rouge → orange → vert → orange**. Voir [l'installation et les essais sur le Pi](docs/pi.md#7-sans-fil--calculatrice--pi--mac).
 
 **Mesurer la liaison** (Discussion ouverte sur la calculatrice) :
 ```bat
@@ -376,18 +375,45 @@ Le script (bibliothèque standard seulement, pas de PowerShell) télécharge le 
 
 ## 5. Installer sur la calculatrice
 
-Prérequis : le **bootloader Upsilon** est déjà installé sur la calculatrice.
+### Flasher NUM dans le slot A
 
-1. Compiler : `./scripts/build-device.sh` (ajouter `--push` pour l'envoyer aussi sur GitHub)
-2. Mettre la calculatrice en mode mise à jour : dans NUM, **Labo > Outils > Flash**, puis brancher le câble USB (l'écran « MODE MISE À JOUR » s'affiche ; Retour annule). **Brancher un PC n'ouvre plus ce mode tout seul** : la calculatrice charge et continue. Si NUM ne démarre plus : reset, puis dans le menu du bootloader **4** (Installer Mode) et **1** (« Flash Slots »). **Jamais pendant qu'Epsilon (slot B) tourne** : le bootloader verrouille alors le slot A, et un site NumWorks ouvert pourrait remplacer le bootloader par l'installation officielle (NUM disparaîtrait, peut-être pour de bon).
-3. Ouvrir le **webDFU de TI-Planet** dans **Chrome ou Edge** (Safari ne gère pas WebUSB).
-4. Sélectionner `builds/device/slotA/epsilon.A.bin` et le flasher dans le **slot A** (le slot A fait 4 Mo ; l'OS en occupe environ 1,2 Mo).
-5. **Ne pas toucher au slot B** (Epsilon 26.4.1 officiel).
-6. Fermer les autres pages qui peuvent parler à la calculatrice (ex. my.numworks.com), sinon le flash échoue.
+Cette procédure suppose que le **bootloader Upsilon** est déjà installé sur la **NumWorks N0110**. Le firmware du projet se place dans le **slot A**. Garde le bootloader et le slot B en place. [Menus et récupération Upsilon](docs/resets.md)
 
-Ne jamais débrancher la calculatrice pendant un flash. Si la calculatrice ne démarre plus : **6** + reset (mode de secours, vérifié sur la calculatrice), puis le webDFU de TI-Planet.
+1. Prends [`builds/device/slotA/epsilon.A.bin`](builds/device/slotA/epsilon.A.bin) dans le dépôt. Pour compiler tes modifications avant le flash, ouvre [`build-device.command`](scripts/build-device.command).
+2. Sur NUM, ouvre **Labo > Outils > Flash**. Pour installer NUM pour la première fois ou si le slot A ne démarre plus, fais un reset et choisis **4** (Installer Mode), puis **1** (Flash Slots) dans le menu Upsilon. Si Epsilon tourne, passe par ce menu pour déverrouiller le slot A.
+3. Branche la calculatrice directement au Mac avec un câble USB de données. Ferme les autres onglets WebUSB, dont `my.numworks.com`, et ouvre l'outil dans **Chrome ou Edge**. [WebDFU de TI-Planet](https://ti-planet.github.io/webdfu_numworks/)
+4. Choisis la famille **N0110/N0115/N0120** dans WebDFU, sélectionne `epsilon.A.bin` et flashe **uniquement le slot A**. Garde le câble branché jusqu'à la fin du flash.
+5. Fais un reset, puis choisis **1** dans le menu du bootloader pour démarrer NUM. [Active le Labo](#le-labo-apps-num) si nécessaire.
+
+Si le menu du bootloader devient inaccessible, garde **6** enfoncée pendant le reset, puis utilise la fonction de récupération de WebDFU. [Procédure de secours](docs/resets.md)
 
 Pour retrouver l'ancien comportement d'Upsilon (brancher un PC ouvre « calculatrice connectée » tout seul), compiler avec `NUM_USB_AUTO_DFU=1` (`build/config.mak`, désactivé par défaut).
+
+### Installer pi-sim sur le Raspberry Pi
+
+1. Si le Pi est déjà joignable en SSH, passe à l'étape 2. Pour une nouvelle microSD, choisis **Raspberry Pi OS Lite (64 bits)**, Bookworm ou plus récent, dans Raspberry Pi Imager. Choisis le nom du Pi et son compte, configure le Wi-Fi 2,4 GHz et active SSH. Démarre ensuite le Pi avec la microSD. [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html)
+2. Sur le Mac, ouvre [`scripts/deploy-pi.command`](scripts/deploy-pi.command) et saisis ton identifiant SSH, par exemple `num@num-pi.local`. Le compte choisi doit pouvoir utiliser `sudo` pour installer le service. Saisis les mots de passe SSH et sudo si le Terminal les demande. Depuis le Terminal, tu peux aussi donner directement ton identifiant.
+
+   ```sh
+   ./scripts/deploy-pi.command num@num-pi.local
+   ```
+
+3. Le lanceur installe `rsync` sur le Pi si nécessaire, copie `pi-sim` et active le service `num-link` au démarrage du Pi. Pour les mises à jour suivantes, relance le même fichier. Il compare le contenu et copie les fichiers nouveaux ou modifiés. Le code mis à jour entraîne un redémarrage du service. Un changement de l'installateur ou des dépendances relance l'installation. Tes vidéos, tes réglages et ton venv restent en place. [Guide détaillé du Pi](docs/pi.md)
+4. Branche l'alimentation du Pi sur **PWR IN**. Branche la calculatrice au port **USB** du Pi avec l'adaptateur OTG et un câble de données. Sur NUM, ouvre **Labo > Liaison > Discussion** et attends la pastille **orange** pour vérifier la liaison USB. [Ports du Raspberry Pi Zero 2 W](https://www.raspberrypi.com/documentation/computers/zero.html)
+
+### Appairer le Mac et tester Discussion
+
+1. Mets le Mac et le Pi sur le même Wi-Fi. Double-clique sur [`scripts/pair-pi.command`](scripts/pair-pi.command) dans le Finder. Un nouvel appairage démarre à chaque ouverture.
+2. Sur la calcu, ouvre **Labo > Liaison > Discussion**. Le Pi garde la demande en mémoire si l'app est encore fermée. Le code à quatre chiffres apparaît dans le fil de Discussion tant que la demande est active. Saisis-le dans la fenêtre ouverte par le lanceur. Si la demande a expiré, relance le fichier.
+3. Quand la pastille devient **verte**, envoie un message depuis le Mac et réponds sur la calculatrice avec **EXE**. Pour fermer la session du Mac, utilise `/quit` ou Ctrl+C. Si le Pi répond toujours par USB, la pastille redevient **orange**. Une pastille **rouge** indique qu'aucune liaison NUM Link ne répond.
+
+Si le Mac ne trouve pas le Pi automatiquement, précise son nom d'hôte ou son adresse IP depuis le Terminal.
+
+```sh
+./scripts/pair-pi.command --pi num-pi.local
+```
+
+Pour les autres commandes et les essais Bluetooth, voir [les essais sans fil](docs/pi.md#7-sans-fil--calculatrice--pi--mac).
 
 ---
 
@@ -443,6 +469,7 @@ Ajouter un nouveau mode de liaison = implémenter l'interface de `transport.h`.
 | récupérer le travail de l'autre | `git pull` |
 | annuler les modifs d'un fichier | `git restore chemin/du/fichier` |
 | tester une idée sans risque | `git switch -c essai` (retour : `git switch upsilon-dev`) |
+| ajouter le dépôt d'origine d'Upsilon | `git remote add upstream https://github.com/UpsilonNumworks/Upsilon.git` |
 | récupérer les nouveautés d'Upsilon officiel | `git fetch upstream && git merge upstream/upsilon-dev && git push` |
 
 Remotes :
@@ -459,15 +486,20 @@ Branche principale : `upsilon-dev`.
 
 | Problème | Solution |
 |---|---|
-| `No module named lz4` (ou pypng, stringcase) | `source .venv/bin/activate` oublié |
-| `arm-none-eabi-gcc: command not found` | fermer et rouvrir le terminal (PATH Homebrew) |
+| `No module named lz4` (ou pypng, stringcase) pendant la compilation | ouvrir `build-device.command` pour préparer le venv du build. Pour le simulateur, vérifier les [dépendances de compilation](#simulateur-macos) |
+| `arm-none-eabi-gcc: command not found` ou outils de compilation manquants | vérifier l'installation du compilateur ARM, de `pkgconf`, de FreeType et de libpng. Depuis le Terminal, vérifier que les outils Homebrew sont dans le `PATH`. Voir [les prérequis](#prérequis-selon-lusage) |
 | erreurs de compilation bizarres après un `git pull` ou une grosse modif | `make clean` (ou `make PLATFORM=simulator clean`) puis recompiler |
+| erreur Python après déplacement du dossier NUM | renommer le venv concerné, `.venv` à la racine pour le build ou `tools/pi-sim/.venv` pour la liaison, puis relancer son lanceur pour le recréer |
 | `error: externally-managed-environment` avec pip | installer les paquets **dans** le venv, pas avec le pip système |
 | `git push` rejeté | `git pull` puis `git push` |
 | sous-modules vides après un clone | `git submodule update --init --recursive` |
 | le flash échoue | fermer my.numworks.com et les autres onglets WebUSB, utiliser Chrome/Edge |
 | le flash du slot A échoue alors qu'Epsilon tourne | normal : le slot A est verrouillé ; reset, puis dans le menu **4** et **1** |
 | écran noir, plus de menu au reset | **6** + reset (mode de secours) puis récupération TI-Planet ; voir [docs/resets.md](docs/resets.md) |
+| `deploy-pi.command` ne trouve pas le Pi | vérifier que SSH est activé et que le Mac et le Pi sont sur le même réseau. Réessayer avec l'adresse IP du Pi et l'utilisateur choisi dans Imager |
+| pastille rouge avec la calculatrice branchée au Pi | avec Discussion ouverte, vérifier dans `lsusb` sur le Pi la présence de `0483:c4a7`. Si le périphérique manque, rebrancher le câble de données sur le port **USB** avec l'adaptateur OTG |
+| le Mac annonce que le Wi-Fi est connecté au Pi, mais les messages ne partent pas | ouvrir Discussion sur la calculatrice et attendre que NUM Link établisse la liaison avec elle. Le terminal affiche alors aussi `connecté à « NUM »` |
+| le code d'appairage a expiré | attendre la pastille orange, puis rouvrir `pair-pi.command` pour obtenir un nouveau code |
 | `builds/` vide après une compilation réussie | vérifier où le build a été généré : `ls -R output/release \| head -50` |
 
 ---
