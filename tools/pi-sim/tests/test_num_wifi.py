@@ -125,3 +125,171 @@ def test_changes_need_root(capsys, monkeypatch):
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     assert num_wifi.main(["--json", "creer"]) == 1
     assert "sudo" in capsys.readouterr().out
+
+
+class FakeNetworkManager:
+    """nmcli et iw imités : profils (chargés depuis les fichiers écrits par
+    num-wifi), réseaux visibles, pays. passwords : mot de passe attendu par
+    réseau (un profil ne monte que s'il a le bon)."""
+
+    def __init__(self, tmp_path):
+        self.dir = tmp_path / "connections"
+        self.dir.mkdir()
+        self.profiles = {}          # uuid -> dict(id, ssid, mode, psk, path, device)
+        self.visible = {}           # ssid -> sécurité ("" : ouvert)
+        self.passwords = {}
+        self.country = "00"
+        self.commands = []
+
+    def add(self, ident, ssid, psk="", mode="infrastructure", uuid_=None, active=False):
+        uuid_ = uuid_ or f"uuid-{len(self.profiles)}"
+        self.profiles[uuid_] = {"id": ident, "ssid": ssid, "mode": mode, "psk": psk, "path": None,
+                                "device": "wlan0" if active else ""}
+        return uuid_
+
+    @staticmethod
+    def _escape(text):
+        return text.replace("\\", "\\\\").replace(":", "\\:")
+
+    def _load(self, path):
+        values, section = {}, ""
+        for line in open(path, encoding="utf-8").read().splitlines():
+            if line.startswith("["):
+                section = line.strip("[]")
+            elif "=" in line:
+                key, value = line.split("=", 1)
+                values[f"{section}.{key}"] = value
+        ssid = bytes(int(b) for b in values["wifi.ssid"].split(";") if b).decode()
+        uuid_ = values["connection.uuid"]
+        old = self.profiles.get(uuid_, {})
+        self.profiles[uuid_] = {"id": values["connection.id"], "ssid": ssid, "mode": values["wifi.mode"],
+                                "psk": values.get("wifi-security.psk", ""), "path": path,
+                                "device": old.get("device", ""), "values": values}
+
+    def run(self, argv, timeout=40):
+        self.commands.append(argv)
+        ok = subprocess.CompletedProcess(argv, 0, "", "")
+
+        def fail(message):
+            return subprocess.CompletedProcess(argv, 1, "", f"Error: {message}\n")
+        if argv[:3] == ["iw", "reg", "get"]:
+            return subprocess.CompletedProcess(argv, 0, f"global\ncountry {self.country}: DFS-ETSI\n", "")
+        if argv[:3] == ["iw", "reg", "set"]:
+            self.country = argv[3]
+            return ok
+        if argv[0] != "nmcli":
+            return fail("inconnu")
+        args = argv[1:]
+        if args[:2] == ["--wait", args[1]] and args[0] == "--wait":
+            args = args[2:]
+        if args == ["-t", "-f", "DEVICE,TYPE", "device"]:
+            return subprocess.CompletedProcess(argv, 0, "wlan0:wifi\nlo:loopback\n", "")
+        if args == ["-t", "-f", "NAME,UUID,TYPE,DEVICE", "connection", "show"]:
+            out = "".join(f"{self._escape(p['id'])}:{u}:802-11-wireless:{p['device']}\n"
+                          for u, p in self.profiles.items())
+            return subprocess.CompletedProcess(argv, 0, out + "Wired:w1:802-3-ethernet:\n", "")
+        if args[:2] == ["-t", "-f"] and args[3:5] == ["connection", "show"] and args[5] == "uuid":
+            profile = self.profiles.get(args[6])
+            if profile is None:
+                return fail("no such connection")
+            out = (f"802-11-wireless.ssid:{self._escape(profile['ssid'])}\n"
+                   f"802-11-wireless.mode:{profile['mode']}\n")
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        if args[:2] == ["connection", "load"]:
+            self._load(args[2])
+            return ok
+        if args[:3] == ["connection", "up", "uuid"]:
+            profile = self.profiles.get(args[3])
+            if profile is None:
+                return fail("unknown connection")
+            if profile["mode"] != "ap":
+                if profile["ssid"] not in self.visible:
+                    return fail("No network with SSID found")
+                if self.visible[profile["ssid"]] and profile["psk"] != self.passwords.get(profile["ssid"]):
+                    return fail("Secrets were required, but not provided")
+            for other in self.profiles.values():
+                other["device"] = ""
+            profile["device"] = "wlan0"
+            return ok
+        if args[:3] == ["connection", "delete", "uuid"]:
+            profile = self.profiles.pop(args[3], None)
+            if profile and profile["path"] and os.path.exists(profile["path"]):
+                os.unlink(profile["path"])
+            return ok if profile else fail("unknown")
+        if args[:3] == ["device", "wifi", "rescan"]:
+            return ok
+        if args[:2] == ["-t", "-f"] and args[3:6] == ["device", "wifi", "list"]:
+            active = {p["ssid"] for p in self.profiles.values() if p["device"]}
+            out = "".join(f"{'*' if s in active else ' '}:{self._escape(s)}:70:{sec}\n"
+                          for s, sec in self.visible.items())
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        if args[:2] == ["-t", "-f"] and args[3:5] == ["device", "show"]:
+            return subprocess.CompletedProcess(argv, 0, "IP4.ADDRESS[1]:192.168.1.50/24\n", "")
+        return fail(f"non imité : {args}")
+
+
+@pytest.fixture
+def nm(tmp_path, monkeypatch):
+    fake = FakeNetworkManager(tmp_path)
+    monkeypatch.setattr(num_wifi, "_run", fake.run)
+    monkeypatch.setattr(num_wifi, "CONNECTIONS_DIR", str(fake.dir))
+    monkeypatch.setattr(num_wifi, "SECRET_FILE", str(tmp_path / "point-acces"))
+    monkeypatch.setattr(num_wifi, "COUNTRY_FILE", str(tmp_path / "pays"))
+    monkeypatch.setattr(num_wifi, "CHANNEL_FILE", str(tmp_path / "canal"))
+    monkeypatch.setattr(num_wifi, "unique_name", lambda root="/": "NUM-5B12")
+    monkeypatch.setattr(num_wifi.time, "sleep", lambda s: None)
+    monkeypatch.setattr(num_wifi, "keyfile_path",
+                        lambda ident, directory=None: str(fake.dir / ("num-" + "".join(
+                            c if c.isalnum() else "_" for c in ident) + ".nmconnection")))
+    return fake
+
+
+def test_access_point_fixed_settings_kept_uuid_and_country(nm):
+    first = num_wifi.create()
+    assert nm.country == "FR" and first["pays"] == "FR" and first["canal"] == 6
+    # Le pays est réglé avant de démarrer le point d'accès
+    order = [c[:3] for c in nm.commands]
+    assert order.index(["iw", "reg", "set"]) < next(i for i, c in enumerate(nm.commands) if "up" in c)
+    (ident, profile), = nm.profiles.items()
+    values = profile["values"]
+    assert values["wifi.mode"] == "ap" and values["wifi.channel"] == "6" and values["wifi.band"] == "bg"
+    assert values["wifi-security.key-mgmt"] == "wpa-psk" and values["wifi-security.proto"] == "rsn"
+    assert values["wifi-security.pairwise"] == "ccmp" and values["wifi-security.group"] == "ccmp"
+    assert values["wifi-security.pmf"] == "1"
+    assert profile["psk"] == first["mot_de_passe"] and profile["device"] == "wlan0"
+    # Recréé : même UUID, réglages réécrits (une modification à la main ne survit pas)
+    profile["values"]["wifi.channel"] = "0"
+    second = num_wifi.create(keep=True)
+    assert list(nm.profiles) == [ident] and nm.profiles[ident]["values"]["wifi.channel"] == "6"
+    assert second["mot_de_passe"] == first["mot_de_passe"]
+    third = num_wifi.create()
+    assert third["mot_de_passe"] != first["mot_de_passe"] and list(nm.profiles) == [ident]
+
+
+def test_access_point_channel_and_country_files(nm, tmp_path):
+    (tmp_path / "canal").write_text("11\n")
+    (tmp_path / "pays").write_text("BE\n")
+    result = num_wifi.create()
+    assert result["canal"] == 11 and nm.country == "BE"
+    assert next(iter(nm.profiles.values()))["values"]["wifi.channel"] == "11"
+    (tmp_path / "canal").write_text("13\n")                 # refusé : on garde 6
+    assert num_wifi.ap_channel() == 6
+    with pytest.raises(num_wifi.WifiError):
+        num_wifi.ap_keyfile("NUM-1", "abcdefghjkmn", "wlan0", channel=13)
+
+
+def test_access_point_diagnostic_lists_problems(nm, monkeypatch):
+    def fake_profile(*args, timeout=40):
+        out = ("802-11-wireless.mode:ap\n802-11-wireless.band:bg\n802-11-wireless.channel:0\n"
+               "802-11-wireless-security.key-mgmt:wpa-psk\n802-11-wireless-security.proto:rsn\n"
+               "802-11-wireless-security.pairwise:ccmp\n802-11-wireless-security.group:ccmp\n"
+               "802-11-wireless-security.pmf:0\n")
+        if "802-11-wireless.mode,802-11-wireless.band" in ",".join(args):
+            return subprocess.CompletedProcess(args, 0, out, "")
+        return num_wifi.nmcli_result.__wrapped__(*args, timeout=timeout)
+    real = num_wifi.nmcli_result
+    fake_profile.__wrapped__ = real
+    monkeypatch.setattr(num_wifi, "nmcli_result", fake_profile)
+    report = num_wifi.diagnostic()
+    text = "\n".join(report["problemes"])
+    assert "pays 00" in text and "canal 0" in text and "PMF 0" in text

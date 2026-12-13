@@ -10,6 +10,7 @@
     num-wifi connus                    réseaux mémorisés
     num-wifi nom                       nom unique du Pi (NUM-xxxx, d'après le numéro de série)
     num-wifi auto [--attente S]        au démarrage : point d'accès si aucun réseau connu en S s
+    num-wifi diagnostic                point d'accès : pays, canal, sécurité, journal (Mac ou iPhone refusé)
 
     --json        réponses en JSON (service num-link : onglet Sans-fil du Labo)
     --stdin       connecter : mot de passe lu sur l'entrée standard (une ligne)
@@ -43,6 +44,18 @@ CONNECTIONS_DIR = "/etc/NetworkManager/system-connections"
 PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"   # sans l, i, o, 0, 1 : se lit sur l'écran
 PASSWORD_LENGTH = 12
 UP_TIMEOUT = 30
+# Point d'accès compatible macOS et iOS (docs/sans-fil.md §6) : canal fixe
+# 1, 6 ou 11 (le canal « auto » de NetworkManager tombait parfois sur 12 ou
+# 13, en écoute seule pour le pays WORLD), WPA2-PSK CCMP seulement, PMF
+# coupée (le micrologiciel brcmfmac du Pi Zero 2 W annonçait la PMF
+# « facultative » sans la gérer : Mac et iPhone voyaient le réseau mais
+# n'arrivaient pas à s'y associer), pays réglé avant de démarrer
+AP_CHANNELS = (1, 6, 11)
+AP_CHANNEL = 6
+COUNTRY = "FR"
+COUNTRY_FILE = "/etc/num-link/pays"     # autre pays : deux lettres (ex. BE, CH)
+CHANNEL_FILE = "/etc/num-link/canal"    # autre canal : 1 ou 11
+PMF_DISABLE = 1                         # 802-11-wireless-security.pmf : 0 défaut, 1 coupée, 2 facultative, 3 exigée
 
 
 class WifiError(Exception):
@@ -123,13 +136,22 @@ def split_terse(line):
     return fields
 
 
-def nmcli(*args, check=True, timeout=40):
+def _run(argv, timeout=40):
+    """Commande du système (remplacée dans les tests)."""
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+
+
+def nmcli_result(*args, timeout=40):
     try:
-        result = subprocess.run(["nmcli"] + list(args), capture_output=True, text=True, timeout=timeout)
+        return _run(["nmcli"] + list(args), timeout=timeout)
     except FileNotFoundError:
         raise WifiError("NetworkManager (nmcli) absent")
     except subprocess.TimeoutExpired:
         raise WifiError("nmcli ne répond pas")
+
+
+def nmcli(*args, check=True, timeout=40):
+    result = nmcli_result(*args, timeout=timeout)
     if check and result.returncode != 0:
         raise WifiError((result.stderr or result.stdout).strip().splitlines()[-1] if (result.stderr or result.stdout)
                         else f"nmcli {args[0]} : erreur {result.returncode}")
@@ -216,14 +238,64 @@ def client_keyfile(ssid, password, ident=None):
     return "\n".join(lines)
 
 
-def ap_keyfile(name, password, interface, ident=None):
+def ap_keyfile(name, password, interface, ident=None, channel=AP_CHANNEL):
+    """Profil du point d'accès, réécrit en entier à chaque création : les
+    réglages viennent toujours d'ici (canal fixe, PMF coupée, WPA2 CCMP)."""
+    if channel not in AP_CHANNELS:
+        raise WifiError(f"canal {channel} : 1, 6 ou 11")
     ident = ident or str(uuid.uuid4())
     return "\n".join([
         "[connection]", f"id={AP_CONNECTION}", f"uuid={ident}", "type=wifi", f"interface-name={interface}",
-        "autoconnect=false", "", "[wifi]", "mode=ap", "band=bg", f"ssid={ssid_bytes(name)}", "powersave=2", "",
-        "[wifi-security]", "key-mgmt=wpa-psk", "proto=rsn", "pairwise=ccmp", "group=ccmp",
+        "autoconnect=false", "", "[wifi]", "mode=ap", "band=bg", f"channel={channel}", "hidden=false",
+        f"ssid={ssid_bytes(name)}", "powersave=2", "",
+        "[wifi-security]", "key-mgmt=wpa-psk", "proto=rsn", "pairwise=ccmp", "group=ccmp", f"pmf={PMF_DISABLE}",
         f"psk={_keyfile_escape(password)}", "",
         "[ipv4]", "method=shared", f"address1={AP_ADDRESS}/24", "", "[ipv6]", "method=ignore", ""])
+
+
+def _setting_file(path, valid, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = f.read().strip()
+    except OSError:
+        return default
+    return value if valid(value) else default
+
+
+def country():
+    """Pays du Wi-Fi : FR, sinon celui de /etc/num-link/pays."""
+    return _setting_file(COUNTRY_FILE, lambda v: re.fullmatch(r"[A-Z]{2}", v) is not None, COUNTRY)
+
+
+def ap_channel():
+    return int(_setting_file(CHANNEL_FILE, lambda v: v in ("1", "6", "11"), str(AP_CHANNEL)))
+
+
+def regulatory_country():
+    """Pays appliqué par le noyau (« iw reg get ») : FR, 00 (WORLD)… ou None."""
+    try:
+        out = _run(["iw", "reg", "get"], timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"country ([0-9A-Z]{2})", out)
+    return match.group(1) if match else None
+
+
+def set_country(code=None):
+    """Pays réglé avant de démarrer le point d'accès (sinon WORLD : canaux 12
+    et 13 en écoute seule, puissance réduite). Rend le pays obtenu."""
+    code = code or country()
+    if regulatory_country() == code:
+        return code
+    try:
+        _run(["iw", "reg", "set", code], timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return regulatory_country()
+    for _ in range(10):
+        if regulatory_country() == code:
+            return code
+        time.sleep(0.2)
+    return regulatory_country()
 
 
 def keyfile_path(connection_id, directory=CONNECTIONS_DIR):
@@ -326,20 +398,79 @@ def ap_password(keep=True):
 
 
 def create(keep=False):
-    """Point d'accès NUM-xxxx (WPA2), adresse 10.42.0.1 ; NetworkManager
-    donne les adresses aux clients. mDNS (avahi) y répond : le Mac
-    (pisim pair) et un autre Pi trouvent le Pi sans réglage."""
+    """Point d'accès NUM-xxxx (WPA2-PSK CCMP, PMF coupée, canal fixe),
+    adresse 10.42.0.1 ; NetworkManager donne les adresses aux clients. mDNS
+    (avahi) y répond : le Mac (pisim pair) et un autre Pi trouvent le Pi
+    sans réglage. Le profil garde son UUID d'une création à l'autre et ses
+    réglages sont toujours réécrits ici."""
     interface = wifi_interface()
     name = unique_name()
     password = ap_password(keep=keep)
-    for existing, ident, _ in wifi_connections():
-        if existing == AP_CONNECTION:
-            nmcli("connection", "delete", "uuid", ident, check=False)
+    applied = set_country()
+    existing = [ident for connection, ident, _ in wifi_connections() if connection == AP_CONNECTION]
+    ident = existing[0] if existing else str(uuid.uuid4())
+    for other in existing[1:]:
+        nmcli("connection", "delete", "uuid", other, check=False)
     path = keyfile_path(AP_CONNECTION)
-    write_secret_file(path, ap_keyfile(name, password, interface))
+    channel = ap_channel()
+    write_secret_file(path, ap_keyfile(name, password, interface, ident=ident, channel=channel))
     nmcli("connection", "load", path)
-    nmcli("--wait", str(UP_TIMEOUT), "connection", "up", "id", AP_CONNECTION)
-    return {"mode": "point d'accès", "reseau": name, "mot_de_passe": password, "adresse": AP_ADDRESS}
+    nmcli("--wait", str(UP_TIMEOUT), "connection", "up", "uuid", ident)
+    result = {"mode": "point d'accès", "reseau": name, "mot_de_passe": password, "adresse": AP_ADDRESS,
+              "canal": channel, "pays": applied or "?"}
+    if applied != country():
+        result["attention"] = (f"pays {applied or '?'} au lieu de {country()} : "
+                               f"sudo iw reg set {country()} (voir num-wifi diagnostic)")
+    return result
+
+
+def diagnostic():
+    """Ce qu'il faut regarder quand un Mac ou un iPhone voit le réseau du Pi
+    sans pouvoir s'y connecter (docs/sans-fil.md §6)."""
+    report = {"pays_voulu": country(), "pays": regulatory_country(), "canal_voulu": ap_channel()}
+    fields = ("802-11-wireless.mode,802-11-wireless.band,802-11-wireless.channel,"
+              "802-11-wireless-security.key-mgmt,802-11-wireless-security.proto,"
+              "802-11-wireless-security.pairwise,802-11-wireless-security.group,802-11-wireless-security.pmf")
+    profile = nmcli_result("-t", "-f", fields, "connection", "show", "id", AP_CONNECTION, timeout=10)
+    report["profil"] = {key.split(".", 1)[1]: value for key, value in
+                        (line.split(":", 1) for line in profile.stdout.splitlines() if ":" in line)} \
+        if profile.returncode == 0 else None
+    try:
+        interface = wifi_interface()
+        info = _run(["iw", "dev", interface, "info"], timeout=5).stdout
+        report["interface"] = {"nom": interface,
+                               "type": (re.search(r"type (\w+)", info) or [None, None])[1],
+                               "canal": (re.search(r"channel (\d+)", info) or [None, None])[1],
+                               "puissance": (re.search(r"txpower ([\d.]+ dBm)", info) or [None, None])[1]}
+        report["clients"] = ap_clients(interface)
+    except (WifiError, OSError, subprocess.TimeoutExpired) as error:
+        report["interface"] = {"erreur": str(error)}
+    try:
+        journal = _run(["journalctl", "-u", "NetworkManager", "-u", "wpa_supplicant", "-b", "-n", "400",
+                        "--no-pager", "-o", "short"], timeout=10).stdout.splitlines()
+        wanted = re.compile(r"assoc|auth|AP-|deauth|handshake|4-Way|STA|country|regdom|NUM-secours", re.I)
+        report["journal"] = [line for line in journal if wanted.search(line)][-25:]
+    except (OSError, subprocess.TimeoutExpired):
+        report["journal"] = []
+    problems = []
+    if report["pays"] != report["pays_voulu"]:
+        problems.append(f"pays {report['pays'] or '?'} (voulu {report['pays_voulu']}) : sudo iw reg set "
+                        f"{report['pays_voulu']}, puis sudo num-wifi creer --garder")
+    settings = report["profil"] or {}
+    if report["profil"] is None:
+        problems.append("pas de profil NUM-secours : sudo num-wifi creer")
+    else:
+        if settings.get("channel") not in ("1", "6", "11"):
+            problems.append(f"canal {settings.get('channel')} : recréer (sudo num-wifi creer --garder)")
+        if settings.get("pmf") not in ("1", "disable"):
+            problems.append(f"PMF {settings.get('pmf')} : recréer (sudo num-wifi creer --garder)")
+        if settings.get("key-mgmt") != "wpa-psk" or settings.get("pairwise") != "ccmp":
+            problems.append("sécurité différente de WPA2-PSK CCMP : recréer (sudo num-wifi creer --garder)")
+    interface = report.get("interface") or {}
+    if report["profil"] is not None and interface.get("type") not in (None, "AP"):
+        problems.append(f"interface en mode {interface.get('type')}, pas AP : point d'accès arrêté ?")
+    report["problemes"] = problems
+    return report
 
 
 def stop():
@@ -430,6 +561,10 @@ def show(command, result):
     elif command in ("creer", "auto") and result.get("mode") == "point d'accès":
         print(f"réseau « {result['reseau']} » créé ; mot de passe : {result['mot_de_passe']}")
         print(f"adresse du Pi sur ce réseau : {result['adresse']} ({hostname_for(result['reseau'])}.local)")
+        if result.get("canal"):
+            print(f"canal {result['canal']}, pays {result.get('pays', '?')}, WPA2-PSK (CCMP), PMF coupée")
+        if result.get("attention"):
+            print("attention : " + result["attention"])
     elif command == "auto":
         print(f"réseau connu joint : « {result['reseau']} »")
     elif command == "arreter":
@@ -443,6 +578,25 @@ def show(command, result):
         print(f"« {result['oublie']} » oublié")
     elif command == "nom":
         print(result["nom"])
+    elif command == "diagnostic":
+        print(f"pays : {result['pays'] or '?'} (voulu {result['pays_voulu']})")
+        profile = result["profil"]
+        if profile is None:
+            print("profil NUM-secours : absent")
+        else:
+            print("profil NUM-secours : " + ", ".join(f"{k}={v}" for k, v in profile.items()))
+        interface = result.get("interface") or {}
+        print("interface : " + ", ".join(f"{k} {v}" for k, v in interface.items() if v is not None)
+              + (f", {result['clients']} appareil(s) associé(s)" if result.get("clients") is not None else ""))
+        print("journal (NetworkManager, wpa_supplicant) :")
+        for line in result["journal"] or ["  (rien d'utile)"]:
+            print("  " + line)
+        if result["problemes"]:
+            print("à corriger :")
+            for problem in result["problemes"]:
+                print("  - " + problem)
+        else:
+            print("réglages du point d'accès : OK (si le Mac refuse encore : docs/sans-fil.md §6)")
 
 
 def read_password(from_stdin):
@@ -468,6 +622,7 @@ def build_parser():
     sub.add_parser("etat", help="mode, réseau, adresse")
     sub.add_parser("connus", help="réseaux mémorisés")
     sub.add_parser("nom", help="nom unique du Pi")
+    sub.add_parser("diagnostic", help="point d'accès : pays, canal, sécurité, journal")
     starting = sub.add_parser("auto", help="au démarrage : point d'accès si aucun réseau connu")
     starting.add_argument("--attente", type=float, default=float(os.environ.get("ATTENTE", "45")))
     return parser
@@ -494,6 +649,8 @@ def main(argv=None):
             result = {"nom": unique_name()}
         elif args.command == "connus":
             result = known()
+        elif args.command == "diagnostic":
+            result = diagnostic()
         else:
             result = auto(args.attente)
     except WifiError as error:

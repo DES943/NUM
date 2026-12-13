@@ -330,6 +330,23 @@ if [ -d /etc/NetworkManager/conf.d ]; then
         ( umask 077; tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 12 > /etc/num-link/point-acces )
     fi
     chmod 600 /etc/num-link/point-acces
+    # Pays du Wi-Fi (FR, ou /etc/num-link/pays) dès le démarrage : sinon le
+    # noyau reste en WORLD (canaux 12-13 en écoute seule, puissance réduite)
+    # et macOS ou iOS peuvent refuser le réseau du Pi. num-wifi creer le
+    # règle aussi juste avant de démarrer le point d'accès.
+    COUNTRY=$(cat /etc/num-link/pays 2>/dev/null | tr -cd 'A-Z' | head -c 2)
+    [ ${#COUNTRY} -eq 2 ] || COUNTRY=FR
+    REGDOM=/etc/modprobe.d/num-wifi-pays.conf
+    if ! grep -qs "ieee80211_regdom=$COUNTRY" "$REGDOM"; then
+        printf '%s\n' "# NUM : pays du Wi-Fi (install-pi.sh)" "options cfg80211 ieee80211_regdom=$COUNTRY" > "$REGDOM"
+        note "Wi-Fi : pays $COUNTRY au démarrage ($REGDOM)"
+    fi
+    if command -v raspi-config >/dev/null 2>&1 && ! grep -qs "cfg80211.ieee80211_regdom=$COUNTRY" \
+            /boot/firmware/cmdline.txt /boot/cmdline.txt; then
+        raspi-config nonint do_wifi_country "$COUNTRY" >/dev/null 2>&1 || true
+    fi
+    iw reg set "$COUNTRY" 2>/dev/null || true
+    echo "pays du Wi-Fi : $(iw reg get 2>/dev/null | sed -n 's/^country \([0-9A-Z]*\).*/\1/p' | head -1) (voulu $COUNTRY)"
     install -m 644 "$DIR/pi/num-wifi-secours.service" /etc/systemd/system/num-wifi-secours.service
     systemctl daemon-reload
     systemctl enable num-wifi-secours.service
