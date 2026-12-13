@@ -25,6 +25,7 @@ Maintenant :
 
 import math
 import os
+import sys
 import time
 
 from .video import (FORMATS, LAST_OF_IMAGE, IMAGE_EXTENSIONS, PilConverter, Tiler, VideoError, _fit, _pil,
@@ -52,11 +53,88 @@ def default_workers() -> int:
     vite qu'un (160x120-16bits : 31,1 i/s contre 44,6 ; palette : 28,8
     contre 35,0) : un seul décodeur matériel, 512 Mo et une seule voie
     mémoire pour 4 cœurs, et le processus principal qui envoie en USB.
-    `pisim selftest` vérifie ce choix sur la machine."""
+    `pisim selftest` mesure les modes sur la machine (0 : conversion
+    directe dans le processus principal, 1, 2 processus) et retient le
+    meilleur (calibration, P8) : il sert ensuite par défaut, service
+    compris. PISIM_WORKERS l'impose."""
+    forced = os.environ.get("PISIM_WORKERS")
+    if forced and forced.isdigit():
+        return int(forced)
     from . import meter
+    pi = os.environ.get("PISIM_PROFIL") == "pi" or meter.low_memory_machine()
+    calibrated = load_calibration() if pi else None
+    if calibrated is not None:
+        return calibrated["workers"]
     if meter.low_memory_machine():
         return 1
     return max(1, min(3, (os.cpu_count() or 1) - 1))
+
+
+# --- Calibration : le mode de conversion le plus rapide sur cette machine ---
+
+CALIBRATION_VERSION = 1
+# La conversion directe (dans le processus principal) partage le GIL avec
+# l'envoi USB : elle n'est retenue que si elle va nettement plus vite
+DIRECT_MARGIN = 1.15
+
+
+def calibration_path() -> str:
+    folder = os.environ.get("PISIM_CALIBRATION_DIR") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "pisim")
+    return os.path.join(folder, "calibration.json")
+
+
+def machine_key() -> str:
+    """La calibration ne vaut que pour cette machine et ce Python."""
+    import platform
+    from . import meter
+    total = meter.total_memory() or 0
+    return (f"{platform.node()}|{platform.machine()}|{os.cpu_count()}|{total // (64 << 20)}|"
+            f"{sys.version_info.major}.{sys.version_info.minor}")
+
+
+def best_workers(rates: dict) -> int:
+    """rates : {processus: images/s} (0 : direct). Le plus rapide, mais un
+    mode à processus s'il atteint 1 / DIRECT_MARGIN de la conversion directe."""
+    best = max(rates, key=rates.get)
+    if best == 0:
+        pooled = {n: r for n, r in rates.items() if n > 0}
+        if pooled:
+            n = max(pooled, key=pooled.get)
+            if pooled[n] * DIRECT_MARGIN >= rates[0]:
+                return n
+    return best
+
+
+def load_calibration():
+    import json
+    try:
+        with open(calibration_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if data.get("version") != CALIBRATION_VERSION or data.get("machine") != machine_key():
+        return None
+    workers = data.get("workers")
+    return data if isinstance(workers, int) and 0 <= workers <= 8 else None
+
+
+def save_calibration(workers: int, rates: dict, name: str) -> str:
+    import json
+    path = calibration_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {"version": CALIBRATION_VERSION, "machine": machine_key(), "workers": workers, "format": name,
+            "rates": {str(n): round(r, 1) for n, r in rates.items()}, "date": time.strftime("%Y-%m-%d %H:%M")}
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(temporary, path)
+    return path
+
+
+def describe_workers(workers: int) -> str:
+    return "conversion directe (processus principal)" if workers == 0 else (
+        f"{workers} processus de conversion")
 
 
 # Lissage d'une source tramée (GIF « bayer » ou Floyd-Steinberg) : la trame
@@ -345,15 +423,16 @@ class KeyframeProbe:
         self.container.close()
 
 
-def plan_chunk(n0, fps, last_n, gop_start, next_key):
+def plan_chunk(n0, fps, last_n, gop_start, next_key, min_seconds=CHUNK_SECONDS):
     """(n1, début du groupe d'images de n1) du morceau qui commence à n0 :
-    jusqu'à la première image clé à CHUNK_SECONDS au moins (next_key(t),
-    None après la dernière), coupé à MAX_CHUNK_SECONDS si elle est plus
-    loin et que le décodage depuis gop_start (s) reste raisonnable."""
-    key = next_key(n0 / fps + CHUNK_SECONDS)
+    jusqu'à la première image clé à min_seconds au moins (next_key(t),
+    None après la dernière), coupé à MAX_CHUNK_SECONDS (ou min_seconds s'il
+    est plus grand) si elle est plus loin et que le décodage depuis
+    gop_start (s) reste raisonnable."""
+    key = next_key(n0 / fps + min_seconds)
     n_key = first_frame_at(key, fps) if key is not None else last_n
     n_key = max(n_key, n0 + 1)
-    cut = n0 + max(1, int(round(MAX_CHUNK_SECONDS * fps)))
+    cut = n0 + max(1, int(round(max(MAX_CHUNK_SECONDS, min_seconds) * fps)))
     if n_key > cut and cut < last_n and n0 / fps - gop_start <= MAX_GOP_DECODE_SECONDS:
         return cut, gop_start
     return n_key, (key if key is not None else gop_start)
@@ -388,7 +467,14 @@ def convert_chunk(job: dict, emit=None, stop=None) -> dict:
     selector = None
     codec = None
     try:
-        codec = choose_decoder(job["path"], av, stream) if job.get("hardware", True) else None
+        if not job.get("hardware", True):
+            codec = None
+        elif "decoder" in job:
+            # Choix déjà fait par un morceau précédent : pas de nouvel essai
+            # du décodeur matériel dans ce processus (P8 : ~0,3 s sur le Pi)
+            codec = job["decoder"]
+        else:
+            codec = choose_decoder(job["path"], av, stream)
         if n0 > 0:
             container.seek(int(n0 / fps * 1_000_000))    # image clé qui précède
         frames = hardware_frames(av, container, stream, codec) if codec is not None else None
@@ -500,10 +586,49 @@ def worker_init():
     priority.lower_process()
 
 
+# Modules chargés une fois par le serveur de processus (forkserver, Linux) :
+# un processus de conversion neuf ou recyclé (max_tasks_per_child) en hérite
+# au lieu de les réimporter (Pi Zero 2 W : 1 à 3 s par processus, P8)
+PRELOAD = ["pisim.fastconv", "pisim.convert", "pisim.video", "av", "numpy", "PIL.Image", "lz4.block"]
+
+
+def pool_context(method=None):
+    """Contexte multiprocessing des processus de conversion : forkserver
+    avec PRELOAD sous Linux (démarrage en quelques ms), spawn ailleurs
+    (macOS, Windows). PISIM_DEMARRAGE=spawn|forkserver|fork pour comparer."""
+    import multiprocessing
+    method = method or os.environ.get("PISIM_DEMARRAGE") or (
+        "forkserver" if sys.platform.startswith("linux") else "spawn")
+    if method not in multiprocessing.get_all_start_methods():
+        method = "spawn"
+    context = multiprocessing.get_context(method)
+    if method == "forkserver":
+        preload = []
+        for name in PRELOAD:
+            try:
+                __import__(name)
+                preload.append(name)
+            except Exception:
+                pass                        # module absent : importé à la demande
+        context.set_forkserver_preload(preload)
+    return context
+
+
+def start_method(executor) -> str:
+    context = getattr(executor, "_mp_context", None)
+    return context.get_start_method() if context is not None else "?"
+
+
 def ping() -> int:
-    """Démarre un processus de conversion à l'avance (imports compris)."""
-    from . import video  # noqa: F401
+    """Démarre un processus de conversion à l'avance : tout ce que le premier
+    morceau charge (PyAV, Pillow, lz4, module natif des tuiles)."""
+    from . import video
     import av  # noqa: F401
+    try:
+        _pil()
+        video.Tiler(FORMATS["160x120-16bits"], delta=False, refresh=False, hc=True)
+    except Exception:
+        pass
     return os.getpid()
 
 

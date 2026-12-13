@@ -415,10 +415,12 @@ class Converter(threading.Thread):
             workers = 1                 # profil pi : un seul gros décodeur à la fois
         entry.workers = workers
         number = int(round(start * fps))
+        first_n = number
         with entry.lock:
             entry.start_ms = entry.converted_ms = int(number * 1000 / fps)
         last_n = int(math.ceil((entry.duration + 1.0) * fps)) if entry.duration else 1 << 30
         probe = fastconv.KeyframeProbe(entry.path)
+        decoder = {}                    # {"decoder": …} une fois choisi par le premier morceau
         began = time.perf_counter()
 
         gop = [start]                   # début (s) du groupe d'images du prochain morceau
@@ -426,15 +428,28 @@ class Converter(threading.Thread):
         def plan(n0):
             """Fin du morceau qui commence à n0 : la première image clé à
             2 s au moins, ou 4 s plus loin si les images clés sont trop
-            espacées (fastconv.plan_chunk)."""
-            n1, gop[0] = fastconv.plan_chunk(n0, fps, last_n, gop[0], probe.next_after)
+            espacées (fastconv.plan_chunk). Profil pi, après le premier :
+            4 s au moins (moitié moins d'ouvertures du décodeur, P8)."""
+            seconds = fastconv.CHUNK_SECONDS
+            if self.cache is not None and self.cache.lean and n0 > first_n:
+                seconds = LEAN_CHUNK_SECONDS
+            n1, gop[0] = fastconv.plan_chunk(n0, fps, last_n, gop[0], probe.next_after, seconds)
             return n1
 
         def job(n0, n1, threads, spool=False):
-            return {"spool": self.cache.spool_path() if spool and self.cache is not None else None,"path": entry.path, "format": entry.fmt.name, "fps": fps, "delta": entry.delta,
-                    "dither": entry.dither, "crop": entry.crop_source, "n0": n0, "n1": n1,
-                    "threads": threads, "limit_cpu": self.limit_cpu, "smooth": entry.smooth,
-                    "tolerance": self.options["tolerance"], "hc": self.options["hc"]}
+            return dict({"spool": self.cache.spool_path() if spool and self.cache is not None else None,
+                         "path": entry.path, "format": entry.fmt.name, "fps": fps, "delta": entry.delta,
+                         "dither": entry.dither, "crop": entry.crop_source, "n0": n0, "n1": n1,
+                         "threads": threads, "limit_cpu": self.limit_cpu, "smooth": entry.smooth,
+                         "tolerance": self.options["tolerance"], "hc": self.options["hc"]}, **decoder)
+
+        # Un morceau d'avance dans la file des processus : celui qui finit
+        # enchaîne aussitôt, sans attendre que ce fil lise ses images et en
+        # soumette un autre (P8 : avec 1 processus sur le Pi, il restait
+        # inactif entre deux morceaux)
+        # (seulement si le pool n'a pas plus de processus que workers : sinon
+        # ce morceau partirait en même temps, malgré la limite de mémoire)
+        depth = workers + 1 if executor is not None and workers >= self.cache.workers else workers
 
         def account(result):
             for stage, seconds in result["times"].items():
@@ -453,7 +468,7 @@ class Converter(threading.Thread):
             # Profil pi, précalcul : le premier morceau aussi dans un processus
             inline = not (executor is not None and (self.cache.lean or not self.inline_first))
             # Les processus commencent les morceaux suivants pendant que ce fil fait le premier
-            while executor is not None and number < last_n and len(inflight) < workers - (0 if inline else 1):
+            while executor is not None and number < last_n and len(inflight) < depth - 1:
                 n1 = plan(number)
                 inflight.append((executor.submit(fastconv.convert_chunk, job(number, n1, 1, spool=True)), n1))
                 number = n1
@@ -477,6 +492,7 @@ class Converter(threading.Thread):
                 entry.advance(int(first[1] * 1000 / fps))
                 account(result)
                 ended = result["ended"]
+                decoder["decoder"] = result.get("decoder")
                 meter.release_memory()
             while not self.stop_event.is_set() and not ended:
                 if executor is None:
@@ -499,6 +515,8 @@ class Converter(threading.Thread):
                         except FutureTimeout:
                             if self.stop_event.is_set():
                                 return
+                    if "decoder" not in decoder and "decoder" in result:
+                        decoder["decoder"] = result["decoder"]
                     records = fastconv.read_spool(result["spool"]) if result.get("spool") else result["records"]
                     result["images"] = len(records)
                     for record in records:
@@ -513,7 +531,7 @@ class Converter(threading.Thread):
                     while number < last_n and not self.stop_event.is_set():
                         lead = self._lead_ms(int(number * 1000 / fps))
                         easy = lead is not None and lead >= LEAD_EASY_SECONDS * 1000
-                        if inflight and (easy or len(inflight) >= workers):
+                        if inflight and (easy or len(inflight) >= depth):
                             break
                         self._wait_room()
                         self._wait_lead(int(number * 1000 / fps))
@@ -623,6 +641,9 @@ def _drop_spool(future):
             pass
 
 
+LEAN_CHUNK_SECONDS = 4.0        # profil pi : morceaux après le premier (P8)
+
+
 class Cache:
     """Vidéos converties, en mémoire, de la plus ancienne à la plus récente
     (lecture = la plus récente). Une seule conversion à la fois."""
@@ -660,7 +681,7 @@ class Cache:
                 if sys.version_info >= (3, 11):
                     options["max_tasks_per_child"] = fastconv.WORKER_TASKS_LEAN if self.lean else fastconv.WORKER_TASKS
                 self._executor = ProcessPoolExecutor(max_workers=self.workers,
-                                                     mp_context=multiprocessing.get_context("spawn"),
+                                                     mp_context=fastconv.pool_context(),
                                                      initializer=fastconv.worker_init, **options)
             except (OSError, ImportError, ValueError) as error:
                 self.log(f"processus de conversion impossibles ({error}) : un seul fil")

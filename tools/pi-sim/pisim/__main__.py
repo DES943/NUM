@@ -39,7 +39,7 @@ import time
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
-from . import bench, convert, library, meter, numv, pong, video
+from . import bench, convert, fastconv, library, meter, numv, pong, video
 from .files import FileClient, FileError, script_name_ok, to_crlf
 from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, Hello, Session
 
@@ -697,6 +697,7 @@ def _apply_engine(args) -> None:
     """--natif et --profil : avant toute conversion (les processus de
     conversion héritent de PISIM_NATIF)."""
     from . import native
+    args.workers_given = getattr(args, "workers", None) is not None
     profile = resolve_profile(getattr(args, "profil", None))
     if profile == "pi":
         apply_pi_profile(args)
@@ -751,7 +752,7 @@ def apply_pi_profile(args) -> None:
     if getattr(args, "cache_mo", None) is None and hasattr(args, "cache_mo"):
         args.cache_mo = PI_CACHE_MB
     if getattr(args, "workers", None) is None and hasattr(args, "workers"):
-        args.workers = PI_WORKERS
+        args.workers = pi_workers()
 
 
 # Pic mesuré (vidéo 1080p décodée par logiciel, 320x240 16 bits) : principal
@@ -759,6 +760,13 @@ def apply_pi_profile(args) -> None:
 # conversion ~60 Mo : 32 Mo de cache tiennent sous 150 Mo
 PI_CACHE_MB = 32
 PI_WORKERS = 1                          # + le processus principal : 2 processus
+
+
+def pi_workers() -> int:
+    """Profil pi : le mode mesuré par pisim selftest sur ce Pi (calibration,
+    P8 : 0 = conversion directe), sinon PI_WORKERS."""
+    calibrated = fastconv.load_calibration()
+    return calibrated["workers"] if calibrated is not None else PI_WORKERS
 
 
 def _dispatch(args) -> int:
@@ -777,7 +785,8 @@ def _dispatch(args) -> int:
         return run_prepare(args)
     if args.command == "selftest":
         from . import selftest
-        return selftest.run(_log, workers=args.workers, seconds=args.seconds, quick=args.rapide, source=args.video)
+        return selftest.run(_log, workers=args.workers, seconds=args.seconds, quick=args.rapide, source=args.video,
+                            imposed=args.workers_given)
     if args.command in ("video", "stream"):
         return run_video(args)
     if args.command == "pong":

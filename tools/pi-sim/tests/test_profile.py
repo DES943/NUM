@@ -52,11 +52,31 @@ def test_unknown_total_memory_keeps_pc(monkeypatch):
 
 def test_worker_candidates(monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
-    assert selftest.worker_candidates(1) == [1, 2]
-    assert selftest.worker_candidates(3) == [1, 2, 3]
+    # 0 : conversion directe, toujours comparée (P8)
+    assert selftest.worker_candidates(1) == [0, 1, 2]
+    assert selftest.worker_candidates(3) == [0, 1, 2, 3]
     assert selftest.worker_candidates(0) == [0, 1, 2]
     monkeypatch.setattr(os, "cpu_count", lambda: 2)
-    assert selftest.worker_candidates(1) == [1]
+    assert selftest.worker_candidates(1) == [0, 1]
+
+
+def test_calibration_picks_and_remembers_the_fastest_mode(tmp_path, monkeypatch):
+    """P8 : le selftest retient le mode le plus rapide du Pi ; le profil pi
+    le prend ensuite par défaut. La conversion directe n'est retenue que si
+    elle va nettement plus vite qu'avec un processus."""
+    from pisim import fastconv
+    monkeypatch.setenv("PISIM_CALIBRATION_DIR", str(tmp_path))
+    monkeypatch.setenv("PISIM_PROFIL", "pi")
+    assert fastconv.best_workers({0: 52.5, 1: 21.0, 2: 38.7}) == 0      # mesures du Pi avant P8
+    assert fastconv.best_workers({0: 52.5, 1: 48.0, 2: 40.0}) == 1      # 1 processus presque aussi vite
+    assert fastconv.best_workers({0: 30.0, 1: 31.0, 2: 45.0}) == 2
+    assert fastconv.load_calibration() is None
+    fastconv.save_calibration(0, {0: 52.5, 1: 21.0}, "160x120-16bits")
+    assert fastconv.default_workers() == 0
+    assert cli.pi_workers() == 0
+    # Une autre machine (ou un autre Python) ne reprend pas ce choix
+    monkeypatch.setattr(fastconv, "machine_key", lambda: "autre")
+    assert fastconv.load_calibration() is None
 
 
 def test_linux_pss_parsed(tmp_path, monkeypatch):

@@ -147,33 +147,65 @@ def pool_rate(path, name, fps, seconds, workers):
 
 
 def worker_candidates(default):
-    """Nombres de processus comparés : 1 et 2 (sans dépasser cœurs - 1),
-    et le choix par défaut (0 : un seul fil, sans processus)."""
+    """Modes comparés : 0 (conversion directe, dans le processus principal),
+    1 et 2 processus (sans dépasser cœurs - 1), et le choix par défaut."""
     most = max(1, (os.cpu_count() or 1) - 1)
-    return sorted({n for n in (1, 2) if n <= most} | {default})
+    return sorted({0} | {n for n in (1, 2) if n <= most} | {default})
 
 
-def check_workers(report, path, default, fps=15, seconds=10.0, name="160x120-16bits", imposed=False):
-    """Le nombre de processus choisi par défaut est-il le plus rapide ici ?
-    (Pi Zero 2 W : 2 processus allaient moins vite qu'un.)"""
+# Le lien vers la calculatrice ne porte pas plus : en 320x240, l'USB plafonne
+# vers 14 i/s (mesuré sur le Pi : 7,3 à 13,8 i/s, 556 à 579 Ko/s)
+LINK_LIMIT_FPS = {"320x240-16bits": 12, "320x240-yuv420": 12, "320x240-palette": 15}
+
+
+def calibrate(report, path, default, fps=15, seconds=10.0, name="160x120-16bits", imposed=False):
+    """P8 : le mode de conversion le plus rapide ici (direct, 1 ou 2
+    processus), mesuré par le chemin de la lecture ; retenu pour cette
+    machine (fastconv.save_calibration) sauf si --workers l'impose.
+    Renvoie le mode à utiliser, ou None si la mesure a échoué."""
     rates = {}
     for n in worker_candidates(default):
         rate, error = pool_rate(path, name, fps, seconds, n)
         if error:
-            report.line(BAD, f"{name} avec {n} processus : {error}")
-            return
+            report.line(BAD, f"{name} en {fastconv_describe(n)} : {error}")
+            return None
         rates[n] = rate
-    best = max(rates, key=rates.get)
-    text = ", ".join(f"{n} : {rate:.1f} i/s" for n, rate in rates.items())
-    if rates[default] >= 0.9 * rates[best]:
-        report.line(OK, f"processus de conversion ({name}) : {text} ; {default} par défaut, le bon choix")
-    else:
-        report.line(SKIP if imposed else BAD,
-                    f"processus de conversion ({name}) : {text} ; {default} "
-                    + ("imposé" if imposed else "par défaut") + f", mais {best} va plus vite ici (--workers {best})")
+    best = _best(rates)
+    text = ", ".join(f"{'direct' if n == 0 else f'{n} processus'} {rate:.1f} i/s" for n, rate in rates.items())
+    if imposed:
+        if rates[default] >= 0.9 * rates[best]:
+            report.line(OK, f"mode de conversion ({name}) : {text} ; {fastconv_describe(default)} imposé, le bon choix")
+        else:
+            report.line(SKIP, f"mode de conversion ({name}) : {text} ; {fastconv_describe(default)} imposé, "
+                              f"mais {fastconv_describe(best)} va plus vite ici (--workers {best})")
+        return default
+    from . import fastconv
+    if os.environ.get("PISIM_PROFIL") != "pi":
+        # Profil pc : le choix par défaut (cœurs - 1) vaut pour les grosses
+        # vidéos ; la petite vidéo de test ne le départage pas
+        report.line(OK, f"mode de conversion ({name}) : {text} ; {fastconv_describe(default)} par défaut "
+                        "(profil pc ; le profil pi retient le plus rapide)")
+        return default
+    try:
+        where = fastconv.save_calibration(best, rates, name)
+        saved = f" ; retenu pour ce Pi ({where})"
+    except OSError as error:
+        saved = f" ; pas enregistré ({error})"
+    report.line(OK, f"mode de conversion ({name}) : {text} -> {fastconv_describe(best)}{saved}")
+    return best
 
 
-def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, source=None):
+def _best(rates):
+    from . import fastconv
+    return fastconv.best_workers(rates)
+
+
+def fastconv_describe(workers):
+    from . import fastconv
+    return fastconv.describe_workers(workers)
+
+
+def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, source=None, imposed=False):
     from . import convert, fastconv
     report.title("Conversion (" + (os.path.basename(source) if source else "vidéo de test générée") + ")")
     if video.decoders().av is None:
@@ -193,12 +225,16 @@ def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, s
         decoder = fastconv.describe_decoder(path)
         hardware = decoder.startswith("matériel")
         on_pi = platform.machine() in ("aarch64", "armv7l") and os.path.exists("/proc/device-tree/model")
-        report.line(OK, f"vidéo : {codec}, {seconds:g} s mesurées ; décodage {decoder}")
+        report.line(OK, f"vidéo : {codec}, {seconds:g} s mesurées ; décodage {decoder} ; "
+                        f"processus démarrés en {fastconv.pool_context().get_start_method()}")
         if on_pi and not hardware and codec != "mpeg4":
             report.line(BAD, "Raspberry Pi sans décodage H.264 matériel : vérifier ffmpeg (h264_v4l2m2m) "
                              "et /dev/video10")
-        imposed = workers is not None and workers != fastconv.default_workers()
+        # workers : celui du profil (pi : calibration, sinon 1), ou --workers (imposé)
         workers = fastconv.default_workers() if workers is None else workers
+        chosen = calibrate(report, path, workers, fps=fps, seconds=seconds, imposed=imposed)
+        if chosen is None:
+            return
         rows = []
         for name in formats or ("160x120-16bits", "320x240-16bits", "320x240-yuv420", "160x120-palette"):
             job = {"path": path, "format": name, "fps": fps, "delta": True, "dither": "bayer", "crop": None,
@@ -210,17 +246,24 @@ def check_conversion(report, workers=None, seconds=10.0, fps=15, formats=None, s
                 report.line(BAD, f"{name} : conversion impossible ({error})")
                 continue
             one = len(result["records"]) / max(1e-6, time.perf_counter() - began)
-            rate, error = pool_rate(path, name, fps, seconds, workers)
+            rate, error = pool_rate(path, name, fps, seconds, chosen)
             rows.append((name, one, rate, error))
         for name, one, rate, error in rows:
             if error:
                 report.line(BAD, f"{name} : {error}")
                 continue
-            state = OK if rate >= fps * 1.2 else (SKIP if rate >= fps else BAD)
-            verdict = "jouable" if rate >= fps * 1.2 else ("juste" if rate >= fps else "préparation pendant la lecture")
-            report.line(state, f"{name:<16} {one:6.1f} i/s sur un cœur, {rate:6.1f} i/s avec {workers} "
-                               f"processus (besoin : {fps}) : {verdict}")
-        check_workers(report, path, workers, fps=fps, seconds=seconds, imposed=imposed)
+            need = min(fps, LINK_LIMIT_FPS.get(name, fps))
+            limited = need < fps
+            if rate >= fps * 1.2:
+                state, verdict = OK, "jouable"
+            elif rate >= fps:
+                state, verdict = SKIP, "juste"
+            elif rate >= need:
+                state, verdict = OK, f"au-dessus des ~{need} i/s que l'USB porte en 320x240"
+            else:
+                state, verdict = BAD, "préparation pendant la lecture"
+            report.line(state, f"{name:<16} {one:6.1f} i/s sur un cœur, {rate:6.1f} i/s en "
+                               f"{fastconv_describe(chosen)} (besoin : {need if limited else fps}) : {verdict}")
     finally:
         for name in os.listdir(folder):
             try:
@@ -305,14 +348,15 @@ def check_memory(report, quick=False, seconds=16.0):
                                        f"disponible {meter.show_mb(available / meter.MB if available else None)}"
                                        + (" ; profil pi" if pi else " ; profil pc"))
     from . import fastconv
-    from .__main__ import PI_CACHE_MB, PI_WORKERS
+    from .__main__ import PI_CACHE_MB
     if pi:
-        report.line(OK, f"profil pi : cache {PI_CACHE_MB} Mo, {PI_WORKERS} processus de conversion "
+        from .__main__ import pi_workers
+        report.line(OK, f"profil pi : cache {PI_CACHE_MB} Mo, {fastconv.describe_workers(pi_workers())} "
                         f"(automatique sous 1 Go de mémoire)")
     else:
-        report.line(OK, f"cache par défaut : {meter.default_cache_mb()} Mo, {fastconv.default_workers()} processus "
-                        f"de conversion (profil pi : {PI_CACHE_MB} Mo, {PI_WORKERS} processus ; automatique sous "
-                        f"1 Go de mémoire)")
+        report.line(OK, f"cache par défaut : {meter.default_cache_mb()} Mo, "
+                        f"{fastconv.describe_workers(fastconv.default_workers())} (profil pi : {PI_CACHE_MB} Mo ; "
+                        f"automatique sous 1 Go de mémoire)")
     used = meter.process_memory()
     report.line(OK, f"pi-sim maintenant : {meter.show_mb(used / meter.MB if used else None)}"
                     + (" (Pss : bibliothèques partagées divisées entre processus)"
@@ -376,9 +420,9 @@ def load_report(path, fps=30) -> dict:
     pi = os.environ.get("PISIM_PROFIL") == "pi" or meter.low_memory_machine()
     if pi:
         os.environ["PISIM_PROFIL"] = "pi"
-    from .__main__ import PI_WORKERS
+    from .__main__ import pi_workers
     load = measure_load(path, fps=fps, cache_mb=PI_CACHE_MB if pi else None,
-                        workers=PI_WORKERS if pi else fastconv.default_workers())
+                        workers=pi_workers() if pi else fastconv.default_workers())
     load["decoder"] = fastconv.describe_decoder(path)
     return load
 
@@ -416,7 +460,7 @@ def check_usb(report):
                              "(tools/pi-sim/pi/99-num-link.rules, voir install-pi.sh)")
 
 
-def run(log=print, workers=None, seconds=10.0, quick=False, source=None) -> int:
+def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed=False) -> int:
     report = Report(log)
     log("pisim selftest")
     check_modules(report)
@@ -425,7 +469,7 @@ def run(log=print, workers=None, seconds=10.0, quick=False, source=None) -> int:
         report.title("Conversion")
         report.line(SKIP, "sautée (--rapide)")
     else:
-        check_conversion(report, workers=workers, seconds=seconds, source=source)
+        check_conversion(report, workers=workers, seconds=seconds, source=source, imposed=imposed)
     check_memory(report, quick=quick)
     check_usb(report)
     log("")
