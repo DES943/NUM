@@ -10,6 +10,22 @@ static void put32(uint8_t * p, uint32_t v) {
   for (int i = 0; i < 4; i++) { p[i] = (v >> (8 * i)) & 0xFF; }
 }
 
+bool NextBatchedTile(const uint8_t * payload, size_t length, size_t * offset,
+                     const uint8_t ** tile, size_t * tileLength) {
+  size_t at = *offset;
+  if (length == 0 || payload[0] != k_tileBatch || at + 2 > length) {
+    return false;
+  }
+  size_t size = payload[at] | (payload[at + 1] << 8);
+  if (size == 0 || at + 2 + size > length) {
+    return false;
+  }
+  *tile = payload + at + 2;
+  *tileLength = size;
+  *offset = at + 2 + size;
+  return true;
+}
+
 bool ParseTile(const uint8_t * payload, size_t length, Tile * tile) {
   if (length < k_tileHeaderSize || payload[0] != k_tile) {
     return false;
@@ -379,7 +395,7 @@ void Stats::reset(uint64_t nowMs) {
   m_hasImage = m_hasSerial = false;
   m_lastImage = m_lastSerial = 0;
   m_skipped = 0;
-  m_decodeMicros = m_drawMicros = 0;
+  m_decodeMicros = m_drawMicros = m_receiveMicros = 0;
   m_windowStart = nowMs;
   m_windowImages = m_windowBytes = m_windowLostStart = 0;
   m_fullWindows = 0;
@@ -494,6 +510,7 @@ void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t
   put32(out + 37, stats.decodeMicrosPerImage());
   put32(out + 41, stats.drawMicrosPerImage());
   put32(out + 45, UsbMicrosPerImage(usbBusyMs, stats.images()));
+  put32(out + 49, stats.receiveMicrosPerImage());
 }
 
 uint32_t UsbMicrosPerImage(uint32_t usbBusyMs, uint32_t images) {

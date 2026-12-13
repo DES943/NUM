@@ -26,7 +26,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from . import secure
-from .frame import Channel, Decoder, Frame, Type, encode
+from .frame import LARGE_MTU, Channel, Decoder, Frame, Type, encode
 from .session import CAP_PAIRING_NOTICE, ROLE_CALCULATOR, Hello
 
 SERVICE_TYPE = "_numlink._tcp.local."
@@ -488,8 +488,8 @@ class RelayLink:
         self.peer = None
         self.calc_up = False
         self._relaying = False    # le pair possède la session NUM Link de l'app ouverte
-        self._decoder = Decoder()
-        self._calc_decoder = Decoder()
+        self._decoder = Decoder(LARGE_MTU)
+        self._calc_decoder = Decoder(LARGE_MTU)
         self._calc_hello = None
         self._pairings = deque(maxlen=PAIRING_HISTORY)
         self._notice = None
@@ -523,7 +523,7 @@ class RelayLink:
 
     def link_opened(self) -> None:
         self.calc_up = True
-        self._calc_decoder = Decoder()
+        self._calc_decoder = Decoder(LARGE_MTU)
         self._calc_hello = None
         # Le HELLO local identifie l'application avant tout transfert au pair.
         self.local.link_opened()
@@ -740,7 +740,7 @@ class RelayLink:
             self._offer_calculator()
 
     def _offer_calculator(self) -> None:
-        self._decoder = Decoder()
+        self._decoder = Decoder(LARGE_MTU)
         self.peer.send(secure.REC_CALC_UP)
 
     def _detach(self, reason: str) -> None:

@@ -34,6 +34,7 @@ $(call object_for,ion/src/simulator/platform_info.cpp ion/src/device/n0100/platf
 
 ion_src += $(addprefix ion/src/shared/, \
   console_line.cpp \
+  crc16.cpp \
   crc32_eat_byte.cpp \
   decompress.cpp \
   events.cpp \

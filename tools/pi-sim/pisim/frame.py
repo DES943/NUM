@@ -15,6 +15,11 @@ VERSION = 1
 HEADER_SIZE = 10
 CRC_SIZE = 2
 DEFAULT_MTU = 512
+# NUM : MTU de réception des calculatrices récentes (une trame entière = 2048
+# octets, une écriture 0x70). Annoncé par pi-sim sur les liaisons directes
+# (USB, TCP) ; le MTU retenu est le minimum des deux HELLO, donc 512 avec une
+# ancienne calculatrice. Le sans-fil garde 512 (un ancien relais rejette plus).
+LARGE_MTU = 2036
 
 # Bits de flags
 FIRST = 0x01

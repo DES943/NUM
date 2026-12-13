@@ -118,6 +118,28 @@ QUIZ_CASE(ion_link_stream_pings) {
   quiz_assert(fromHost.append(k_pingFrame, k_pingFrameSize));
   scan = answerStreamPings(&fromHost, &toHost, scan);
   quiz_assert(toHost.length() == k_pingFrameSize && fromHost.length() == frameLength - 10);
+
+  /* Trame longue arrivée en partie, l'application en prend le début : le
+   * repérage reprend à la fin de la trame (pas dans sa charge), et le PING
+   * qui la suit reçoit son PONG */
+  fromHost.clear();
+  toHost.clear();
+  static uint8_t big[1200];
+  size_t bigLength = makeFrame(big, 1000, 0x4E);       // charge pleine de 'N'
+  quiz_assert(fromHost.append(big, 300));
+  scan = answerStreamPings(&fromHost, &toHost, 0);
+  quiz_assert(scan == 0);
+  scan = pingScanAfterTake(fromHost.data(), fromHost.length(), scan, 256);
+  quiz_assert(scan == bigLength - 256);
+  fromHost.take(out, 64);
+  fromHost.take(out, 64);
+  fromHost.take(out, 64);
+  fromHost.take(out, 64);
+  quiz_assert(fromHost.append(big + 300, bigLength - 300));
+  quiz_assert(fromHost.append(k_pingFrame, k_pingFrameSize));
+  scan = answerStreamPings(&fromHost, &toHost, scan);
+  quiz_assert(toHost.length() == k_pingFrameSize && fromHost.length() == bigLength - 256);
+  quiz_assert(pingScanAfterTake(fromHost.data(), fromHost.length(), 5, 3) == 2);
 }
 
 QUIZ_CASE(ion_link_batch_pings) {

@@ -83,7 +83,9 @@ public:
    * l'interruption USB masquée). */
   void kick() { pollEndpoints(); }
   // Retrait de fromHost par l'application : le repérage des PING suit
-  void didTake(size_t length) { m_pingScan = m_pingScan > length ? m_pingScan - length : 0; }
+  void willTake(size_t length) {
+    m_pingScan = pingScanAfterTake(m_fromHost.data(), m_fromHost.length(), m_pingScan, length);
+  }
   void didClear() { m_pingScan = 0; }
   // Arrêt de la liaison : endpoints bulk désactivés, FIFO vidée
   void deactivateBulk();

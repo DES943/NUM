@@ -1,16 +1,13 @@
 #include "frame.h"
+#include <ion/crc16.h>
 #include <string.h>
 
 namespace Link {
 
+/* Unité CRC du STM32 (ou table) : le CRC bit à bit coûtait ~45 instructions
+ * par octet, les deux tiers de la réception d'un flux vidéo (docs/performances.md). */
 uint16_t Crc16(const uint8_t * data, size_t length, uint16_t crc) {
-  for (size_t i = 0; i < length; i++) {
-    crc ^= static_cast<uint16_t>(data[i]) << 8;
-    for (int bit = 0; bit < 8; bit++) {
-      crc = (crc & 0x8000) ? static_cast<uint16_t>((crc << 1) ^ 0x1021) : static_cast<uint16_t>(crc << 1);
-    }
-  }
-  return crc;
+  return Ion::crc16Ccitt(data, length, crc);
 }
 
 uint32_t Crc32(const uint8_t * data, size_t length, uint32_t crc) {
@@ -50,20 +47,27 @@ size_t Encode(const Frame & frame, uint8_t * buffer, size_t bufferSize) {
 }
 
 Decoder::Decoder(uint16_t maxPayload) :
-  m_maxPayload(maxPayload > k_mtu ? k_mtu : maxPayload)
+  m_maxPayload(maxPayload > k_rxMtu ? k_rxMtu : maxPayload)
 {
   reset();
 }
 
 void Decoder::reset() {
+  m_start = 0;
   m_length = 0;
   m_consumed = 0;
   m_badFrames = 0;
 }
 
+/* Les octets utiles sont m_buffer[m_start, m_start + m_length) : retirer
+ * avance m_start, on ne ramène le reste au début que quand feed manque de
+ * place (avant : un memmove à chaque trame). */
 void Decoder::drop(size_t count) {
-  memmove(m_buffer, m_buffer + count, m_length - count);
+  m_start += count;
   m_length -= count;
+  if (m_length == 0) {
+    m_start = 0;
+  }
 }
 
 size_t Decoder::feed(const uint8_t * data, size_t length) {
@@ -71,9 +75,13 @@ size_t Decoder::feed(const uint8_t * data, size_t length) {
     drop(m_consumed);
     m_consumed = 0;
   }
-  size_t room = sizeof(m_buffer) - m_length;
+  if (m_start + m_length + length > sizeof(m_buffer) && m_start > 0) {
+    memmove(m_buffer, m_buffer + m_start, m_length);
+    m_start = 0;
+  }
+  size_t room = sizeof(m_buffer) - m_start - m_length;
   size_t taken = length < room ? length : room;
-  memcpy(m_buffer + m_length, data, taken);
+  memcpy(m_buffer + m_start + m_length, data, taken);
   m_length += taken;
   return taken;
 }
@@ -84,23 +92,25 @@ bool Decoder::next(Frame * frame) {
     m_consumed = 0;
   }
   while (true) {
+    const uint8_t * buffer = m_buffer + m_start;
     // Chercher le magique « NM »
     size_t start = 0;
-    while (start + 1 < m_length && !(m_buffer[start] == k_magic0 && m_buffer[start + 1] == k_magic1)) {
+    while (start + 1 < m_length && !(buffer[start] == k_magic0 && buffer[start + 1] == k_magic1)) {
       start++;
     }
     if (start + 1 >= m_length) {
       // Pas de magique complet : on garde un éventuel 'N' final
-      bool keepLast = m_length > 0 && m_buffer[m_length - 1] == k_magic0;
+      bool keepLast = m_length > 0 && buffer[m_length - 1] == k_magic0;
       drop(keepLast ? m_length - 1 : m_length);
       return false;
     }
     drop(start);
+    buffer = m_buffer + m_start;
     if (m_length < k_headerSize) {
       return false;
     }
-    uint16_t length = m_buffer[8] | (m_buffer[9] << 8);
-    if (m_buffer[2] != k_version || length > m_maxPayload) {
+    uint16_t length = buffer[8] | (buffer[9] << 8);
+    if (buffer[2] != k_version || length > m_maxPayload) {
       m_badFrames++;
       drop(1);
       continue;
@@ -109,19 +119,19 @@ bool Decoder::next(Frame * frame) {
     if (m_length < total) {
       return false;
     }
-    uint16_t crc = m_buffer[k_headerSize + length] | (m_buffer[k_headerSize + length + 1] << 8);
-    if (Crc16(m_buffer, k_headerSize + length) != crc) {
+    uint16_t crc = buffer[k_headerSize + length] | (buffer[k_headerSize + length + 1] << 8);
+    if (Crc16(buffer, k_headerSize + length) != crc) {
       m_badFrames++;
       drop(1);
       continue;
     }
-    frame->channel = static_cast<Channel>(m_buffer[3]);
-    frame->type = static_cast<Type>(m_buffer[4]);
-    frame->flags = m_buffer[5];
-    frame->port = m_buffer[6];
-    frame->seq = m_buffer[7];
+    frame->channel = static_cast<Channel>(buffer[3]);
+    frame->type = static_cast<Type>(buffer[4]);
+    frame->flags = buffer[5];
+    frame->port = buffer[6];
+    frame->seq = buffer[7];
     frame->length = length;
-    frame->payload = m_buffer + k_headerSize;
+    frame->payload = buffer + k_headerSize;
     m_consumed = total;
     return true;
   }

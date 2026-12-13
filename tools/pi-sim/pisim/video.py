@@ -36,10 +36,13 @@ import time
 import unicodedata
 from collections import deque
 
+from .frame import DEFAULT_MTU
 from .meter import show_mb
 
 PORT_VIDEO = 17
 TILE = 0x01
+TILE_BATCH = 0x02               # LOT DE TUILES : (longueur u16 + TUILE)… dans une trame (MTU > 512)
+BATCH_MIN_MTU = 1024            # en dessous (ancienne calculatrice, sans-fil) : une tuile par trame
 START = 0x10
 END = 0x11
 SUMMARY_REQUEST = 0x13          # BILAN ? : la calculatrice renvoie son dernier BILAN
@@ -663,6 +666,27 @@ def fixed_palette565():
     if FIXED_PALETTE is None:
         FIXED_PALETTE = tuple(rgb565_value(*c) for c in palette())
     return FIXED_PALETTE
+
+
+def batch_tiles(payloads, mtu: int):
+    """Regroupe des messages TUILE en LOTS (§8.6) d'au plus mtu octets, dans
+    l'ordre. Avec un MTU de 512 (ancienne calculatrice), chaque tuile part
+    seule, comme avant."""
+    if mtu < BATCH_MIN_MTU:
+        return [bytes(p) for p in payloads]
+    batches, current = [], bytearray()
+    for payload in payloads:
+        size = 2 + len(payload)
+        if current and len(current) + size > mtu:
+            batches.append(bytes(current))
+            current = bytearray()
+        if not current:
+            current.append(TILE_BATCH)
+        current += len(payload).to_bytes(2, "little")
+        current += payload
+    if current:
+        batches.append(bytes(current))
+    return batches
 
 
 def palette_messages(colors) -> list:
@@ -1389,8 +1413,8 @@ def position_message(position_s: float, duration_s, paused: bool, skipped: int =
 
 
 def parse_summary(data: bytes):
-    """BILAN de la calculatrice -> dict, ou None. 49 octets ; 45 sans le
-    temps USB par image, 33 sans les temps, 32 avant la raison."""
+    """BILAN de la calculatrice -> dict, ou None. 53 octets ; 49 sans la
+    réception par image, 45 sans le temps USB par image, 33 sans les temps, 32 avant la raison."""
     if len(data) < 32 or data[0] != SUMMARY:
         return None
     u32 = lambda o: int.from_bytes(data[o:o + 4], "little")
@@ -1405,10 +1429,12 @@ def parse_summary(data: bytes):
         "decode_ms": u32(37) / 1000 if len(data) >= 45 else None,
         "draw_ms": u32(41) / 1000 if len(data) >= 45 else None,
         "usb_ms": u32(45) / 1000 if len(data) >= 49 else None,
+        "receive_ms": u32(49) / 1000 if len(data) >= 53 else None,
     }
     # Temps de la calculatrice par image : décodage + écran (+ USB)
     if result["decode_ms"] is not None:
-        result["calc_ms"] = result["decode_ms"] + result["draw_ms"] + (result["usb_ms"] or 0.0)
+        result["calc_ms"] = (result["decode_ms"] + result["draw_ms"] + (result["usb_ms"] or 0.0)
+                             + (result["receive_ms"] or 0.0))
     else:
         result["calc_ms"] = None
     seconds = max(duration / 1000, 1e-6)
@@ -1537,19 +1563,23 @@ class Streamer:
             stages["palette"] += time.perf_counter() - began
             if not ok:
                 return False
-        for payload in payloads:
-            if self.link.queued_frames >= UPLOAD_QUEUE:
+        payloads = list(payloads)
+        mtu = self.session.mtu
+        # Même quantité en attente qu'avec des trames de 512 octets
+        limit = max(8, UPLOAD_QUEUE * DEFAULT_MTU // max(mtu, DEFAULT_MTU))
+        for frame_payload in batch_tiles(payloads, mtu):
+            if self.link.queued_frames >= limit:
                 # La liaison ne suit pas : on attend qu'un lot parte
                 began = time.perf_counter()
-                while self.link.queued_frames >= UPLOAD_QUEUE:
+                while self.link.queued_frames >= limit:
                     self.pump()
                     if not self.session.connected or self.stopped:
                         return False
                 stages["link"] += time.perf_counter() - began
-            if not self.session.send_fast(PORT_VIDEO, payload):
+            if not self.session.send_fast(PORT_VIDEO, frame_payload):
                 return False
-            self.tiles += 1
-            self.bytes += len(payload)
+        self.tiles += len(payloads)
+        self.bytes += sum(len(p) for p in payloads)
         self.images += 1
         return True
 
@@ -1956,6 +1986,8 @@ def print_result(result: dict, log) -> None:
         f"format {s['format']} ({s['width']} x {s['height']}), service USB {s['usb_percent']:.0f} % du temps")
     if s.get("decode_ms") is not None:
         usb = f", USB {s['usb_ms']:.1f} ms" if s.get("usb_ms") is not None else ""
+        if s.get("receive_ms") is not None:
+            usb = f", réception {s['receive_ms']:.1f} ms" + usb
         log(f"               par image : {s['calc_ms']:.1f} ms de calculatrice (décodage {s['decode_ms']:.1f} ms, "
             f"écran {s['draw_ms']:.1f} ms{usb}) ; images sautées {s['skipped']}")
 
@@ -2003,7 +2035,7 @@ def run_stream(link, session, log, fmt_name, delta=False, fps=30, duration=None,
 def print_bench_table(rows, link, log) -> None:
     """Tableau des bancs (stream --bench, library --bench), chiffres de la
     calculatrice ; « sautées » : images de la source pas envoyées (temps
-    réel), « décodage », « écran » et « calc. » (décodage + écran + USB) :
+    réel), « décodage », « écran » et « calc. » (décodage + écran + réception + USB) :
     ms par image reçue."""
     log("")
     describe = getattr(link, "describe", None)
@@ -2030,7 +2062,7 @@ def print_bench_table(rows, link, log) -> None:
         calc = f"{s['calc_ms']:.1f}" if s.get("calc_ms") is not None else "—"
         log(f"{source:<22}{s['format']:<17}{s['fps']:>9.1f}{s['min_fps']:>6.1f}{s['kbps']:>8.1f}{skipped:>9}"
             f"{s['lost_percent']:>7.1f}%{decode:>10}{draw:>7}{calc:>7}{s['usb_percent']:>4.0f}%{load(r)}")
-    log("calc. : ms de la calculatrice par image (décodage + écran + USB) ; CPU Pi : % d'un cœur pour "
+    log("calc. : ms de la calculatrice par image (décodage + écran + réception + USB) ; CPU Pi : % d'un cœur pour "
         "pi-sim (moyenne de l'essai) ; mém : Mo du processus au plus ; conv : décodage + conversion, ms par image")
     if any(r.get("stages") for r in rows):
         # Où passe le temps de pi-sim (images sautées : écart régulier ou reprises après un retard)

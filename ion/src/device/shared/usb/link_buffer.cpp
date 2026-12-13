@@ -97,6 +97,19 @@ size_t answerBatchPings(uint8_t * data, size_t length, ByteBuffer * toHost) {
 // Taille maximale d'une trame dans le flux (en-tête + charge + CRC)
 static constexpr size_t k_maxStreamFrame = 12 + 2048;
 
+size_t pingScanAfterTake(const uint8_t * data, size_t length, size_t scan, size_t taken) {
+  if (taken <= scan) {
+    return scan - taken;
+  }
+  if (scan + 10 <= length && data[scan] == k_pingFrame[0] && data[scan + 1] == k_pingFrame[1]) {
+    size_t frameEnd = scan + 12 + (data[scan + 8] | (data[scan + 9] << 8));
+    if (frameEnd - scan <= k_maxStreamFrame && frameEnd > taken) {
+      return frameEnd - taken;
+    }
+  }
+  return 0;
+}
+
 size_t answerStreamPings(ByteBuffer * fromHost, ByteBuffer * toHost, size_t scan) {
   while (true) {
     const uint8_t * data = fromHost->data();

@@ -154,12 +154,16 @@ def test_summary_parsing():
     data += (1500).to_bytes(4, "little")
     s = parse_summary(bytes(data))
     assert s["usb_ms"] == 1.5 and abs(s["calc_ms"] - 8.5) < 1e-9
+    assert s["receive_ms"] is None
+    data += (2100).to_bytes(4, "little")           # 53 : réception par image
+    s = parse_summary(bytes(data))
+    assert s["receive_ms"] == 2.1 and abs(s["calc_ms"] - 10.6) < 1e-9
     lines = []
     video.print_result({"images": 1, "tiles": 1, "seconds": 1.0, "fps": 1.0, "kbps": 1.0, "summary": s},
                        lines.append)
-    assert any("8.5 ms de calculatrice" in line and "USB 1.5 ms" in line for line in lines)
+    assert any("10.6 ms de calculatrice" in line and "réception 2.1 ms, USB 1.5 ms" in line for line in lines)
     video.print_bench_table([{"summary": s, "format": s["format"], "source": "film"}], None, lines.append)
-    assert any(line.startswith("film") and " 8.5" in line for line in lines)
+    assert any(line.startswith("film") and " 10.6" in line for line in lines)
 
 
 def test_position_message():
@@ -409,3 +413,29 @@ def test_delta_16bits_lz4_skips_unchanged_tiles():
 def test_yuv_format_from_name():
     assert video.format_from_name("film-320x240-yuv420.mp4") == "320x240-yuv420"
     assert video.format_from_name("film-160x120-yuv.gif") == "160x120-yuv420"
+
+
+def parse_batch(frame):
+    """Les TUILES d'un LOT (comme NextBatchedTile côté calculatrice)."""
+    assert frame[0] == video.TILE_BATCH
+    tiles, at = [], 1
+    while at < len(frame):
+        size = int.from_bytes(frame[at:at + 2], "little")
+        tiles.append(frame[at + 2:at + 2 + size])
+        at += 2 + size
+    assert at == len(frame)
+    return tiles
+
+
+def test_batch_tiles_large_mtu_keeps_order_and_size():
+    rng = random.Random(4)
+    payloads = [bytes([video.TILE]) + rng.randbytes(rng.randint(20, MAX_TILE_PAYLOAD - 1)) for _ in range(200)]
+    frames = video.batch_tiles(payloads, 2036)
+    assert all(len(f) <= 2036 for f in frames)
+    assert [t for f in frames for t in parse_batch(f)] == payloads
+    assert len(frames) < len(payloads) / 3          # ~4 tuiles par trame
+
+
+def test_batch_tiles_old_mtu_sends_tiles_alone():
+    payloads = [bytes([video.TILE]) + bytes(100), bytes([video.TILE]) + bytes(300)]
+    assert video.batch_tiles(payloads, 512) == payloads

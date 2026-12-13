@@ -16,6 +16,11 @@ constexpr uint8_t k_catalogPort = 18;   // bibliothèque du Pi (§8.7), canal 2
 
 // Canal 3, Pi -> calculatrice
 constexpr uint8_t k_tile = 0x01;
+/* LOT DE TUILES (NUM) : k_tileBatch, puis pour chaque tuile sa longueur u16
+ * et le message TUILE entier. Envoyé seulement quand la session a négocié
+ * des trames de plus de 512 octets (MTU de réception de la calculatrice,
+ * §4) : une trame porte ~4 tuiles au lieu d'une. */
+constexpr uint8_t k_tileBatch = 0x02;
 // Canal 2
 constexpr uint8_t k_start = 0x10;       // Pi -> calculatrice : DÉBUT
 constexpr uint8_t k_end = 0x11;         // Pi -> calculatrice : FIN
@@ -87,6 +92,10 @@ struct Tile {
 /* Lit une tuile ; false si elle est mal formée (codage inconnu, hors de
  * l'écran, longueur incohérente). */
 bool ParseTile(const uint8_t * payload, size_t length, Tile * tile);
+/* Tuile suivante d'un LOT (payload[0] == k_tileBatch) à partir de *offset
+ * (1 au départ) ; false à la fin ou sur une longueur qui dépasse. */
+bool NextBatchedTile(const uint8_t * payload, size_t length, size_t * offset,
+                     const uint8_t ** tile, size_t * tileLength);
 
 /* Pixels bruts d'une tuile (RGB565 ou index) : les données elles-mêmes, ou
  * le bloc LZ4 décompressé dans scratch (k_maxTileBytes octets). nullptr si
@@ -191,10 +200,15 @@ public:
   void setSkipped(uint32_t skipped) { if (skipped > m_skipped) { m_skipped = skipped; } }
   uint32_t skipped() const { return m_skipped; }
   // Temps passé à décoder (LZ4, couleurs) et à envoyer les lignes à l'écran (totaux, µs)
-  void setWork(uint64_t decodeMicros, uint64_t drawMicros) { m_decodeMicros = decodeMicros; m_drawMicros = drawMicros; }
+  void setWork(uint64_t decodeMicros, uint64_t drawMicros, uint64_t receiveMicros = 0) {
+    m_decodeMicros = decodeMicros; m_drawMicros = drawMicros; m_receiveMicros = receiveMicros;
+  }
   // Par image reçue, en µs
   uint32_t decodeMicrosPerImage() const { return m_images == 0 ? 0 : static_cast<uint32_t>(m_decodeMicros / m_images); }
   uint32_t drawMicrosPerImage() const { return m_images == 0 ? 0 : static_cast<uint32_t>(m_drawMicros / m_images); }
+  /* Réception (Session::update hors tuiles : lecture du tampon USB, trames,
+   * CRC), par image reçue, en µs */
+  uint32_t receiveMicrosPerImage() const { return m_images == 0 ? 0 : static_cast<uint32_t>(m_receiveMicros / m_images); }
 
 private:
   uint64_t m_startMs;
@@ -213,6 +227,7 @@ private:
   uint32_t m_skipped;
   uint64_t m_decodeMicros;
   uint64_t m_drawMicros;
+  uint64_t m_receiveMicros;
   // Fenêtre d'une seconde en cours
   uint64_t m_windowStart;
   uint32_t m_windowImages;
@@ -236,7 +251,7 @@ enum class EndReason : uint8_t {
 /* BILAN (calculatrice -> Pi), §8.6 : 33 octets, puis images sautées u32
  * @33, décodage µs/image u32 @37, écran µs/image u32 @41, USB µs/image
  * u32 @45 (service de l'USB, interruption comprise, rapporté aux images) */
-constexpr size_t k_summarySize = 49;
+constexpr size_t k_summarySize = 53;   // @49 : réception µs par image (NUM, MTU de réception)
 void EncodeSummary(const Stats & stats, uint8_t format, uint16_t width, uint16_t height,
                    uint32_t usbBusyMs, EndReason reason, uint8_t * out);
 // Temps passé à servir l'USB par image reçue (µs)

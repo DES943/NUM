@@ -333,10 +333,17 @@ void LinkDevice::processOutPacket(uint8_t endpoint, bool dataReceived, uint16_t 
     m_rejectedWrites++;
     return;
   }
-  for (uint16_t i = 0; i < byteCount; i += 4) {
+  /* Un mot de FIFO par 4 octets, écrit tel quel (le tampon d'octets n'est
+   * pas forcément aligné : STR non aligné, accepté par le Cortex-M7) ;
+   * memcpy de 4 octets coûtait un appel par mot. */
+  typedef uint32_t __attribute__((aligned(1), may_alias)) UnalignedWord;
+  uint16_t whole = byteCount & ~3;
+  for (uint16_t i = 0; i < whole; i += 4) {
+    *reinterpret_cast<UnalignedWord *>(destination + i) = OTG.DFIFO0()->get();
+  }
+  if (whole < byteCount) {
     uint32_t word = OTG.DFIFO0()->get();
-    uint16_t count = byteCount - i < 4 ? byteCount - i : 4;
-    memcpy(destination + i, &word, count);
+    memcpy(destination + whole, &word, byteCount - whole);
   }
   m_fromHost.commit(byteCount);
   m_bytesReceived += byteCount;

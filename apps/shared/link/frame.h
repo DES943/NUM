@@ -17,8 +17,15 @@ constexpr uint8_t k_magic1 = 'M';
 constexpr uint8_t k_version = 1;
 constexpr size_t k_headerSize = 10;
 constexpr size_t k_crcSize = 2;
+// Charge maximale des trames émises par la calculatrice (et des tampons d'émission)
 constexpr uint16_t k_mtu = 512;
 constexpr size_t k_maxFrameSize = k_headerSize + k_mtu + k_crcSize;
+/* NUM : charge maximale acceptée en réception, annoncée dans le HELLO (§4) :
+ * une trame entière fait alors 2048 octets, une écriture 0x70 (§6.2). Le
+ * PC n'envoie de trames plus longues que 512 que s'il l'annonce aussi ; un
+ * ancien PC (512) ne change rien. */
+constexpr uint16_t k_rxMtu = 2036;
+constexpr size_t k_maxRxFrameSize = k_headerSize + k_rxMtu + k_crcSize;
 
 constexpr uint8_t k_flagFirst = 1;
 constexpr uint8_t k_flagLast = 2;
@@ -71,7 +78,7 @@ size_t Encode(const Frame & frame, uint8_t * buffer, size_t bufferSize);
  * une trame est invalide (§7). */
 class Decoder {
 public:
-  Decoder(uint16_t maxPayload = k_mtu);
+  Decoder(uint16_t maxPayload = k_rxMtu);
   void reset();
   // Ajoute des octets ; renvoie combien ont été pris (moins si plein).
   size_t feed(const uint8_t * data, size_t length);
@@ -81,7 +88,8 @@ public:
   uint32_t badFrames() const { return m_badFrames; }
 private:
   void drop(size_t count);
-  uint8_t m_buffer[2 * k_maxFrameSize];
+  uint8_t m_buffer[2 * k_maxRxFrameSize];
+  size_t m_start;    // début des octets utiles
   size_t m_length;
   size_t m_consumed; // trame rendue par next, à retirer au prochain appel
   uint16_t m_maxPayload;

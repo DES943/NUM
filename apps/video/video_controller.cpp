@@ -21,6 +21,8 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_usbBusyAtWindow(0),
   m_windowStart(0),
   m_decodeCycles(0),
+  m_waitCycles(0),
+  m_receiveCycles(0),
   m_drawCycles(0),
   m_listRequested(false),
   m_progressVisibility(),
@@ -619,7 +621,7 @@ uint32_t VideoController::usbBusyMs() const {
 void VideoController::startStream(uint64_t now) {
   m_stats.reset(now);
   m_status.hasSummary = false;         // m_stats repart : plus de BILAN à renvoyer
-  m_decodeCycles = m_drawCycles = 0;
+  m_decodeCycles = m_drawCycles = m_waitCycles = m_receiveCycles = 0;
   m_palette.reset();           // la palette du flux suit le DÉBUT
   m_usbBusyAtStart = m_usbBusyAtWindow = usbBusyMs();
   m_windowStart = now;
@@ -659,7 +661,7 @@ void VideoController::endStream(EndReason reason, uint64_t now) {
   m_seekBatch.reset();
   m_stats.finish(now);
   uint32_t perMicro = Ion::Timing::cyclesPerMicrosecond();
-  m_stats.setWork(m_decodeCycles / perMicro, m_drawCycles / perMicro);
+  m_stats.setWork(m_decodeCycles / perMicro, m_drawCycles / perMicro, m_receiveCycles / perMicro);
   m_status.usbBusyMs = usbBusyMs() - m_usbBusyAtStart;
   m_status.endReason = reason;
   m_status.summarySent = false;
@@ -753,7 +755,16 @@ void VideoController::receiveMessages(uint64_t now) {
 
 void VideoController::frame() {
   uint64_t now = Ion::Timing::millis();
-  m_session->update(now);      // les tuiles sont dessinées pendant ce temps
+  /* Les tuiles sont dessinées pendant update : ce qui reste, hors décodage,
+   * écran et attente du VBlank, est la réception (bilan @49) */
+  uint64_t tileCycles = m_decodeCycles + m_drawCycles + m_waitCycles;
+  uint32_t mark = Ion::Timing::cycleCount();
+  m_session->update(now);
+  uint32_t spent = Ion::Timing::cycleCount() - mark;
+  uint64_t inTiles = m_decodeCycles + m_drawCycles + m_waitCycles - tileCycles;
+  if (m_status.mode == Mode::Streaming && spent > inTiles) {
+    m_receiveCycles += spent - inTiles;
+  }
   receiveMessages(now);
   bool connected = m_session->isConnected();
   if (connected != m_status.connected) {
@@ -801,8 +812,24 @@ void VideoController::frame() {
 }
 
 void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t length) {
+  if (port != k_port || length == 0) {
+    return;
+  }
+  if (data[0] != k_tileBatch) {
+    receiveTile(data, length);
+    return;
+  }
+  size_t offset = 1;
+  const uint8_t * tile;
+  size_t tileLength;
+  while (NextBatchedTile(data, length, &offset, &tile, &tileLength)) {
+    receiveTile(tile, tileLength);
+  }
+}
+
+void VideoController::receiveTile(const uint8_t * data, size_t length) {
   Tile tile;
-  if (port != k_port || !ParseTile(data, length, &tile)) {
+  if (!ParseTile(data, length, &tile)) {
     return;
   }
   uint64_t now = Ion::Timing::millis();
@@ -826,7 +853,9 @@ void VideoController::fastReceived(uint8_t port, const uint8_t * data, size_t le
   if (!m_stats.hasImage() || tile.image != m_stats.lastImage()) {
     /* Nouvelle image : on attend le signal de l'écran pour dessiner juste
      * après le balayage (l'USB est servi pendant l'attente) */
+    uint32_t waitMark = Ion::Timing::cycleCount();
     Ion::Display::waitForVBlank();
+    m_waitCycles += Ion::Timing::cycleCount() - waitMark;
   }
   if (m_status.preparing) {
     setPreparing(false, now);  // la conversion a repris de l'avance

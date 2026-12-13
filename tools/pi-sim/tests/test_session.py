@@ -92,6 +92,27 @@ def test_negotiates_minimum():
     assert pair.pi.mtu == 256 and pair.pi.window == 2
 
 
+def test_large_mtu_only_when_both_announce_it():
+    from pisim.frame import LARGE_MTU
+    pair = Pair()
+    pair.pi.local_hello = Hello(mtu=LARGE_MTU)
+    pair.calc.local_hello = Hello(role=ROLE_CALCULATOR, mtu=LARGE_MTU, window=4)
+    pair.calc._reset_state()
+    pair.pi._reset_state()
+    pair.open()
+    assert pair.pi.mtu == LARGE_MTU
+    assert pair.pi.send_fast(17, bytes(range(256)) * 7 + bytes(LARGE_MTU - 1792))
+    pair.flush()
+    port, data = pair.calc.receive_fast()
+    assert port == 17 and len(data) == LARGE_MTU
+    # Ancienne calculatrice (512) : on reste à 512
+    old = Pair()
+    old.pi.local_hello = Hello(mtu=LARGE_MTU)
+    old.pi._reset_state()
+    old.open()
+    assert old.pi.mtu == 512 and not old.pi.send_fast(17, bytes(600))
+
+
 def test_frames_before_handshake_are_ignored():
     pair = Pair()
     pair.calc.link_opened()

@@ -319,9 +319,11 @@ unsigned int read(unsigned char * buffer, unsigned int bufferSize) {
     return 0;
   }
   IrqLock lock;
-  size_t length = s_device->fromHost()->take(buffer, bufferSize);
+  auto fromHost = s_device->fromHost();
+  size_t length = fromHost->length() < bufferSize ? fromHost->length() : bufferSize;
+  s_device->willTake(length);
+  fromHost->take(buffer, length);
   if (length > 0) {
-    s_device->didTake(length);
     s_device->kick();          // de la place : réarme la réception bulk
   }
   return length;

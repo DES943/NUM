@@ -43,6 +43,32 @@ QUIZ_CASE(video_parse_tile) {
   quiz_assert(!ParseTile(payload, 5, &tile));
 }
 
+QUIZ_CASE(video_tile_batch) {
+  const uint8_t pixels[6] = {1, 2, 3, 4, 5, 6};
+  uint8_t a[32], b[32];
+  size_t la = makeTile(a, 3, 0, 0, 0, 1, 1, 0, pixels, 2);
+  size_t lb = makeTile(b, 3, 1, 1, 0, 1, 1, 0, pixels + 2, 2);
+  uint8_t batch[80];
+  size_t n = 0;
+  batch[n++] = k_tileBatch;
+  batch[n++] = la & 0xFF; batch[n++] = la >> 8; memcpy(batch + n, a, la); n += la;
+  batch[n++] = lb & 0xFF; batch[n++] = lb >> 8; memcpy(batch + n, b, lb); n += lb;
+  size_t offset = 1;
+  const uint8_t * tile;
+  size_t length;
+  Tile parsed;
+  quiz_assert(NextBatchedTile(batch, n, &offset, &tile, &length) && length == la);
+  quiz_assert(ParseTile(tile, length, &parsed) && parsed.x == 0);
+  quiz_assert(NextBatchedTile(batch, n, &offset, &tile, &length) && length == lb);
+  quiz_assert(ParseTile(tile, length, &parsed) && parsed.x == 1);
+  quiz_assert(!NextBatchedTile(batch, n, &offset, &tile, &length));
+  // Longueur qui dépasse : arrêt, rien de lu au-delà
+  offset = 1;
+  batch[1] = 0xFF;
+  quiz_assert(!NextBatchedTile(batch, n, &offset, &tile, &length));
+  quiz_assert(!NextBatchedTile(a, la, &offset, &tile, &length));
+}
+
 QUIZ_CASE(video_expand_row) {
   // RGB565 petit-boutiste, agrandi ×2
   uint8_t pixels[4] = {0x00, 0xF8, 0xE0, 0x07};   // rouge, vert
@@ -162,13 +188,14 @@ QUIZ_CASE(video_summary_and_start) {
   quiz_assert(out[23] == 2 && out[24] == 160 && out[26] == 120);
   quiz_assert(out[28] == 0xBC && out[29] == 0x02);        // 700 ms
   quiz_assert(out[32] == 1);                              // arrêtée (STOP)
-  quiz_assert(k_summarySize == 49 && out[33] == 0 && out[37] == 0 && out[41] == 0);
+  quiz_assert(k_summarySize == 53 && out[49] == 0 && out[33] == 0 && out[37] == 0 && out[41] == 0);
   quiz_assert(out[45] == 0x30 && out[46] == 0x57 && out[47] == 0x05);   // 700 ms / 2 images = 350 000 µs
   // Images sautées (le plus grand total annoncé), temps de calcul par image
   stats.setSkipped(7);
   stats.setSkipped(3);
-  stats.setWork(3000, 5000);
+  stats.setWork(3000, 5000, 900);
   EncodeSummary(stats, 5, 320, 240, 0, EndReason::EndOfVideo, out);
+  quiz_assert(out[49] == 0xC2 && out[50] == 0x01);        // réception 450 µs par image
   quiz_assert(stats.skipped() == 7 && out[33] == 7);
   quiz_assert(out[37] == 0xDC && out[38] == 0x05);        // 1500 µs par image (2 images)
   quiz_assert(out[41] == 0xC4 && out[42] == 0x09);        // 2500 µs

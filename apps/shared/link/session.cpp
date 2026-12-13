@@ -64,7 +64,7 @@ bool Session::FastQueue::push(uint8_t port, const uint8_t * data, size_t length,
 Session::Session(ByteLink * link, const char * name) :
   m_link(link),
   m_name(name),
-  m_decoder(k_mtu),
+  m_decoder(k_rxMtu),
   m_now(0),
   m_linkOpen(false),
   m_failed(0),
@@ -342,8 +342,9 @@ void Session::send(Channel channel, Type type, uint8_t flags, uint8_t port, uint
 uint16_t Session::helloPayload(uint8_t * buffer) const {
   buffer[0] = k_version;
   buffer[1] = k_roleCalculator;
-  buffer[2] = k_mtu & 0xFF;
-  buffer[3] = k_mtu >> 8;
+  // MTU de réception (§4) : on n'émet jamais plus de k_mtu (m_mtu)
+  buffer[2] = k_rxMtu & 0xFF;
+  buffer[3] = k_rxMtu >> 8;
   uint16_t capabilities = k_capabilityFiles | k_capabilityChat | k_capabilityModule;
   if (m_pairingHandler != nullptr) {
     capabilities |= k_capabilityPairingNotice;

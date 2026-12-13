@@ -40,6 +40,7 @@ import time
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
 from . import bench, convert, fastconv, library, meter, numv, pong, video
+from .frame import LARGE_MTU
 from .files import FileClient, FileError, script_name_ok, to_crlf
 from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW, Hello, Session
 
@@ -52,6 +53,13 @@ def _read_stdin(lines: "queue.Queue") -> None:
     for line in sys.stdin:
         lines.put(line.rstrip("\n"))
     lines.put(None)
+
+
+def _direct_mtu() -> int:
+    """MTU annoncé sur une liaison directe (USB, TCP) : LARGE_MTU, ou
+    PISIM_MTU (ex. 512 : comparer avec l'ancien fonctionnement)."""
+    text = os.environ.get("PISIM_MTU", "")
+    return max(64, min(LARGE_MTU, int(text))) if text.isdigit() else LARGE_MTU
 
 
 def _is_local_pi() -> bool:
@@ -77,7 +85,9 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         from . import wireless
         hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32], window=WIRELESS_WINDOW)
     elif relay_enabled or _is_local_pi():
-        hello = Hello(capabilities=CAP_CHAT | CAP_FILES | CAP_RELAY)
+        hello = Hello(capabilities=CAP_CHAT | CAP_FILES | CAP_RELAY, mtu=_direct_mtu())
+    else:
+        hello = Hello(mtu=_direct_mtu())
     session = Session(send_bytes=lambda data: link.send(data),
                       close_link=lambda: link.close_client(), log=_log, hello=hello)
     if kind in ("wifi", "ble"):

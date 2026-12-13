@@ -63,6 +63,12 @@ extern const uint8_t k_pongFrame[k_pingFrameSize];
  *   Renvoie le nouveau scan. */
 size_t answerBatchPings(uint8_t * data, size_t length, ByteBuffer * toHost);
 size_t answerStreamPings(ByteBuffer * fromHost, ByteBuffer * toHost, size_t scan);
+/* Nouveau scan quand l'application retire `taken` octets du début de
+ * fromHost (data, length : avant le retrait). Si elle prend une partie de la
+ * trame incomplète qui commence à scan, le repérage saute à la fin de cette
+ * trame au lieu de repartir de 0 au milieu de sa charge (octet par octet :
+ * avec des trames de 2 Ko, le quart de la réception). */
+size_t pingScanAfterTake(const uint8_t * data, size_t length, size_t scan, size_t taken);
 
 }
 }

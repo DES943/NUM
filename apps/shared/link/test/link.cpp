@@ -21,8 +21,31 @@ static const uint8_t k_chatData[] = {0x4e, 0x4d, 0x01, 0x02, 0x01, 0x03, 0x01, 0
 static const uint8_t k_chatAck[] = {0x4e, 0x4d, 0x01, 0x02, 0x02, 0x00, 0x01, 0x01, 0x01, 0x00, 0x01, 0x13, 0xc6};
 static const uint8_t k_ping[] = {0x4e, 0x4d, 0x01, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a, 0x7d};
 
+static uint16_t bitwiseCrc16(const uint8_t * data, size_t length, uint16_t crc) {
+  for (size_t i = 0; i < length; i++) {
+    crc ^= static_cast<uint16_t>(data[i]) << 8;
+    for (int bit = 0; bit < 8; bit++) {
+      crc = (crc & 0x8000) ? static_cast<uint16_t>((crc << 1) ^ 0x1021) : static_cast<uint16_t>(crc << 1);
+    }
+  }
+  return crc;
+}
+
 QUIZ_CASE(link_crc16) {
   CHECK(Crc16(reinterpret_cast<const uint8_t *>("123456789"), 9) == 0x29B1);
+  // Table (ou unité CRC) = l'ancienne version bit à bit, toutes longueurs et alignements
+  static uint8_t data[300];
+  uint32_t state = 12345;
+  for (size_t i = 0; i < sizeof(data); i++) {
+    state = state * 1103515245 + 12345;
+    data[i] = static_cast<uint8_t>(state >> 16);
+  }
+  for (size_t offset = 0; offset < 4; offset++) {
+    for (size_t length = 0; length + offset <= sizeof(data); length += 7) {
+      CHECK(Crc16(data + offset, length) == bitwiseCrc16(data + offset, length, 0xFFFF));
+      CHECK(Crc16(data + offset, length, 0x1D0F) == bitwiseCrc16(data + offset, length, 0x1D0F));
+    }
+  }
 }
 
 QUIZ_CASE(link_encode_vectors) {
@@ -116,7 +139,7 @@ public:
   }
   bool m_open;
 private:
-  uint8_t m_in[1024];
+  uint8_t m_in[4096];
   size_t m_inLength;
   uint8_t m_out[1024];
   size_t m_outLength;
@@ -126,6 +149,56 @@ static void injectHello(FakeLink * link) {
   const uint8_t hello[] = {1, 2, 0x00, 0x02, 4, 0x02, 0x00, 6, 'p', 'i', '-', 's', 'i', 'm'};
   Frame frame = {Channel::Control, Type::Hello, 0, 0, 0, sizeof(hello), hello};
   link->inject(frame);
+}
+
+/* MTU de réception (§4) : la calculatrice annonce 2036 octets, accepte des
+ * trames de cette taille, mais n'émet jamais plus de 512. */
+namespace {
+class CountingHandler : public FastHandler {
+public:
+  CountingHandler() : count(0), length(0), last(0) {}
+  void fastReceived(uint8_t port, const uint8_t * data, size_t size) override {
+    count++;
+    length = size;
+    last = data[size - 1];
+  }
+  int count;
+  size_t length;
+  uint8_t last;
+};
+}
+
+QUIZ_CASE(link_session_large_receive_mtu) {
+  FakeLink link;
+  Session session(&link, "NUM");
+  CountingHandler handler;
+  session.setFastHandler(17, &handler);
+  uint8_t storage[1024];
+  Frame out[8];
+  const uint8_t hello[] = {1, 2, 0xF4, 0x07, 4, 0x02, 0x00, 2, 'p', 'i'};   // MTU 2036
+  link.inject(Frame{Channel::Control, Type::Hello, 0, 0, 0, sizeof(hello), hello});
+  session.update(1000);
+  CHECK(session.isConnected());
+  CHECK(link.takeOut(out, 8, storage) == 1 && out[0].type == Type::HelloAck);
+  CHECK((out[0].payload[2] | (out[0].payload[3] << 8)) == k_rxMtu);
+  CHECK(session.mtu() == k_mtu);
+  static uint8_t big[k_rxMtu];
+  for (size_t i = 0; i < sizeof(big); i++) {
+    big[i] = static_cast<uint8_t>(i * 7);
+  }
+  link.inject(Frame{Channel::Fast, Type::Data, k_flagFirstLast, 17, 0, k_rxMtu, big});
+  session.update(1001);
+  CHECK(handler.count == 1 && handler.length == k_rxMtu && handler.last == big[k_rxMtu - 1]);
+  // Une trame plus longue que le MTU de réception est rejetée
+  Decoder decoder;
+  static uint8_t encoded[k_maxRxFrameSize + 1];
+  static uint8_t tooBig[k_rxMtu + 1];
+  size_t size = Encode(Frame{Channel::Fast, Type::Data, k_flagFirstLast, 17, 1, k_rxMtu + 1, tooBig}, encoded, sizeof(encoded));
+  CHECK(size == k_maxRxFrameSize + 1);
+  decoder.feed(encoded, 2048);
+  decoder.feed(encoded + 2048, size - 2048);
+  Frame frame;
+  CHECK(!decoder.next(&frame) && decoder.badFrames() >= 1);
 }
 
 QUIZ_CASE(link_session_handshake_and_chat) {

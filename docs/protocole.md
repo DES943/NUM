@@ -214,7 +214,19 @@ attente. Les `ACK` partent toujours en priorité contrôle.
 | 1 + n | nom lisible (longueur puis UTF-8, ≤ 32 octets), ex. `NUM 1.1` |
 
 Valeurs effectives : MTU = minimum des deux, fenêtre = minimum des deux.
-Valeurs proposées : calculatrice MTU **512**, fenêtre **4**.
+Valeurs proposées : calculatrice MTU **2036** (depuis le point 2 des
+performances, 512 avant), fenêtre **4**.
+
+**MTU de réception (NUM).** Le champ MTU dit ce que *reçoit* celui qui
+envoie le HELLO. La calculatrice annonce 2036 octets (une trame entière
+fait alors 2048 octets, un ÉCRIRE `0x70`, §6.2) mais n'émet jamais plus de
+512 : ses tampons d'émission (fenêtre du canal 1) restent à 512.
+`pi-sim` annonce 2036 sur les liaisons directes (USB, TCP ; `PISIM_MTU=512`
+pour comparer) et 512 en Wi-Fi et en Bluetooth (un ancien relais rejette
+les trames plus longues). Compatibilité : avec une ancienne calculatrice ou
+un ancien `pi-sim` (512), le minimum reste 512 et rien ne change. Le
+décodeur de la calculatrice accepte 2036 octets ; il garde un indice de
+début au lieu de décaler son tampon à chaque trame.
 
 **Règles.**
 - Avant la poignée de main, toute trame autre que `HELLO`/`HELLO_ACK` est
@@ -1014,16 +1026,23 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 - Les pixels vont ligne par ligne. La tuile doit tenir dans l'écran une
   fois agrandie ; sinon (ou longueur incohérente, codage inconnu, bloc LZ4
   abîmé ou trop court), elle est ignorée.
+- **LOT DE TUILES** `0x02` (NUM) : `0x02`, puis pour chaque tuile sa
+  longueur u16 et le message TUILE entier, dans l'ordre. `pi-sim` groupe
+  ainsi les tuiles quand le MTU négocié dépasse 1024 (calculatrice récente
+  en USB ou TCP) : ~4 tuiles par trame de ≤ 2036 octets, 5 fois moins de
+  trames. Avec un MTU de 512, chaque tuile part seule, comme avant. La
+  calculatrice traite chaque tuile du lot comme une TUILE reçue seule
+  (`NextBatchedTile`, `VideoController::receiveTile`).
 - **Taille** : charge ≤ 500 octets, donc trame ≤ 512 octets ; quatre trames
   remplissent exactement un ÉCRIRE de 2048 octets (§6.3). Une tuile que LZ4
   ne ramène pas sous 488 octets part en deux tuiles brutes : 32 × 30 en
   palette → deux 32 × 15 ; 32 × 15 en RGB565 → deux 16 × 15 (moitiés
   gauche et droite) ; 32 × 16 en YUV → deux 16 × 16. Une tuile
-  décompressée fait au plus 960 octets (768 en YUV). **MTU** : on reste à 512. Un MTU de ~2000 octets
-  ferait des tuiles 4 fois plus grosses sans gagner de débit (la limite est
-  le nombre de requêtes USB, et un ÉCRIRE porte déjà 2048 octets) ; une
-  trame perdue ou écrasée effacerait 4 fois plus d'image, et les tampons
-  de trame des deux côtés devraient grossir d'autant.
+  décompressée fait au plus 960 octets (768 en YUV). **MTU** : les tuiles
+  gardent cette taille ; un MTU de 2036 sert à les grouper (LOT DE TUILES),
+  pas à les agrandir : une trame perdue n'efface qu'un lot de petites
+  tuiles, et le coût par trame (encodage et file de `pi-sim`, CRC,
+  décodeur, gestionnaire) est payé 5 fois moins souvent.
 - **Dessin sur la calculatrice** (`VideoController::drawTile`) : une
   tuile part à l'écran en un seul envoi (une fenêtre, puis les pixels),
   par bandes de 2 048 pixels au plus, et non plus ligne par ligne ; chaque
@@ -1124,7 +1143,7 @@ Dans un nom de fichier, `-160x120-256c`, `-320x240-palette`,
 | `0x10` DÉBUT | Pi → calculatrice | format u8, largeur u16, hauteur u16, agrandissement u8, drapeaux u8 (bit 0 delta, bit 1 boucle), images/s max u8, longueur du nom u8, nom (UTF-8 NFKD, ≤ 32 octets) |
 | `0x12` PALETTE | Pi → calculatrice | premier index u8, nombre n u8, puis n couleurs RGB565 u16 (premier + n ≤ 256 ; 100 couleurs au plus par message, donc 3 messages pour 256) ; s'applique aux tuiles qui suivent |
 | `0x11` FIN | Pi → calculatrice | images envoyées u32, tuiles envoyées u32, durée u32 (ms), images sautées u32 (facultatif, @13) |
-| `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) ; depuis la partie 3, 45 octets : images sautées u32 @33 (selon le Pi), décodage u32 @37 et écran u32 @41 (µs par image reçue) ; 49 octets : service USB u32 @45 (µs par image reçue, interruption comprise ; décodage + écran + USB = temps de la calculatrice par image, affiché dans le Bilan et la colonne « calc. » des bancs). `pi-sim` lit aussi les BILAN de 33 et 45 octets |
+| `0x90` BILAN (33 octets) | calculatrice → Pi, à la FIN, au STOP et en quittant l'app | durée u32 (ms, pauses exclues) @1, images reçues u32 @5, octets u32 @9, tuiles u32 @13, tuiles perdues u32 @17, images/s minimal ×10 u16 @21, format u8 @23, largeur u16 @24, hauteur u16 @26, temps de service USB u32 (ms) @28, raison u8 @32 (`0` FIN, `1` STOP (Retour), `2` app quittée) ; depuis la partie 3, 45 octets : images sautées u32 @33 (selon le Pi), décodage u32 @37 et écran u32 @41 (µs par image reçue) ; 49 octets : service USB u32 @45 (µs par image reçue, interruption comprise) ; 53 octets : réception u32 @49 (µs par image reçue : `Session::update` hors tuiles, c'est-à-dire lecture du tampon USB, découpage en trames et CRC ; décodage + écran + réception + USB = temps de la calculatrice par image, affiché dans le Bilan et la colonne « calc. » des bancs). `pi-sim` lit aussi les BILAN de 33, 45 et 49 octets |
 | `0x13` BILAN ? | Pi → calculatrice | vide : renvoyer le BILAN du dernier flux (pi-sim le demande chaque seconde tant qu'il ne l'a pas reçu après la FIN, 6 s au plus ; la calculatrice le renvoie aussi d'elle-même tant qu'il n'est pas confirmé) |
 | `0x91` IMAGE COMPLÈTE | calculatrice → Pi | demande de renvoyer toutes les tuiles (bandeau masqué) ; avec haut u16 et bas u16 (lignes de l'écran, bas exclu), seulement les tuiles de cette bande (barre de lecture cachée) ; un Pi d'avant renvoie tout l'écran |
 

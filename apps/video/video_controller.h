@@ -42,6 +42,7 @@ public:
   void viewWillAppear() override;
   void viewDidDisappear() override;
   void fastReceived(uint8_t port, const uint8_t * data, size_t length) override;
+  void receiveTile(const uint8_t * data, size_t length);
   /* Sortie de l'application : bilan du flux en cours, confirmé par le Pi
    * (150 ms au plus), avant que App ferme la session (BYE) */
   void prepareToClose();
@@ -88,6 +89,8 @@ private:
   uint32_t m_usbBusyAtWindow;
   uint64_t m_windowStart;
   uint64_t m_decodeCycles;     // drawTile : décodage (LZ4, couleurs)
+  uint64_t m_waitCycles;       // attente de l'écran (VBlank) avant une image
+  uint64_t m_receiveCycles;    // Session::update hors tuiles : lecture, trames, CRC
   uint64_t m_drawCycles;       // drawTile : lignes envoyées à l'écran
   bool m_listRequested;
   ProgressVisibility m_progressVisibility;
