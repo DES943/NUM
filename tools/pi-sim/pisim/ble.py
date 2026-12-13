@@ -37,6 +37,13 @@ PKT_OPEN = 0x01
 PKT_CLOSE = 0x02
 
 MIN_PACKET = 20             # ATT par défaut (MTU 23 - 3)
+# Annonce du Pi (BlePeripheral) : BlueZ l'arrête quand un central se connecte
+# et ne la relance pas toujours après son départ ; AdvertisingKeeper la
+# relance après chaque déconnexion ou échec, et si elle a disparu
+KEEPER_PERIOD_S = 2.0       # vérification de l'annonce et des connexions
+READVERTISE_AFTER_S = 0.5   # après une déconnexion : relance
+READVERTISE_IDLE_S = 60.0   # sans connexion : relance de précaution (BlueZ peut se tromper sur son état)
+READVERTISE_RETRY_S = (2.0, 30.0)   # échec : nouvel essai, délai doublé jusqu'au maximum
 DEFAULT_NOTIFY = 182        # MTU 185 de macOS, si le Mac n'en dit rien
 NOTIFY_TIMEOUT_S = 5.0
 BLUETOOTH_SILENT = ("le Bluetooth du Mac ne répond pas : allumé ? Réglages Système > Confidentialité et "
@@ -125,8 +132,11 @@ class PeripheralHub:
     chaque paquet écrit dans RX ; accept(pipe) est appelé pour chaque OUVRE
     (PeerServer y fait la poignée de main) ; notify(paquet) envoie dans TX."""
 
-    def __init__(self, notify, accept):
+    def __init__(self, notify, accept, on_idle=None):
+        """on_idle() : la liaison en cours vient de se fermer (fin normale,
+        poignée de main ratée, pair muet) ; l'annonce doit être relancée."""
         self._notify, self._accept = notify, accept
+        self._on_idle = on_idle or (lambda: None)
         self.pipe = None
 
     def on_write(self, packet: bytes) -> None:
@@ -136,15 +146,77 @@ class PeripheralHub:
             if self.pipe is not None:
                 self.pipe.lost()            # liaison précédente oubliée
             size = struct.unpack("<H", packet[1:3])[0] if len(packet) >= 3 else DEFAULT_NOTIFY
-            self.pipe = PacketPipe(self._notify, size)
-            self._accept(self.pipe)
+            pipe = PacketPipe(self._notify, size)
+            pipe._on_close = lambda: self._closed(pipe)
+            self.pipe = pipe
+            self._accept(pipe)
         elif self.pipe is not None:
             self.pipe.on_packet(packet)
+
+    def _closed(self, pipe) -> None:
+        if self.pipe is pipe:
+            self.pipe = None
+        self._on_idle()
+
+    @property
+    def busy(self) -> bool:
+        """Une liaison ouverte et pas encore perdue."""
+        pipe = self.pipe
+        return pipe is not None and not pipe.closed and not pipe.remote_closed
 
     def disconnected(self) -> None:
         if self.pipe is not None:
             self.pipe.lost()
             self.pipe = None
+        self._on_idle()
+
+
+class AdvertisingKeeper:
+    """Quand relancer l'annonce du Pi (pur, testé sans radio).
+
+    step(connecté, annonce_active) est appelé toutes les KEEPER_PERIOD_S avec
+    ce que BlueZ dit (None : on ne sait pas) et rend True s'il faut relancer
+    l'annonce maintenant ; done(ok) donne le résultat. request() : relance
+    demandée (liaison fermée, poignée de main ratée)."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self.connected = False
+        self._due = None
+        self._last = clock()
+        self._retry = READVERTISE_RETRY_S[0]
+        self.relaunches = 0
+        self.failures = 0
+
+    def request(self, delay: float = None) -> None:
+        due = self._clock() + (READVERTISE_AFTER_S if delay is None else delay)
+        self._due = due if self._due is None else min(self._due, due)
+
+    def step(self, connected, advertising) -> bool:
+        now = self._clock()
+        if connected is not None:
+            if self.connected and not connected:
+                self.request()              # le central est parti
+            self.connected = connected
+        if self.connected:
+            return False                    # BlueZ n'annonce pas pendant une connexion : normal
+        if self._due is not None:
+            return now >= self._due
+        if advertising is False:
+            return True                     # l'annonce a disparu
+        return now - self._last >= READVERTISE_IDLE_S
+
+    def done(self, ok: bool) -> None:
+        now = self._clock()
+        self._last = now
+        if ok:
+            self._due = None
+            self._retry = READVERTISE_RETRY_S[0]
+            self.relaunches += 1
+        else:
+            self.failures += 1
+            self._due = now + self._retry
+            self._retry = min(self._retry * 2, READVERTISE_RETRY_S[1])
 
 
 # --- Radio ---
@@ -174,6 +246,17 @@ def available() -> str:
         return "bleak absent (pip install bleak)"
 
 
+def explain_error(error) -> str:
+    """Message d'une erreur BlueZ, en clair quand on connaît la cause."""
+    text = str(error) or type(error).__name__
+    if "0x0b" in text.lower() or "Rejected" in text or "NotReady" in text or "Not Powered" in text:
+        return (f"{text} : adaptateur Bluetooth bloqué ou éteint ? sudo rfkill unblock bluetooth ; "
+                "bluetoothctl power on (ou sudo num bluetooth marche)")
+    if "Maximum advertisments reached" in text or "Maximum advertisements" in text:
+        return f"{text} : une autre annonce occupe l'adaptateur (redémarrer bluetooth)"
+    return text
+
+
 class BlePeripheral:
     """Pi : annonce le service NUM Link sous le nom name et passe chaque
     liaison ouverte par un Mac à accept(pipe, adresse)."""
@@ -185,8 +268,13 @@ class BlePeripheral:
             raise RuntimeError("bless absent : .venv/bin/pip install bless (Pi, BlueZ)") from error
         self.log = log
         self._runner = _LoopThread("Bluetooth (périphérique)")
-        self._hub = PeripheralHub(self._notify, lambda pipe: accept(pipe, ("Bluetooth", 0)))
+        self._keeper = AdvertisingKeeper()
+        self._wake = threading.Event()
+        self._stopping = False
+        self._hub = PeripheralHub(self._notify, lambda pipe: accept(pipe, ("Bluetooth", 0)),
+                                  on_idle=self._relaunch_soon)
         self._lock = threading.Lock()
+        self._last_error = None
 
         async def start():
             server = BlessServer(name=name, loop=self._runner.loop)
@@ -205,6 +293,85 @@ class BlePeripheral:
             return server
         self._server = self._runner.run(start(), timeout=20)
         log(f"Bluetooth : « {name} » annoncé (service NUM Link)")
+        threading.Thread(target=self._keep_advertising, daemon=True, name="Bluetooth : annonce").start()
+
+    # --- Annonce relancée (docs/sans-fil.md §3) ---
+
+    def _relaunch_soon(self) -> None:
+        self._keeper.request()
+        self._wake.set()
+
+    def _keep_advertising(self) -> None:
+        while not self._stopping:
+            self._wake.wait(KEEPER_PERIOD_S)
+            self._wake.clear()
+            if self._stopping:
+                return
+            try:
+                connected, advertising = self._runner.run(self._radio_state(), timeout=10)
+            except Exception:
+                connected, advertising = None, None
+            if connected is False and self._hub.busy:
+                self._hub.disconnected()    # radio coupée sans FERME : la liaison est perdue tout de suite
+            if not self._keeper.step(connected, advertising):
+                continue
+            try:
+                self._runner.run(self._readvertise(), timeout=15)
+                ok, error = True, None
+            except Exception as failure:
+                ok, error = False, explain_error(failure)
+            self._keeper.done(ok)
+            if ok:
+                self._last_error = None
+                self.log("Bluetooth : annonce relancée")
+            elif error != self._last_error:
+                self._last_error = error
+                self.log(f"Bluetooth : annonce impossible ({error}) ; nouvel essai")
+
+    async def _radio_state(self):
+        """(un central est connecté ?, l'annonce est active ?) d'après BlueZ ;
+        None quand on ne sait pas."""
+        server = self._server
+        connected = advertising = None
+        try:
+            advertising = bool(await server.is_advertising())
+        except Exception:
+            pass
+        bus = getattr(server, "bus", None)
+        adapter = getattr(server, "adapter", None)
+        path = getattr(adapter, "path", None)
+        if bus is not None:
+            try:
+                introspection = await bus.introspect("org.bluez", "/")
+                manager = bus.get_proxy_object("org.bluez", "/", introspection).get_interface(
+                    "org.freedesktop.DBus.ObjectManager")
+                objects = await manager.call_get_managed_objects()
+                connected = False
+                for object_path, interfaces in objects.items():
+                    device = interfaces.get("org.bluez.Device1")
+                    if device is None or (path and not object_path.startswith(path + "/")):
+                        continue
+                    value = device.get("Connected")
+                    if getattr(value, "value", value):
+                        connected = True
+            except Exception:
+                connected = None
+        if connected is None:
+            connected = self._hub.busy
+        return connected, advertising
+
+    async def _readvertise(self):
+        server = self._server
+        app = getattr(server, "app", None)
+        adapter = getattr(server, "adapter", None)
+        if app is None or adapter is None:
+            raise RuntimeError("bless sans BlueZ : relance impossible")
+        if getattr(app, "advertisements", None):
+            try:
+                await app.stop_advertising(adapter)
+            except Exception:
+                pass                        # déjà retirée par BlueZ
+        await app.start_advertising(adapter)
 
     def _on_write(self, characteristic, value, **kwargs):
         if str(characteristic.uuid).lower() == RX_UUID:
@@ -222,6 +389,8 @@ class BlePeripheral:
             self._runner.run(send(), timeout=NOTIFY_TIMEOUT_S)
 
     def close(self):
+        self._stopping = True
+        self._wake.set()
         self._hub.disconnected()
         try:
             self._runner.run(self._server.stop(), timeout=5)

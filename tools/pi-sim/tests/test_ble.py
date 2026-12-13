@@ -135,3 +135,155 @@ def test_pair_chat_file_and_radio_loss_over_ble(setup):
     assert setup.radio.connects == 2
     assert setup.mac_session.send_chat("de retour")
     setup.until(lambda: "de retour" in setup.calc.chat)
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_keeper_relaunches_after_disconnect_failure_and_disappearance():
+    clock = _Clock()
+    keeper = ble.AdvertisingKeeper(clock)
+    assert not keeper.step(False, True)                     # annonce active, personne : rien
+    assert not keeper.step(True, False)                     # connecté : BlueZ n'annonce pas, normal
+    clock.now += 5
+    assert not keeper.step(False, False)                    # le Mac vient de partir : relance dans 0,5 s
+    clock.now += ble.READVERTISE_AFTER_S
+    assert keeper.step(False, False)
+    keeper.done(True)
+    assert keeper.relaunches == 1
+    assert not keeper.step(False, True)
+    # L'annonce disparaît sans déconnexion vue (BlueZ l'a retirée)
+    clock.now += 1
+    assert keeper.step(False, False)
+    # Échec : nouvel essai après 2 s, puis 4 s
+    keeper.done(False)
+    assert not keeper.step(False, False)
+    clock.now += ble.READVERTISE_RETRY_S[0]
+    assert keeper.step(False, False)
+    keeper.done(False)
+    clock.now += ble.READVERTISE_RETRY_S[0]
+    assert not keeper.step(False, False)
+    clock.now += ble.READVERTISE_RETRY_S[0]
+    assert keeper.step(False, False)
+    keeper.done(True)
+    # Demande explicite (liaison fermée), et relance de précaution sans connexion
+    keeper.request()
+    clock.now += 1
+    assert keeper.step(None, None)
+    keeper.done(True)
+    assert not keeper.step(False, True)
+    clock.now += ble.READVERTISE_IDLE_S
+    assert keeper.step(False, True)
+
+
+def test_hub_reports_idle_when_link_closes():
+    idle = []
+    accepted = []
+    hub = ble.PeripheralHub(lambda p: None, accepted.append, on_idle=lambda: idle.append(1))
+    hub.on_write(bytes([ble.PKT_OPEN]) + struct.pack("<H", 100))
+    assert hub.busy and not idle
+    accepted[-1].close()                                     # poignée de main ratée, pair muet…
+    assert idle == [1] and hub.pipe is None and not hub.busy
+    hub.on_write(bytes([ble.PKT_OPEN]))
+    hub.disconnected()                                       # radio coupée
+    assert len(idle) == 2
+
+
+def test_explain_error_names_rfkill():
+    text = ble.explain_error(RuntimeError("Failed to add advertisement: Rejected (0x0b)"))
+    assert "rfkill unblock bluetooth" in text
+
+
+class _FakeApp:
+    def __init__(self):
+        self.advertisements = []
+        self.starts = 0
+
+    async def start_advertising(self, adapter):
+        self.advertisements.append(object())
+        self.starts += 1
+
+    async def stop_advertising(self, adapter):
+        self.advertisements.pop()
+
+
+class _FakeCharacteristic:
+    def __init__(self, uuid):
+        self.uuid, self.value = uuid, None
+
+
+class _FakeBlessServer:
+    instances = []
+
+    def __init__(self, name, loop=None):
+        self.app = _FakeApp()
+        self.adapter = type("Adapter", (), {"path": "/org/bluez/hci0"})()
+        self.characteristics = {}
+        self.notified = []
+        self.read_request_func = self.write_request_func = None
+        _FakeBlessServer.instances.append(self)
+
+    async def add_new_service(self, uuid):
+        pass
+
+    async def add_new_characteristic(self, service, uuid, properties, value, permissions):
+        self.characteristics[uuid] = _FakeCharacteristic(uuid)
+
+    async def start(self):
+        await self.app.start_advertising(self.adapter)
+
+    async def stop(self):
+        pass
+
+    async def is_advertising(self):
+        return bool(self.app.advertisements)
+
+    def get_characteristic(self, uuid):
+        return self.characteristics[uuid]
+
+    def update_value(self, service, uuid):
+        self.notified.append(bytes(self.characteristics[uuid].value))
+
+
+def test_peripheral_readvertises_after_each_link(monkeypatch):
+    """Le Pi réannonce après chaque départ du Mac : pair, bench, send, pair
+    s'enchaînent sans redémarrer le service (radio simulée)."""
+    import time
+    import types
+    fake = types.ModuleType("bless")
+    fake.BlessServer = _FakeBlessServer
+    fake.GATTAttributePermissions = types.SimpleNamespace(writeable=1, readable=2)
+    fake.GATTCharacteristicProperties = types.SimpleNamespace(write=1, write_without_response=2, notify=4, read=8)
+    monkeypatch.setitem(sys.modules, "bless", fake)
+    monkeypatch.setattr(ble, "KEEPER_PERIOD_S", 0.02)
+    monkeypatch.setattr(ble, "READVERTISE_AFTER_S", 0.0)
+    links = []
+    logs = []
+    peripheral = ble.BlePeripheral("NUM-TEST", lambda pipe, address: links.append(pipe), log=logs.append)
+    try:
+        server = _FakeBlessServer.instances[-1]
+        rx = server.characteristics[ble.RX_UUID]
+
+        def wait(condition):
+            end = time.monotonic() + 3
+            while not condition():
+                assert time.monotonic() < end, logs
+                time.sleep(0.01)
+
+        for round_ in range(4):                       # pair, bench, send, pair
+            starts = server.app.starts
+            server.app.advertisements.clear()         # BlueZ coupe l'annonce pendant la connexion
+            server.write_request_func(rx, bytearray([ble.PKT_OPEN]) + struct.pack("<H", 100))
+            wait(lambda: len(links) == round_ + 1)
+            links[-1].sendall(b"bonjour")
+            assert server.notified[-1] == bytes([ble.PKT_DATA]) + b"bonjour"
+            links[-1].close()                         # le Mac part (ou se tait 5 s)
+            wait(lambda: server.app.starts > starts and server.app.advertisements)
+        assert "Bluetooth : annonce relancée" in logs
+    finally:
+        peripheral.close()
