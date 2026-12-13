@@ -79,7 +79,18 @@ def test_service_notify_et_tot():
     text = _read("num-link.service")
     assert "Type=notify" in text
     assert "DefaultDependencies=no" in text
-    assert "network" not in text.split("[Service]")[0].replace("réseau", "")
+    unit = text.split("[Service]")[0]
+    after = [line for line in unit.splitlines() if line.startswith("After=")]
+    assert after and "network" not in after[0]
+    # local-fs.target et tmpfiles attendent tmp.mount, donc swap.target (~8 s sur le Pi)
+    assert "local-fs.target" not in after[0] and "tmpfiles" not in after[0] and "swap" not in after[0]
+    assert "RuntimeDirectory=num-link" in text and "Environment=TMPDIR=/run/num-link" in text
+
+
+def test_demarrage_rapide_garde():
+    script = _read("install-pi.sh")
+    assert "/etc/num-link/demarrage-rapide" in script and "--demarrage-normal" in script
+    assert "systemctl mask rpi-resize-swap-file.service" in script
 
 
 def test_notify_ready(monkeypatch):

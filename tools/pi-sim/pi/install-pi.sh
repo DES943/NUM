@@ -18,7 +18,9 @@
 #   --videos DOSSIER    dossier de vidéos servi (par défaut : ~NOM/videos)
 #   --demarrage-rapide  réglages de boot plus rapides (voir docs/pi.md) :
 #                       pas d'écran de démarrage, pas de délai, pas d'attente
-#                       du réseau
+#                       du réseau ; gardés aux installations suivantes
+#                       (/etc/num-link/demarrage-rapide)
+#   --demarrage-normal  retire ces réglages
 #   --sans-service      tout sauf le service (essais à la main)
 #   --garder-nom-hote   ne pas renommer la machine en num-xxxx
 #   --sans-selftest     pas de vérification à la fin
@@ -46,10 +48,11 @@ while [ $# -gt 0 ]; do
         --utilisateur) USER_NAME=$2; shift 2 ;;
         --videos) VIDEOS=$2; shift 2 ;;
         --demarrage-rapide) FAST_BOOT=1; shift ;;
+        --demarrage-normal) FAST_BOOT=undo; shift ;;
         --sans-service) SERVICE=0; shift ;;
         --garder-nom-hote) KEEP_HOSTNAME=1; shift ;;
         --sans-selftest) SELFTEST=0; shift ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "option inconnue : $1" >&2; exit 2 ;;
     esac
 done
@@ -357,8 +360,31 @@ else
     note "attention : NetworkManager absent, num-wifi indisponible"
 fi
 
+# Démarrage rapide demandé une fois : gardé (deploy-pi.sh sans option ne
+# le défait pas), jusqu'à --demarrage-normal
+FAST_MARK=/etc/num-link/demarrage-rapide
+FAST_TEXT="non (--demarrage-rapide pour l'activer)"
+if [ "$FAST_BOOT" = 0 ] && [ -f "$FAST_MARK" ]; then
+    FAST_BOOT=1
+    echo "démarrage rapide déjà choisi : réglages réappliqués (--demarrage-normal pour revenir)"
+fi
+if [ "$FAST_BOOT" = undo ]; then
+    say "Démarrage normal (réglages rapides retirés)"
+    rm -f "$FAST_MARK" /etc/systemd/system/NetworkManager.service.d/num-apres-pisim.conf
+    systemctl unmask rpi-resize-swap-file.service 2>/dev/null || true
+    systemctl enable NetworkManager-wait-online.service 2>/dev/null || true
+    systemctl daemon-reload
+    note "démarrage rapide retiré (config.txt, cmdline.txt et cloud-init laissés tels quels)"
+    FAST_TEXT="non (retiré)"
+fi
 if [ "$FAST_BOOT" = 1 ]; then
     say "Démarrage rapide"
+    install -d -m 755 /etc/num-link
+    if [ ! -f "$FAST_MARK" ]; then
+        echo "# NUM : install-pi.sh --demarrage-rapide (retirer : --demarrage-normal)" > "$FAST_MARK"
+        note "démarrage rapide activé (gardé aux prochaines installations)"
+    fi
+    FAST_TEXT="oui"
     CONFIG=/boot/firmware/config.txt
     [ -f "$CONFIG" ] || CONFIG=/boot/config.txt
     for line in disable_splash=1 boot_delay=0; do
@@ -394,8 +420,11 @@ if [ "$FAST_BOOT" = 1 ]; then
     printf '%s\n' "# NUM (--demarrage-rapide) : après pi-sim prêt (USB ouvert)" "[Unit]" \
         "After=num-link.service" > /etc/systemd/system/NetworkManager.service.d/num-apres-pisim.conf
     # Taille du fichier d'échange recalculée à chaque boot (2,7 s) : inutile
-    # tant que la mémoire ne change pas
+    # tant que la mémoire ne change pas. Masqué, pas seulement désactivé :
+    # il est tiré par une dépendance statique (disable ne l'arrêtait pas)
     systemctl disable rpi-resize-swap-file.service 2>/dev/null || true
+    systemctl mask rpi-resize-swap-file.service 2>/dev/null || true
+    systemctl daemon-reload
     # Inutile sur un module sans clavier ni modem ; les mises à jour apt
     # automatiques prennent le CPU pendant une lecture (mise à jour : num maj)
     for unit in triggerhappy.service triggerhappy.socket ModemManager.service keyboard-setup.service \
@@ -484,6 +513,7 @@ Wi-Fi      : $(/usr/local/sbin/num-wifi etat 2>/dev/null | head -1 || echo ?)
 Service    : num-link $SERVICE_TEXT
 pi-sim     : $DIR ($(cat "$DIR/VERSION" 2>/dev/null || echo "version inconnue"))
 Selftest   : $SELFTEST_TEXT
+Démarrage  : rapide $FAST_TEXT
 EOF
 cat "$BAD"
 if [ -s "$SUMMARY" ]; then

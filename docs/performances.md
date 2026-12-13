@@ -802,5 +802,11 @@ temps. Désormais :
   NetworkManager et num-wifi-secours démarrent *après* lui, cloud-init et
   rpi-resize-swap-file sont coupés.
 
+Essais de 7067ed02e (sans `--demarrage-rapide`) : pi-sim prêt à 16,0 s
+après le noyau (contre 28,9), dont 2 s dans pi-sim ; systemd ne le
+lançait qu'à 13,8 s, derrière `swap.target` (via `local-fs.target` et
+`tmp.mount`). Le service n'attend plus que la racine, le journal et udev,
+et ses fichiers temporaires vont dans `/run` : attendu ~6 à 8 s.
+
 `num demarrage` affiche maintenant chaque étape : à relever après un
 redémarrage, objectif « liaison ouverte » < 10 s après le noyau.

@@ -113,6 +113,11 @@ tension. Ce qui compte :
   (36 ms sur Mac, environ 10 fois plus sur le Pi), PyAV pour décrire les
   décodeurs, puis la liste des vidéos.
 
+Essais de 7067ed02e, sans `--demarrage-rapide` : pi-sim prêt à 16,0 s
+après le noyau (pi-sim lui-même : 2 s), mais lancé seulement à 13,8 s,
+derrière `swap.target` ; NetworkManager 21,7 s. Corrigé ensuite (plus
+d'attente de `swap.target`, démarrage rapide gardé), à remesurer.
+
 Mesuré le 13 décembre : 44,6 s au total et pi-sim prêt à 28,9 s ; après
 `--demarrage-rapide`, 39,2 s, num-link lancé à 8,8 s mais USB ouvert à
 24,5 s (~16 s dans pi-sim, en partie à cause de NetworkManager, 20,9 s de
@@ -123,9 +128,12 @@ Ce qui est fait :
   bibliothèque, le cache, les processus de conversion et le moteur natif
   dans un fil ; le précalcul démarre 30 s après, le Bluetooth dans un fil ;
 - le service est `Type=notify` (prêt = USB ouvert) et
-  `DefaultDependencies=no` : lancé juste après les disques, le journal et
-  udev, sans attendre le réseau ni `basic.target` ; le module natif est
-  compilé à l'installation ;
+  `DefaultDependencies=no` : lancé juste après la racine en écriture, le
+  journal et udev, sans attendre le réseau ni `basic.target`, ni
+  `local-fs.target` : celui-ci attend `tmp.mount` (tmpfs), rangé après
+  `swap.target` (`rpi-setup-loop@var-swap`, zram : ~8,5 s mesurées sur le
+  Pi). Les fichiers temporaires de pi-sim vont donc dans `/run/num-link`
+  (`TMPDIR`) ; le module natif est compilé à l'installation ;
 - **sondages gardés** : chaque vidéo était sondée à chaque lancement, une
   image décodée comprise, avant d'ouvrir l'USB (0,1 à 1 s par vidéo sur le
   Pi). Le résultat est maintenant gardé dans `~/.cache/pisim/bibliotheque.json`
@@ -133,7 +141,10 @@ Ce qui est fait :
   démarrage suivant, aucune vidéo n'est décodée. Sur Mac, `library --profil
   pi samples` ouvre l'USB 0,4 s après son lancement ;
 - `--demarrage-rapide` (install-pi.sh, ou `./scripts/deploy-pi.sh --
-  --demarrage-rapide`) :
+  --demarrage-rapide`), **gardé** ensuite : `/etc/num-link/demarrage-rapide`
+  le mémorise et chaque installation (un simple `./scripts/deploy-pi.sh`)
+  réapplique les réglages ; `-- --demarrage-normal` les retire. Le Résumé
+  dit « Démarrage : rapide oui/non » :
   - `disable_splash=1`, `boot_delay=0` dans `config.txt`, `quiet` dans
     `cmdline.txt` ;
   - plus d'attente du réseau (`NetworkManager-wait-online`) ;
@@ -141,7 +152,8 @@ Ce qui est fait :
     (`NetworkManager.service.d/num-apres-pisim.conf`) : le Wi-Fi arrive 2
     à 5 s plus tard, sans rien casser (le sans-fil de pi-sim attend le
     réseau et relance son annonce mDNS) ;
-  - `rpi-resize-swap-file` coupé (2,7 s à chaque démarrage) ;
+  - `rpi-resize-swap-file` masqué (2,7 s à chaque démarrage ; un simple
+    `disable` ne suffisait pas, il est tiré par une dépendance statique) ;
   - **cloud-init coupé** après le premier démarrage
     (`/etc/cloud/cloud-init.disabled` et ses services désactivés) : sur les Raspberry Pi OS récents,
     il sert aux réglages d'Imager au premier démarrage, puis coûte plusieurs

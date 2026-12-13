@@ -6,10 +6,15 @@
 Description=NUM Link : pi-sim (bibliothèque vidéo pour la calculatrice)
 # Au plus tôt : sans basic.target ni réseau (le Pi parle à la calculatrice en
 # USB ; le sans-fil et le Bluetooth se mettent en place ensuite, seuls).
-# Disques montés, journal et udev (règle de la calculatrice) suffisent.
+# Ni local-fs.target ni systemd-tmpfiles-setup : ils attendent tmp.mount,
+# rangé après swap.target (fichier d'échange et zram du Pi : ~8 s au boot).
+# Il suffit de la racine en écriture, du dossier de pi-sim, du journal et
+# d'udev (règle de la calculatrice). Fichiers temporaires dans /run (TMPDIR
+# plus bas), monté dès le début du démarrage.
 DefaultDependencies=no
-After=local-fs.target systemd-journald.socket systemd-udevd.service systemd-tmpfiles-setup.service
+After=systemd-remount-fs.service systemd-journald.socket systemd-udevd.service systemd-udev-trigger.service
 Wants=systemd-udevd.service
+RequiresMountsFor=@DOSSIER@
 Conflicts=shutdown.target
 Before=shutdown.target
 
@@ -24,6 +29,10 @@ User=@UTILISATEUR@
 Group=plugdev
 WorkingDirectory=@DOSSIER@
 Environment=PYTHONUNBUFFERED=1
+# /tmp n'est peut-être pas encore monté (tmpfs après swap.target) : les
+# fichiers temporaires de la conversion vont dans /run/num-link
+RuntimeDirectory=num-link
+Environment=TMPDIR=/run/num-link
 Environment=PISIM_ARGS=--precalc
 # Relais sans fil (docs/sans-fil.md) : PISIM_SANS_FIL= dans
 # /etc/default/num-link pour le couper, PISIM_SANS_FIL="--sans-fil --bluetooth"
