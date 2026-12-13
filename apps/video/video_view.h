@@ -46,6 +46,7 @@ struct Status {
   uint32_t usbBusyMs;       // depuis le début du flux
   EndReason endReason;
   bool summarySent;
+  bool hasSummary;          // un BILAN existe (stats du dernier flux) : renvoyé sur demande
   const Stats * stats;
   const Settings * settings;
   // Lecture

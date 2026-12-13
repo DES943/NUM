@@ -514,3 +514,24 @@ def test_missing_summary_says_which_step_failed(monkeypatch):
             lines = []
             video.print_result(result, lines.append)
             assert any("pas de bilan reçu : FIN confirmée" in line for line in lines)
+
+
+def test_summary_request_recovers_a_lost_summary(monkeypatch):
+    """P1 : le BILAN de la FIN s'est perdu ; pi-sim demande « BILAN ? » et
+    la calculatrice (firmware récent) renvoie son dernier BILAN."""
+    monkeypatch.setattr(video, "SUMMARY_ASK_AFTER", 0.05)
+    wire = Wire()
+    asked = []
+
+    def on_calc(port, data):
+        if port == video.PORT_VIDEO and data[0] == video.SUMMARY_REQUEST:
+            asked.append(1)
+            wire.calc.send_normal(video.PORT_VIDEO, summary())
+    wire.on_calc = on_calc
+    source = SpikySource()
+    source.payloads_at = lambda t, s=source: s.tiler.tiles(bytes(s.fmt.frame_size))
+    lines = []
+    streamer = video.Streamer(wire, wire.pi, lines.append, source.fmt, fps=30)
+    result = streamer.run(source, "fin", duration=0.3, report=False)
+    assert result["summary"] is not None and result["end_note"] is None
+    assert asked and any("BILAN ?" in line for line in lines)

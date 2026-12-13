@@ -31,6 +31,50 @@ private:
   uint64_t m_seenUp;
 };
 
+/* Anti-rebond et touches fantômes (NUM, P9) : « test » tapé dans Discussion
+ * arrivait en « tonst », « sttsts » ou « ts ».
+ *
+ * - Rebond : depuis la boucle à 1 ms de la liaison, le clavier est lu ~10
+ *   fois plus souvent qu'avant (10 ms) ; le contact d'une touche qui
+ *   rebondit (quelques ms) était vu relâché puis enfoncé : lettre doublée.
+ *   L'état rendu ne change que quand la lecture brute est restée la même
+ *   k_settleMs.
+ * - Fantôme : les « o » et « n » parasites sont les touches juste au-dessus
+ *   de « t » (6) et « s » (5), même colonne, ligne lue juste après
+ *   (scan() lit les lignes de I vers A). Une touche nouvellement vue alors
+ *   que la touche du dessous (bit k + 6) est enfoncée est mise de côté tant
+ *   que celle-ci reste enfoncée ; une vraie touche tenue est prise dès que
+ *   l'autre est relâchée. Les touches déjà enfoncées (Shift, Alpha tenus)
+ *   ne sont jamais écartées. */
+class KeyDebouncer {
+public:
+  static constexpr uint64_t k_settleMs = 4;
+  static constexpr int k_columns = 6;
+  constexpr KeyDebouncer() : m_stable(0), m_candidate(0), m_since(0) {}
+  // Lecture brute du clavier -> état stable
+  uint64_t filter(uint64_t raw, uint64_t now) {
+    raw = withoutGhosts(raw, m_stable);
+    if (raw != m_candidate) {
+      m_candidate = raw;
+      m_since = now;
+    }
+    if (m_candidate != m_stable && now - m_since >= k_settleMs) {
+      m_stable = m_candidate;
+    }
+    return m_stable;
+  }
+  static uint64_t withoutGhosts(uint64_t raw, uint64_t stable) {
+    uint64_t fresh = raw & ~stable;
+    uint64_t belowDown = raw >> k_columns;   // bit k : la touche k + 6 est enfoncée
+    return raw & ~(fresh & belowDown);
+  }
+  uint64_t stable() const { return m_stable; }
+private:
+  uint64_t m_stable;
+  uint64_t m_candidate;
+  uint64_t m_since;
+};
+
 /* Répétition d'une touche tenue (flèches, effacer) : 200 ms, puis toutes
  * les 50 ms, comptées en temps réel depuis le dernier événement rapporté.
  *

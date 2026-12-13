@@ -178,3 +178,94 @@ QUIZ_CASE(ion_events_key_repeat_interval) {
   KeyRepeat fresh;
   quiz_assert(fresh.interval() == 50);
 }
+
+namespace {
+uint64_t keyBit(Key k) { return static_cast<uint64_t>(State(k)); }
+}
+
+QUIZ_CASE(ion_events_debouncer_ignores_bounces) {
+  /* P9 : « test » arrivait en « sttsts ». Six enfoncée à 10 ms, rebondit
+   * (relevée 11-12 ms), puis tenue : un seul appui. */
+  KeyDebouncer debouncer;
+  KeyTransitions transitions;
+  uint64_t six = keyBit(Key::Six);
+  int presses = 0;
+  for (uint64_t t = 0; t < 60; t++) {
+    uint64_t raw = 0;
+    if (t >= 10 && t < 40 && !(t == 11 || t == 12)) {
+      raw = six;
+    }
+    if (transitions.observe(debouncer.filter(raw, t)) != 0) {
+      presses++;
+      transitions.keyReported();
+    }
+  }
+  quiz_assert(presses == 1);
+  // Deux vrais appuis séparés de 20 ms : deux appuis
+  presses = 0;
+  for (uint64_t t = 100; t < 200; t++) {
+    uint64_t raw = (t >= 110 && t < 130) || (t >= 150 && t < 170) ? six : 0;
+    if (transitions.observe(debouncer.filter(raw, t)) != 0) {
+      presses++;
+      transitions.keyReported();
+    }
+  }
+  quiz_assert(presses == 2);
+}
+
+QUIZ_CASE(ion_events_debouncer_drops_ghost_of_key_below) {
+  /* P9 : « tonst » : Nine (« o ») vue en même temps que Six (« t »), juste
+   * en dessous dans la même colonne. Seule Six est rapportée. */
+  uint64_t six = keyBit(Key::Six);
+  uint64_t nine = keyBit(Key::Nine);
+  uint64_t five = keyBit(Key::Five);
+  uint64_t eight = keyBit(Key::Eight);
+  quiz_assert(KeyDebouncer::withoutGhosts(six | nine, 0) == six);
+  quiz_assert(KeyDebouncer::withoutGhosts(five | eight, 0) == five);
+  KeyDebouncer debouncer;
+  KeyTransitions transitions;
+  transitions.observe(0);
+  uint64_t reported = 0;
+  for (uint64_t t = 0; t < 50; t++) {
+    uint64_t raw = (t >= 10 && t < 30) ? (six | ((t % 3) ? nine : 0)) : 0;
+    uint64_t pressed = transitions.observe(debouncer.filter(raw, t));
+    if (pressed != 0) {
+      reported |= pressed;
+      transitions.keyReported();
+    }
+  }
+  quiz_assert(reported == six);
+}
+
+QUIZ_CASE(ion_events_debouncer_keeps_real_chords) {
+  // Alpha tenue puis Ln (« b ») : les deux restent
+  uint64_t alpha = keyBit(Key::Alpha);
+  uint64_t ln = keyBit(Key::Ln);
+  quiz_assert(KeyDebouncer::withoutGhosts(alpha | ln, alpha) == (alpha | ln));
+  // Shift tenue puis Exp, juste en dessous : Shift déjà stable, Exp prise
+  uint64_t shift = keyBit(Key::Shift);
+  uint64_t exp = keyBit(Key::Exp);
+  quiz_assert(KeyDebouncer::withoutGhosts(shift | exp, shift) == (shift | exp));
+  /* Six tenue, puis Nine (au-dessus) : Nine attend que Six soit relâchée,
+   * et elle est prise si elle est encore enfoncée */
+  uint64_t six = keyBit(Key::Six);
+  uint64_t nine = keyBit(Key::Nine);
+  KeyDebouncer debouncer;
+  KeyTransitions transitions;
+  transitions.observe(0);
+  int order = 0;
+  int sixAt = -1;
+  int nineAt = -1;
+  for (uint64_t t = 0; t < 80; t++) {
+    uint64_t raw = 0;
+    if (t >= 10 && t < 40) { raw |= six; }
+    if (t >= 30 && t < 70) { raw |= nine; }
+    uint64_t pressed = transitions.observe(debouncer.filter(raw, t));
+    if (pressed != 0) {
+      if (pressed & six) { sixAt = order++; }
+      if (pressed & nine) { nineAt = order++; }
+      transitions.keyReported();
+    }
+  }
+  quiz_assert(sixAt == 0 && nineAt == 1);
+}

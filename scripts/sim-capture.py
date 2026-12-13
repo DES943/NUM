@@ -63,12 +63,18 @@ def main():
     parser.add_argument("png", help="fichier PNG à écrire")
     parser.add_argument("keys", nargs="*", help="touches, ex. Down*3 OK 0123")
     parser.add_argument("--bin", default=simulator(), help="simulateur (epsilon.bin)")
+    parser.add_argument("--garder", type=float, default=0, metavar="S",
+                        help="laisser tourner le simulateur S secondes après la capture "
+                             "(app à liaison : essais avec pi-sim, Pi virtuel) ; -1 : jusqu'à Ctrl+C")
+    parser.add_argument("--port", type=int, help="port TCP de pi-sim (NUM_LINK_PORT, 5555 par défaut)")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         nws = os.path.join(tmp, "keys.nws")
         with open(nws, "wb") as f:
             f.write(state_file(events(args.keys)))
         env = dict(os.environ, NUM_SCREENSHOT=os.path.abspath(args.png))
+        if args.port:
+            env["NUM_LINK_PORT"] = str(args.port)
         if os.path.exists(args.png):
             os.remove(args.png)
         process = subprocess.Popen([args.bin, "--headless", "--volatile", "--load-state-file", nws],
@@ -81,6 +87,11 @@ def main():
                 time.sleep(0.3)
                 break
             time.sleep(0.05)
+        if process.poll() is None and args.garder:
+            try:
+                process.wait(None if args.garder < 0 else args.garder)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                pass
         if process.poll() is None:
             process.kill()
             process.wait()

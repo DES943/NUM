@@ -53,6 +53,8 @@ private:
   void receiveCatalog(const uint8_t * message, size_t length);
   void startStream(uint64_t now);
   void endStream(EndReason reason, uint64_t now);
+  // (Re)envoie le BILAN du dernier flux ; true s'il est parti dans la file du canal 2
+  bool sendSummary();
   void drawTile(const Tile & tile);
   uint32_t usbBusyMs() const;
   bool sendCatalog(const uint8_t * data, size_t length);

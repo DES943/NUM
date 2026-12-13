@@ -618,6 +618,7 @@ uint32_t VideoController::usbBusyMs() const {
 
 void VideoController::startStream(uint64_t now) {
   m_stats.reset(now);
+  m_status.hasSummary = false;         // m_stats repart : plus de BILAN à renvoyer
   m_decodeCycles = m_drawCycles = 0;
   m_palette.reset();           // la palette du flux suit le DÉBUT
   m_usbBusyAtStart = m_usbBusyAtWindow = usbBusyMs();
@@ -662,14 +663,37 @@ void VideoController::endStream(EndReason reason, uint64_t now) {
   m_status.usbBusyMs = usbBusyMs() - m_usbBusyAtStart;
   m_status.endReason = reason;
   m_status.summarySent = false;
+  m_status.hasSummary = true;
   m_status.paused = false;
   if (reason != EndReason::LinkClosed) {
-    uint8_t summary[k_summarySize];
-    EncodeSummary(m_stats, m_status.format, m_status.width, m_status.height, m_status.usbBusyMs, reason, summary);
-    m_status.summarySent = m_session->sendNormal(k_port, summary, sizeof(summary));
+    /* File du canal 2 pleine : frame() réessaie tant que la session est là
+     * (sinon le Pi attendait un BILAN qui n'était jamais parti) */
+    sendSummary();
   }
   m_status.mode = Mode::Summary;
   m_view.reload();
+}
+
+/* Le BILAN est recalculé depuis m_stats, gardé jusqu'au DÉBUT suivant : rien
+ * de plus en mémoire. Renvoyé à la demande du Pi (BILAN ?, ou une FIN reçue
+ * après la fin du flux), au cas où le premier envoi s'est perdu. */
+bool VideoController::sendSummary() {
+  if (!m_status.hasSummary) {
+    return false;
+  }
+  uint8_t summary[k_summarySize];
+  EncodeSummary(m_stats, m_status.format, m_status.width, m_status.height, m_status.usbBusyMs,
+                m_status.endReason, summary);
+  if (!m_session->sendNormal(k_port, summary, sizeof(summary))) {
+    return false;
+  }
+  if (!m_status.summarySent) {
+    m_status.summarySent = true;
+    if (m_status.mode == Mode::Summary) {
+      m_view.reload();
+    }
+  }
+  return true;
 }
 
 void VideoController::prepareToClose() {
@@ -720,6 +744,9 @@ void VideoController::receiveMessages(uint64_t now) {
         m_stats.setSkipped(skipped);
       }
       endStream(EndReason::EndOfVideo, now);
+    } else if (message[0] == k_summaryRequest || message[0] == k_end) {
+      // BILAN ?, ou FIN après la fin du flux : le dernier BILAN repart
+      sendSummary();
     }
   }
 }
@@ -747,6 +774,10 @@ void VideoController::frame() {
     } else if (m_status.mode == Mode::Waiting) {
       m_view.reload();
     }
+  }
+  if (connected && m_status.mode == Mode::Summary && !m_status.summarySent
+      && m_status.endReason != EndReason::LinkClosed) {
+    sendSummary();             // la file du canal 2 était pleine à la fin du flux
   }
   if (connected && !m_listRequested && m_status.mode != Mode::Streaming) {
     requestList();             // pi-sim sans bibliothèque ne répond pas : rien ne change

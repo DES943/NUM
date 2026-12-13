@@ -19,6 +19,7 @@ constexpr uint8_t k_tile = 0x01;
 // Canal 2
 constexpr uint8_t k_start = 0x10;       // Pi -> calculatrice : DÉBUT
 constexpr uint8_t k_end = 0x11;         // Pi -> calculatrice : FIN
+constexpr uint8_t k_summaryRequest = 0x13; // Pi -> calculatrice : BILAN ? (renvoyer le dernier BILAN)
 constexpr uint8_t k_summary = 0x90;     // calculatrice -> Pi : BILAN
 constexpr uint8_t k_keyframe = 0x91;    // calculatrice -> Pi : image complète demandée
 constexpr uint8_t k_palette = 0x12;     // Pi -> calculatrice : couleurs de la palette (§8.6)

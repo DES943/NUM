@@ -76,6 +76,29 @@ void resetLongRepetition() {
   ComputeAndSetRepetitionFactor(sEventRepetitionCount);
 }
 
+/* Clavier lu au plus toutes les k_scanEveryMs (une lecture coûte ~0,9 ms :
+ * 9 lignes × 100 µs), puis filtré (KeyDebouncer, key_transitions.h). Avec la
+ * liaison, la boucle tourne toutes les ~1 ms, et sans pause quand l'hôte
+ * envoie : lire le clavier à chaque tour prenait la moitié du temps. */
+static constexpr uint64_t k_scanEveryMs = 2;
+static KeyDebouncer sDebouncer;
+
+static Keyboard::State debouncedScan() {
+  static Keyboard::State sRaw;
+  static uint64_t sScannedAt = 0;
+  static bool sScanned = false;
+  uint64_t now = Timing::millis();
+  if (!sScanned || now - sScannedAt >= k_scanEveryMs) {
+    sRaw = Keyboard::scan();
+    sScannedAt = now;
+    sScanned = true;
+  }
+  Keyboard::State state(sDebouncer.filter(static_cast<uint64_t>(sRaw), now));
+  state.setSimulatedShift(sRaw.simulatedShift());
+  state.setSimulatedAlpha(sRaw.simulatedAlpha());
+  return state;
+}
+
 static inline Event innerGetEvent(int * timeout) {
   assert(*timeout > static_cast<int>(KeyRepeat::k_delayBeforeRepeat));
   // Gardé d'un appel à l'autre : voir key_transitions.h
@@ -98,7 +121,7 @@ static inline Event innerGetEvent(int * timeout) {
         && sKeyRepeat.due(Timing::millis());
     };
     bool repeat;
-    Event platformEvent = pollKeyboardThenPlatform(sKeyTransitions, Keyboard::scan, repeatDue, getPlatformEvent,
+    Event platformEvent = pollKeyboardThenPlatform(sKeyTransitions, debouncedScan, repeatDue, getPlatformEvent,
                                                    &state, &keysSeenTransitioningFromUpToDown, &repeat);
     if (repeat) {
       sLastWasRepeat = true;

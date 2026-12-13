@@ -42,6 +42,7 @@ PORT_VIDEO = 17
 TILE = 0x01
 START = 0x10
 END = 0x11
+SUMMARY_REQUEST = 0x13          # BILAN ? : la calculatrice renvoie son dernier BILAN
 SUMMARY = 0x90
 KEYFRAME = 0x91
 TILE_HEADER = 12
@@ -71,7 +72,8 @@ MAX_STRIDE = 10                 # temps réel : une image sur 10 au moins
 STRIDE_STEP = 0.125             # paliers de l'écart entre deux images envoyées (en images de la source)
 STRIDE_DOWN_PERIOD = 0.5        # s au moins entre deux baisses de l'écart
 FIN_ACK_TIMEOUT = 3.0           # s : confirmation de la FIN (et de ce qui la précède sur le canal 2)
-SUMMARY_TIMEOUT = 4.0           # s : BILAN après la FIN confirmée
+SUMMARY_TIMEOUT = 6.0           # s : BILAN après la FIN confirmée
+SUMMARY_ASK_AFTER = 1.0         # s : puis BILAN ? toutes les secondes (firmware récent)
 COST_WINDOW = 1.0               # s : le coût d'une image est la moyenne de la dernière seconde
 # (une image clé ou un à-coup du système ne fait pas monter l'écart à lui seul)
 STRIDE_DOWN_MARGIN = 1.08       # l'écart baisse quand le coût moyen laisse 8 % de marge
@@ -1622,15 +1624,36 @@ class Streamer:
                         f"({self.session.normal.pending} message(s) du canal 2 en attente)")
             self.pump()
             time.sleep(0.001)
-        self._wait_summary(SUMMARY_TIMEOUT)
+        asked = self._wait_summary_asking(SUMMARY_TIMEOUT)
         if self.summary is not None:
+            if asked:
+                self.log(f"  BILAN reçu après {asked} demande(s) « BILAN ? »")
             return None
         if not self.session.connected:
             return "liaison fermée après la FIN"
         after = [f"{port}:0x{kind:02x}" for port, kind in list(self.received)[received:]]
-        return (f"FIN confirmée, mais pas de BILAN en {SUMMARY_TIMEOUT:.0f} s ; reçu depuis : "
-                + (", ".join(after) if after else "rien")
+        return (f"FIN confirmée, mais pas de BILAN en {SUMMARY_TIMEOUT:.0f} s ({asked} « BILAN ? » envoyés) ; "
+                "reçu depuis : " + (", ".join(after) if after else "rien")
                 + " (sur la calculatrice : « Bilan envoyé à pi-sim » ?)")
+
+    def _wait_summary_asking(self, timeout: float) -> int:
+        """Attend le BILAN ; sans nouvelles après SUMMARY_ASK_AFTER, envoie
+        BILAN ? chaque seconde (un firmware d'avant l'ignore). Renvoie le
+        nombre de demandes envoyées."""
+        end = time.monotonic() + timeout
+        ask_at = time.monotonic() + SUMMARY_ASK_AFTER
+        asked = 0
+        while self.summary is None and time.monotonic() < end and self.session.connected:
+            self.pump()
+            now = time.monotonic()
+            if now >= ask_at and self.summary is None:
+                if self.session.send_normal(PORT_VIDEO, bytes([SUMMARY_REQUEST])):
+                    asked += 1
+                ask_at = now + 1.0
+            time.sleep(0.001)
+        if self.summary is None:
+            self.pump()
+        return asked
 
     def run(self, source, name: str, duration=None, loop=False, report=True) -> dict:
         """Envoie jusqu'à la fin de la source (ou duration secondes, ou STOP) ;
