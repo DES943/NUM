@@ -570,6 +570,35 @@ def run_pair(args) -> int:
     return run(args, opened=(link, session))
 
 
+def run_scan(args) -> int:
+    """pisim scan [--bluetooth] : ce que le Mac voit (diagnostic)."""
+    if args.bluetooth:
+        from . import ble
+        try:
+            devices = ble.scan_devices(args.secondes)
+        except ConnectionError as error:
+            print(f"échec : {error}")
+            return 1
+        lines = ble.describe_devices(devices, show_all=args.tout)
+        services = sum(1 for d in devices if d["numlink"])
+        print(f"Bluetooth : {len(devices)} appareil(s) vu(s) en {args.secondes:g} s, "
+              f"{services} avec le service NUM Link ({ble.SERVICE_UUID})")
+        for line in lines:
+            print(line)
+        if not lines:
+            print("aucun appareil NUM (--tout pour tout afficher)")
+        if services == 0:
+            print("Pi absent : sur le Pi, num bluetooth etat et num journal ; le service NUM Link doit être "
+                  "dans les UUID annoncés")
+        return 0 if services else 1
+    from . import wireless
+    found = wireless.discover(timeout=args.secondes)
+    print(f"Wi-Fi (mDNS {wireless.SERVICE_TYPE}) : {len(found)} Pi vu(s)")
+    for f in found:
+        print(f"  {f.name}  {f.host}:{f.port}")
+    return 0 if found else 1
+
+
 def run_wireless_admin(args) -> int:
     from . import wireless
     stores = [(label, path) for label, path in (("ce Pi", wireless.config_path(wireless.PI_APP)),
@@ -855,6 +884,11 @@ def build_parser() -> argparse.ArgumentParser:
     pairing.add_argument("--nouveau", action="store_true", help="appairer de nouveau (code demandé)")
     pairing.add_argument("--code", metavar="NNNN", help="code d'appairage (sinon demandé)")
     pairing.add_argument("--bluetooth", action="store_true", help="en Bluetooth (BLE, bleak) plutôt qu'en Wi-Fi")
+    scanning = sub.add_parser("scan", help="Mac : ce qui est visible (Pi en Wi-Fi par mDNS, ou appareils "
+                                           "Bluetooth et leurs UUID annoncés avec --bluetooth)")
+    scanning.add_argument("--bluetooth", action="store_true", help="appareils Bluetooth vus par le Mac")
+    scanning.add_argument("--tout", action="store_true", help="--bluetooth : tous les appareils, pas seulement NUM")
+    scanning.add_argument("--secondes", type=float, default=5.0, help="durée de la recherche (5)")
     admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM")
     admin.add_argument("action", choices=["liste", "oublier"])
     admin.add_argument("nom", nargs="?", metavar="NOM", help="oublier : nom ou identifiant du pair")
@@ -984,6 +1018,8 @@ def _dispatch(args) -> int:
         return run_pair(args)
     if args.command == "sans-fil":
         return run_wireless_admin(args)
+    if args.command == "scan":
+        return run_scan(args)
     if args.command in ("ls", "send", "get", "rm"):
         if args.command == "send" and args.name:
             args.operands = args.operands + [args.name]

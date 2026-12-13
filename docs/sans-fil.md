@@ -176,6 +176,18 @@ Réalisation (`pisim/ble.py`) :
   main ratée, pair muet 5 s), dès que BlueZ ne l'a plus, et toutes les 60 s
   sans connexion ; après un échec, nouvel essai à 2 s, 4, 8… 30 s. Avant,
   « aucun Pi NUM en Bluetooth » jusqu'au redémarrage du service.
+- **Relance = serveur reconstruit** (essais de 7067ed02e) : relancer
+  seulement l'annonce sur le même serveur bless la laissait « active » pour
+  BlueZ (`ActiveInstances: 0x01`) mais invisible pour le Mac (« service non
+  vu ») jusqu'au redémarrage du service. La relance refait donc ce que fait
+  un redémarrage, sans quitter pi-sim : l'ancien serveur est retiré
+  (annonce, application GATT, connexion D-Bus fermée, ce qui fait tout
+  oublier à BlueZ), un serveur neuf est construit, et son annonce est
+  vérifiée (UUID du service, nom, type connectable). Avec le service
+  (UUID 128 bits) et les drapeaux, le nom tient dans les 31 octets s'il a
+  8 caractères au plus (`NUM-xxxx` : tout juste). Le Mac prend un Pi qui
+  annonce le service sous un autre nom s'il est seul, et dit sinon ce qu'il
+  voit ; `pisim scan --bluetooth` liste les appareils et leurs UUID.
 - **Adaptateur bloqué** : pi-sim lit `/sys/class/rfkill` avant d'annoncer et
   dit « Bluetooth bloqué (rfkill : Soft blocked) : sudo rfkill unblock
   bluetooth… » ; il allume l'adaptateur par D-Bus s'il est éteint.

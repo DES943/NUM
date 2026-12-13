@@ -352,7 +352,13 @@ pisim bench --link wifi
 pisim send essai.py --link wifi
 pisim pair --bluetooth
 pisim bench --link ble
+pisim scan --bluetooth
 ```
+
+`pisim scan --bluetooth` liste les appareils Bluetooth que le Mac voit,
+avec leurs UUID annoncés (« NUM Link » devant un Pi qui annonce le
+service) ; `--tout` pour tous les appareils, `--secondes N` pour chercher
+plus longtemps. Sans `--bluetooth` : les Pi vus en Wi-Fi (mDNS).
 
 En Wi-Fi, les petites trames du canal 3 (Pong, écho du banc) passent en
 UDP quand le Pi répond (« canal 3 en UDP » dans le journal), sinon en TCP.

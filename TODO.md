@@ -62,6 +62,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **deploy-pi.sh** (9) — fait : ligne « bilan selftest », fichiers non commités listés.
 - [x] **Avance rapide** — fait, à reflasher : ←/→ bref = 5 s, tenu = curseur sur la barre qui accélère (10 s de vidéo par seconde, doublé chaque seconde, 160 au plus), saut au relâchement.
 - [x] **Nom dans le bootloader** — fait, à reflasher : l'en-tête du slot A porte « NUMPY 1.0.0 » ; le mot « Upsilon » devant est écrit dans le bootloader lui-même (non modifié).
+- [x] **Bluetooth : Pi invisible après la relance** (essais de 7067ed02e) — fait, à vérifier en radio : la relance reconstruit le serveur bless (nouvelle connexion D-Bus, GATT, annonce vérifiée), `pisim scan --bluetooth`, enchaînement pair → bench → send ×3 en radio simulée.
 - [ ] **Son des vidéos en Bluetooth** (10) — étude de faisabilité faite (voir le compte rendu), code pas commencé : à décider.
 
 ### P10 — À faire plus tard (retours de tests de 688549e57)

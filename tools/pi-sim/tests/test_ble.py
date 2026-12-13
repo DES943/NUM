@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from pisim import ble, wireless
+from pisim import ble, secure, wireless
 from pisim.files import FileClient
 from pisim.session import Hello, Session
 
@@ -199,17 +199,55 @@ def test_explain_error_names_rfkill():
     assert "rfkill unblock bluetooth" in text
 
 
-class _FakeApp:
+class _FakeBlueZ:
+    """BlueZ et la radio vus par le Mac, en simulé. Reproduit le symptôme
+    du vrai Pi (essais de 7067ed02e) : une annonce relancée sur le même
+    serveur (même connexion D-Bus) n'est plus vue par le Mac, alors que
+    BlueZ la compte active ; seul un serveur neuf (redémarrage du service)
+    se voit de nouveau."""
+
     def __init__(self):
+        self.servers = []
+
+    def visible(self):
+        devices = []
+        for server in self.servers:
+            adv = server.app.active()
+            if server.bus.connected and server.registered and adv is not None and not adv.stale \
+                    and server.central is None:
+                devices.append({"device": server, "address": f"server-{server.index}", "local_name": adv._local_name,
+                                "name": adv._local_name, "rssi": -40, "uuids": list(adv._service_uuids),
+                                "connectable": adv._type == "peripheral",
+                                "numlink": ble.SERVICE_UUID in adv._service_uuids})
+        return devices
+
+
+_BLUEZ = _FakeBlueZ()
+
+
+class _FakeAdvertisement:
+    def __init__(self, name, uuid, stale):
+        self._local_name, self._service_uuids, self._type, self.stale = name, [uuid], "peripheral", stale
+        self.active = True
+
+
+class _FakeApp:
+    def __init__(self, server):
+        self.server = server
         self.advertisements = []
         self.starts = 0
 
     async def start_advertising(self, adapter):
-        self.advertisements.append(object())
         self.starts += 1
+        # Comme sur le vrai Pi : seule la première annonce d'un serveur se voit
+        self.advertisements.append(_FakeAdvertisement(self.server.name, self.server.service, self.starts > 1))
 
     async def stop_advertising(self, adapter):
         self.advertisements.pop()
+
+    def active(self):
+        live = [a for a in self.advertisements if a.active]
+        return live[-1] if live else None
 
 
 class _FakeCharacteristic:
@@ -217,43 +255,74 @@ class _FakeCharacteristic:
         self.uuid, self.value = uuid, None
 
 
+class _FakeBus:
+    def __init__(self):
+        self.connected = True
+
+    def disconnect(self):
+        self.connected = False
+
+
+class _FakeProperties:
+    async def call_get(self, interface, name):
+        return True                           # adaptateur allumé
+
+
+class _FakeAdapter:
+    path = "/org/bluez/hci0"
+
+    def get_interface(self, name):
+        return _FakeProperties()
+
+
 class _FakeBlessServer:
     instances = []
 
     def __init__(self, name, loop=None):
-        self.app = _FakeApp()
-        self.adapter = type("Adapter", (), {"path": "/org/bluez/hci0"})()
+        self.name = name
+        self.index = len(_FakeBlessServer.instances)
+        self.app = _FakeApp(self)
+        self.bus = _FakeBus()
+        self.adapter = _FakeAdapter()
         self.characteristics = {}
         self.notified = []
+        self.service = None
+        self.registered = False
+        self.central = None
         self.read_request_func = self.write_request_func = None
         _FakeBlessServer.instances.append(self)
+        _BLUEZ.servers.append(self)
 
     async def add_new_service(self, uuid):
-        pass
+        self.service = uuid
 
     async def add_new_characteristic(self, service, uuid, properties, value, permissions):
         self.characteristics[uuid] = _FakeCharacteristic(uuid)
 
     async def start(self):
+        self.registered = True
         await self.app.start_advertising(self.adapter)
 
     async def stop(self):
-        pass
+        if self.app.advertisements:
+            await self.app.stop_advertising(self.adapter)
+        self.registered = False
 
     async def is_advertising(self):
-        return bool(self.app.advertisements)
+        return self.app.active() is not None      # BlueZ : ActiveInstances, même pour une annonce invisible
 
     def get_characteristic(self, uuid):
         return self.characteristics[uuid]
 
     def update_value(self, service, uuid):
-        self.notified.append(bytes(self.characteristics[uuid].value))
+        value = bytes(self.characteristics[uuid].value)
+        self.notified.append(value)
+        central = self.central
+        if central is not None:
+            central.on_packet(value)
 
 
-def test_peripheral_readvertises_after_each_link(monkeypatch):
-    """Le Pi réannonce après chaque départ du Mac : pair, bench, send, pair
-    s'enchaînent sans redémarrer le service (radio simulée)."""
-    import time
+def _fake_bless(monkeypatch):
     import types
     fake = types.ModuleType("bless")
     fake.BlessServer = _FakeBlessServer
@@ -262,35 +331,196 @@ def test_peripheral_readvertises_after_each_link(monkeypatch):
     monkeypatch.setitem(sys.modules, "bless", fake)
     monkeypatch.setattr(ble, "KEEPER_PERIOD_S", 0.02)
     monkeypatch.setattr(ble, "READVERTISE_AFTER_S", 0.0)
+    _FakeBlessServer.instances.clear()
+    _BLUEZ.servers.clear()
+
+
+class _FakeCentral:
+    """Le Mac (bleak) : cherche le service dans ce que la radio montre,
+    puis se connecte (BlueZ coupe alors l'annonce)."""
+
+    def __init__(self, write_size=182, mtu=185):
+        self.write_size, self.mtu = write_size, mtu
+        self.connects = 0
+
+    def connect(self, timeout=10.0, name=None, log=print):
+        entry, message = ble.choose_peer(_BLUEZ.visible(), name)
+        if entry is None:
+            raise ConnectionError(message)
+        server = entry["device"]
+        rx = server.characteristics[ble.RX_UUID]
+
+        def write(packet):
+            assert len(packet) <= self.write_size
+            server.write_request_func(rx, bytearray(packet))
+
+        def on_close():
+            server.central = None              # déconnexion radio
+        pipe = ble.PacketPipe(write, self.write_size, on_close=on_close)
+        server.central = pipe
+        server.app.active().active = False     # BlueZ arrête l'annonce pendant la connexion
+        self.connects += 1
+        write(bytes([ble.PKT_OPEN]) + struct.pack("<H", self.mtu - 3))
+        return pipe, entry["name"]
+
+
+def test_peripheral_readvertises_after_each_link(monkeypatch):
+    """Après chaque départ du Mac, le Pi se montre de nouveau avec le
+    service, sans redémarrage : le serveur est reconstruit (l'ancien est
+    retiré et sa connexion D-Bus fermée)."""
+    import time
+    _fake_bless(monkeypatch)
     links = []
     logs = []
     peripheral = ble.BlePeripheral("NUM-TEST", lambda pipe, address: links.append(pipe), log=logs.append)
+    central = _FakeCentral()
     try:
-        server = _FakeBlessServer.instances[-1]
-        rx = server.characteristics[ble.RX_UUID]
-
         def wait(condition):
             end = time.monotonic() + 3
             while not condition():
                 assert time.monotonic() < end, logs
                 time.sleep(0.01)
 
-        for round_ in range(4):                       # pair, bench, send, pair
-            starts = server.app.starts
-            server.app.advertisements.clear()         # BlueZ coupe l'annonce pendant la connexion
-            server.write_request_func(rx, bytearray([ble.PKT_OPEN]) + struct.pack("<H", 100))
+        for round_ in range(5):
+            wait(lambda: len(_BLUEZ.visible()) == 1)          # le Mac voit le Pi et son service
+            pipe, name = central.connect(name="NUM-TEST")
+            assert name == "NUM-TEST"
             wait(lambda: len(links) == round_ + 1)
-            links[-1].sendall(b"bonjour")             # confié à la radio sans attendre
-            wait(lambda: server.notified and server.notified[-1] == bytes([ble.PKT_DATA]) + b"bonjour")
+            assert _BLUEZ.visible() == []                     # connecté : plus d'annonce
+            server = _FakeBlessServer.instances[-1]
+            links[-1].sendall(b"bonjour")
+            pipe.settimeout(3)
+            assert pipe.recv_exact(7) == b"bonjour"
             big = bytes(random.Random(round_).randrange(256) for _ in range(3000))
             server.notified.clear()
-            links[-1].sendall(big)                    # 31 paquets, dans l'ordre
-            wait(lambda: b"".join(p[1:] for p in server.notified) == big)
-            links[-1].close()                         # le Mac part (ou se tait 5 s)
-            wait(lambda: server.app.starts > starts and server.app.advertisements)
+            links[-1].sendall(big)                            # 17 paquets, dans l'ordre
+            assert pipe.recv_exact(len(big)) == big
+            pipe.close()                                      # le Mac part
+        wait(lambda: len(_BLUEZ.visible()) == 1)
+        old = _FakeBlessServer.instances[:-1]
+        assert old and all(not s.bus.connected and not s.registered for s in old)
+        assert sum(1 for s in _BLUEZ.servers if s.bus.connected) == 1
         assert "Bluetooth : annonce relancée" in logs
     finally:
         peripheral.close()
+    assert not _FakeBlessServer.instances[-1].bus.connected
+
+
+def test_relaunch_on_same_server_was_invisible(monkeypatch):
+    """La simulation reproduit bien le défaut : relancer l'annonce sur le
+    même serveur (ancien code) la laisse « active » mais invisible."""
+    import asyncio
+    _fake_bless(monkeypatch)
+    server = _FakeBlessServer("NUM-TEST")
+    asyncio.run(server.add_new_service(ble.SERVICE_UUID))
+    asyncio.run(server.start())
+    assert len(_BLUEZ.visible()) == 1
+    asyncio.run(server.app.stop_advertising(server.adapter))
+    asyncio.run(server.app.start_advertising(server.adapter))
+    assert asyncio.run(server.is_advertising()) and _BLUEZ.visible() == []
+    entry, message = ble.choose_peer(_BLUEZ.visible(), "NUM-TEST")
+    assert entry is None and "service non vu" in message
+
+
+class BlePiSetup(Setup):
+    """Pi complet (relais, calculatrice simulée) avec le vrai BlePeripheral
+    sur bless simulé, et un Mac qui le cherche par le service."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path)
+        _fake_bless(monkeypatch)
+        self.tmp_path = tmp_path
+        self.central = _FakeCentral()
+        self.peripheral = ble.BlePeripheral("NUM-test", lambda pipe, address: self.server.accept_pipe(pipe, address),
+                                            log=self.log.append)
+
+    def open_mac(self, pair_code=None, store=None):
+        self.mac_session = Session(lambda d: self.mac_link.send(d), lambda: self.mac_link.close_client(),
+                                   log=self.log.append, hello=Hello(name="Mac-test (Wi-Fi)"))
+        self.mac_link = wireless.WifiClientLink(self.mac_session, store or self.mac_store, log=self.log.append,
+                                                pair_code=pair_code, retry_s=0.2, transport="ble",
+                                                ble_connect=self.central.connect)
+
+    def leave(self):
+        """Le Mac quitte (fin de pisim pair, bench ou send)."""
+        self.mac_link.close()
+        self.mac_link = None
+        self.until(lambda: self.relay.peer is None and self.pi_session.connected)
+        self.until(lambda: len(_BLUEZ.visible()) == 1)      # le Pi se montre de nouveau
+
+    def close(self):
+        super().close()
+        self.peripheral.close()
+
+
+def test_pair_bench_send_pair_repeated_without_restart(tmp_path, monkeypatch):
+    """pair -> bench -> send -> pair, trois fois de suite, sans redémarrer le
+    service : chaque commande trouve le Pi par son service et se connecte."""
+    setup = BlePiSetup(tmp_path, monkeypatch)
+    try:
+        for cycle in range(3):
+            # pair (--nouveau) : code affiché dans Discussion, tapé sur le Mac
+            if cycle:
+                setup.mac_store = secure.PairStore(str(tmp_path / f"mac{cycle}.json"), "Mac-test")
+                setup.calc.chat.clear()               # _pair lit le premier code affiché
+            _pair(setup)
+            assert setup.mac_session.send_chat(f"bonjour {cycle}")
+            setup.until(lambda: f"bonjour {cycle}" in setup.calc.chat)
+            setup.leave()
+            # bench : déjà appairé, pas de code ; une rafale de messages
+            setup.open_mac()
+            setup.until(lambda: setup.mac_session.connected)
+            for i in range(20):                       # file pleine : on attend une place
+                setup.until(lambda: setup.mac_session.send_chat(f"banc {cycle}.{i}"))
+            setup.until(lambda: f"banc {cycle}.19" in setup.calc.chat)
+            setup.leave()
+            # send : un script vers Fichiers
+            setup.open_mac()
+            setup.until(lambda: setup.mac_session.connected)
+            data = (f"print({cycle})\n" * 400).encode()
+            FileClient(setup.mac_session, setup.pump).send(f"essai{cycle}.py", data)
+            assert setup.calc.files.files[f"essai{cycle}.py"] == data
+            setup.leave()
+        assert setup.central.connects == 9
+        assert "Bluetooth : annonce relancée" in setup.log
+        assert sum(1 for s in _BLUEZ.servers if s.bus.connected) == 1
+    finally:
+        setup.close()
+
+
+def test_choose_peer_and_diagnosis():
+    def dev(name, uuids, local=None):
+        return {"device": name, "address": name, "local_name": local if local is not None else name, "name": name,
+                "rssi": -50, "uuids": uuids, "connectable": True, "numlink": ble.SERVICE_UUID in uuids}
+    pi = dev("NUM-5B12", [ble.SERVICE_UUID])
+    other = dev("NUM-0F0F", [ble.SERVICE_UUID])
+    phone = dev("iPhone", [])
+    assert ble.choose_peer([phone, pi], "NUM-5B12") == (pi, "")
+    entry, note = ble.choose_peer([pi], "NUM-AAAA")              # un seul Pi, autre nom : pris
+    assert entry is pi and "attendu « NUM-AAAA »" in note
+    entry, note = ble.choose_peer([pi, other], "NUM-AAAA")
+    assert entry is None and "plusieurs Pi" in note
+    entry, note = ble.choose_peer([dev("NUM-5B12", [])], "NUM-5B12")
+    assert entry is None and "n'a pas le service" in note
+    entry, note = ble.choose_peer([phone], None)
+    assert entry is None and "pisim scan --bluetooth" in note
+    lines = ble.describe_devices([pi, phone])
+    assert any("NUM Link  NUM-5B12" in line for line in lines) and not any("iPhone" in line for line in lines)
+    assert any("iPhone" in line for line in ble.describe_devices([pi, phone], show_all=True))
+
+
+def test_advertisement_room_and_problems(monkeypatch):
+    import asyncio
+    assert ble.advertising_room("NUM-5B12") == 0                # 31 octets tout juste
+    assert ble.advertising_room("NUM-12345") < 0
+    _fake_bless(monkeypatch)
+    server = _FakeBlessServer("NUM-TEST")
+    assert ble.advertisement_problems(server, "NUM-TEST") == ["aucune annonce enregistrée"]
+    asyncio.run(server.add_new_service(ble.SERVICE_UUID))
+    asyncio.run(server.start())
+    assert ble.advertisement_problems(server, "NUM-TEST") == []
+    server.app.advertisements[-1]._service_uuids = []
+    assert "UUID du service NUM Link absent" in ble.advertisement_problems(server, "NUM-TEST")[0]
 
 
 def _rfkill(tmp_path, entries):

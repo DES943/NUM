@@ -48,6 +48,11 @@ READVERTISE_RETRY_S = (2.0, 30.0)   # échec : nouvel essai, délai doublé jusq
 DEFAULT_NOTIFY = 182        # MTU 185 de macOS, si le Mac n'en dit rien
 NOTIFY_TIMEOUT_S = 5.0
 NOTIFY_QUEUE = 64           # paquets confiés à la boucle Bluetooth, pas encore notifiés (~11 Ko)
+# Annonce BLE classique : 31 octets. Drapeaux (3) + UUID 128 bits du service
+# (18) + nom (2 + longueur) : un nom de plus de 8 caractères ne tient plus et
+# BlueZ le coupe ou l'envoie dans la réponse au scan
+ADVERTISING_BYTES = 31
+ADVERTISING_FIXED = 3 + 18 + 2
 BLUETOOTH_SILENT = ("le Bluetooth du Mac ne répond pas : allumé ? Réglages Système > Confidentialité et "
                     "sécurité > Bluetooth : autoriser le Terminal (ou l'app qui lance pisim)")
 
@@ -298,6 +303,33 @@ def explain_error(error) -> str:
     return text
 
 
+def advertising_room(name: str) -> int:
+    """Octets libres dans l'annonce avec ce nom (négatif : il ne tient pas)."""
+    return ADVERTISING_BYTES - ADVERTISING_FIXED - len(name.encode("utf-8"))
+
+
+def advertisement_problems(server, name: str) -> list:
+    """Ce qui manque à l'annonce que bless vient d'enregistrer pour qu'un Mac
+    la trouve (UUID du service, nom) ; [] si tout y est ou si on ne sait pas
+    lire l'annonce (autre version de bless)."""
+    app = getattr(server, "app", None)
+    advertisements = getattr(app, "advertisements", None)
+    if not advertisements:
+        return ["aucune annonce enregistrée"]
+    advertisement = advertisements[-1]
+    problems = []
+    uuids = getattr(advertisement, "_service_uuids", None)
+    if uuids is not None and SERVICE_UUID not in [str(u).lower() for u in uuids]:
+        problems.append("UUID du service NUM Link absent")
+    local = getattr(advertisement, "_local_name", None)
+    if local is not None and local != name:
+        problems.append(f"nom annoncé « {local} » au lieu de « {name} »")
+    kind = getattr(advertisement, "_type", None)
+    if kind is not None and kind != "peripheral":
+        problems.append(f"type « {kind} » (non connectable)")
+    return problems
+
+
 async def _power_on(server) -> None:
     """Adaptateur éteint (bluetoothctl : « Powered: no ») : on l'allume par
     D-Bus (le compte du service est dans le groupe bluetooth). Sans
@@ -319,6 +351,22 @@ async def _power_on(server) -> None:
     except Exception as error:
         raise RuntimeError(f"adaptateur Bluetooth éteint et impossible à allumer ({error}) : "
                            "bluetoothctl power on (ou sudo num bluetooth marche)") from error
+
+
+async def _dispose(server) -> None:
+    """Retire un serveur bless : annonce, application GATT, puis sa
+    connexion D-Bus (BlueZ libère tout ce qu'un client déconnecté avait
+    enregistré, même si un retrait a échoué)."""
+    try:
+        await server.stop()
+    except Exception:
+        pass                                # annonce déjà retirée par BlueZ, etc.
+    bus = getattr(server, "bus", None)
+    if bus is not None:
+        try:
+            bus.disconnect()
+        except Exception:
+            pass
 
 
 class BlePeripheral:
@@ -344,29 +392,44 @@ class BlePeripheral:
         self._slots = threading.BoundedSemaphore(NOTIFY_QUEUE)
         self._last_error = None
 
-        async def start():
-            server = BlessServer(name=name, loop=self._runner.loop)
-            await _power_on(server)
-            server.read_request_func = lambda characteristic, **kwargs: characteristic.value
-            server.write_request_func = self._on_write
-            await server.add_new_service(SERVICE_UUID)
-            await server.add_new_characteristic(
-                SERVICE_UUID, RX_UUID,
-                GATTCharacteristicProperties.write | GATTCharacteristicProperties.write_without_response,
-                None, GATTAttributePermissions.writeable)
-            await server.add_new_characteristic(
-                SERVICE_UUID, TX_UUID,
-                GATTCharacteristicProperties.notify | GATTCharacteristicProperties.read,
-                None, GATTAttributePermissions.readable)
-            await server.start()
-            return server
+        self._name = name
+        self._bless = (BlessServer, GATTAttributePermissions, GATTCharacteristicProperties)
+        self._server = None
+        if advertising_room(name) < 0:
+            log(f"Bluetooth : nom « {name} » trop long pour l'annonce ({-advertising_room(name)} octet(s) de trop) : "
+                "le Mac risque de ne pas voir le service")
         try:
-            self._server = self._runner.run(start(), timeout=20)
+            self._server = self._runner.run(self._build(), timeout=20)
         except Exception as error:
             self._runner.stop()
             raise RuntimeError(explain_error(error)) from error
         log(f"Bluetooth : « {name} » annoncé (service NUM Link)")
         threading.Thread(target=self._keep_advertising, daemon=True, name="Bluetooth : annonce").start()
+
+    async def _build(self):
+        """Serveur GATT complet et son annonce, comme au lancement du
+        service : nouvelle connexion D-Bus, application GATT enregistrée,
+        annonce avec l'UUID du service et le nom."""
+        BlessServer, permissions, properties = self._bless
+        server = BlessServer(name=self._name, loop=self._runner.loop)
+        await _power_on(server)
+        server.read_request_func = lambda characteristic, **kwargs: characteristic.value
+        server.write_request_func = self._on_write
+        await server.add_new_service(SERVICE_UUID)
+        await server.add_new_characteristic(
+            SERVICE_UUID, RX_UUID,
+            properties.write | properties.write_without_response,
+            None, permissions.writeable)
+        await server.add_new_characteristic(
+            SERVICE_UUID, TX_UUID,
+            properties.notify | properties.read,
+            None, permissions.readable)
+        await server.start()
+        problems = advertisement_problems(server, self._name)
+        if problems:
+            await _dispose(server)
+            raise RuntimeError("annonce incomplète : " + ", ".join(problems))
+        return server
 
     # --- Annonce relancée (docs/sans-fil.md §3) ---
 
@@ -405,6 +468,8 @@ class BlePeripheral:
         """(un central est connecté ?, l'annonce est active ?) d'après BlueZ ;
         None quand on ne sait pas."""
         server = self._server
+        if server is None:
+            return self._hub.busy, False    # relance précédente ratée : à refaire
         connected = advertising = None
         try:
             advertising = bool(await server.is_advertising())
@@ -434,17 +499,19 @@ class BlePeripheral:
         return connected, advertising
 
     async def _readvertise(self):
-        server = self._server
-        app = getattr(server, "app", None)
-        adapter = getattr(server, "adapter", None)
-        if app is None or adapter is None:
-            raise RuntimeError("bless sans BlueZ : relance impossible")
-        if getattr(app, "advertisements", None):
-            try:
-                await app.stop_advertising(adapter)
-            except Exception:
-                pass                        # déjà retirée par BlueZ
-        await app.start_advertising(adapter)
+        """Relance identique à la première annonce. Relancer seulement
+        l'annonce sur le même serveur (version précédente) laissait BlueZ
+        dans un état que le Mac ne voyait plus (ActiveInstances 1, mais
+        « service non vu ») jusqu'au redémarrage du service : on refait donc
+        ce que fait un redémarrage, sans quitter pi-sim. L'ancien serveur
+        est retiré (annonce, application GATT, connexion D-Bus : BlueZ
+        oublie tout ce qu'elle avait enregistré), puis un neuf est construit."""
+        if self._hub.busy:
+            return                          # une liaison est ouverte : on n'y touche pas
+        old, self._server = self._server, None
+        if old is not None:
+            await _dispose(old)
+        self._server = await self._build()      # échec : AdvertisingKeeper réessaie (2 s, 4, 8… 30 s)
 
     def _on_write(self, characteristic, value, **kwargs):
         if str(characteristic.uuid).lower() == RX_UUID:
@@ -457,6 +524,8 @@ class BlePeripheral:
         attend une place (NOTIFY_TIMEOUT_S au plus : liaison perdue)."""
         async def send():
             try:
+                if self._server is None:
+                    raise ConnectionError("Bluetooth : serveur en reconstruction")
                 characteristic = self._server.get_characteristic(TX_UUID)
                 characteristic.value = bytearray(packet)
                 self._server.update_value(SERVICE_UUID, TX_UUID)
@@ -478,10 +547,12 @@ class BlePeripheral:
         self._stopping = True
         self._wake.set()
         self._hub.disconnected()
-        try:
-            self._runner.run(self._server.stop(), timeout=5)
-        except Exception:
-            pass
+        server, self._server = self._server, None
+        if server is not None:
+            try:
+                self._runner.run(_dispose(server), timeout=5)
+            except Exception:
+                pass
         self._runner.stop()
 
 
@@ -511,7 +582,23 @@ def connect_central(timeout=10.0, name=None, log=print):
         except asyncio.TimeoutError:
             raise ConnectionError(BLUETOOTH_SILENT) from None
         if device is None:
-            raise ConnectionError("aucun Pi NUM en Bluetooth (service non vu)")
+            # Rien sous ce nom : on regarde tout ce que le Mac voit, pour
+            # prendre le Pi s'il s'annonce sous un autre nom, ou dire pourquoi
+            found = await asyncio.wait_for(BleakScanner.discover(timeout=3.0, return_adv=True), 8.0)
+            devices = []
+            for candidate, advertisement in found.values():
+                uuids = [str(u).lower() for u in (advertisement.service_uuids or [])]
+                devices.append({"device": candidate, "address": candidate.address,
+                                "local_name": advertisement.local_name,
+                                "name": advertisement.local_name or candidate.name, "rssi": advertisement.rssi,
+                                "uuids": uuids, "connectable": _connectable(advertisement),
+                                "numlink": SERVICE_UUID in uuids})
+            entry, message = choose_peer(devices, name)
+            if entry is None:
+                raise ConnectionError(message)
+            if message:
+                log(f"Bluetooth : {message}")
+            device = entry["device"]
         client = BleakClient(device, disconnected_callback=lambda _: holder["pipe"].lost()
                              if "pipe" in holder else None)
         await client.connect()
@@ -551,25 +638,107 @@ def connect_central(timeout=10.0, name=None, log=print):
     return pipe, device.name or device.address
 
 
-def scan(timeout=3.0):
-    """Noms des modules NUM qui annoncent le service NUM Link en Bluetooth
-    (Labo > Sans-fil > Modules NUM, Bluetooth activé)."""
+def _connectable(advertisement):
+    """Annonce connectable ? (macOS : kCBAdvDataIsConnectable ; None : inconnu)"""
+    platform = getattr(advertisement, "platform_data", None)
+    if not isinstance(platform, tuple) or len(platform) < 2:
+        return None
+    data = platform[1]                       # macOS : NSDictionary (pas un dict Python)
+    try:
+        value = data.get("kCBAdvDataIsConnectable") if hasattr(data, "get") else data["kCBAdvDataIsConnectable"]
+    except Exception:
+        try:
+            value = data.objectForKey_("kCBAdvDataIsConnectable")
+        except Exception:
+            return None
+    return None if value is None else bool(value)
+
+
+def scan_devices(timeout=5.0) -> list:
+    """Tout ce que le Bluetooth du Mac voit : une entrée par appareil (nom
+    annoncé, nom connu du Mac, adresse, RSSI, UUID annoncés, connectable,
+    service NUM Link ou non), triée par signal. pisim scan --bluetooth."""
     try:
         from bleak import BleakScanner
     except ImportError as error:
         raise ConnectionError("bleak absent : .venv/bin/pip install bleak") from error
     runner = _LoopThread("Bluetooth (recherche)")
     try:
-        found = runner.run(BleakScanner.discover(timeout=timeout, return_adv=True), timeout=timeout + 10)
+        found = runner.run(asyncio.wait_for(BleakScanner.discover(timeout=timeout, return_adv=True), timeout + 5),
+                           timeout=timeout + 10)
+    except asyncio.TimeoutError:
+        raise ConnectionError(BLUETOOTH_SILENT) from None
     finally:
         runner.stop()
-    names = []
+    devices = []
     for device, advertisement in found.values():
-        uuids = [u.lower() for u in (advertisement.service_uuids or [])]
-        name = advertisement.local_name or device.name
-        if SERVICE_UUID in uuids and name and name not in names:
-            names.append(name)
+        uuids = [str(u).lower() for u in (advertisement.service_uuids or [])]
+        devices.append({
+            "device": device,
+            "address": device.address,
+            "local_name": advertisement.local_name,
+            "name": advertisement.local_name or device.name,
+            "rssi": advertisement.rssi,
+            "uuids": uuids,
+            "connectable": _connectable(advertisement),
+            "numlink": SERVICE_UUID in uuids,
+        })
+    devices.sort(key=lambda d: -(d["rssi"] if d["rssi"] is not None else -999))
+    return devices
+
+
+def choose_peer(devices: list, name=None):
+    """Le Pi à rejoindre parmi les appareils vus -> (entrée ou None, message).
+    Le service NUM Link est exigé ; le nom n'est qu'une préférence : un seul
+    Pi NUM visible sous un autre nom est pris quand même (BlueZ peut couper
+    ou changer le nom de l'annonce)."""
+    services = [d for d in devices if d["numlink"]]
+    if name is not None:
+        exact = [d for d in services if d["name"] == name or getattr(d.get("device"), "name", None) == name]
+        if exact:
+            return exact[0], ""
+    if len(services) == 1:
+        found = services[0]
+        note = "" if name is None else f"service NUM Link vu sous le nom « {found['name']} » (attendu « {name} »)"
+        return found, note
+    if len(services) > 1:
+        names = ", ".join(str(d["name"]) for d in services)
+        return None, f"plusieurs Pi NUM en Bluetooth ({names}) et aucun ne s'appelle « {name} »"
+    # Pas de service : un appareil au nom NUM-… s'annonce-t-il sans lui ?
+    named = [d for d in devices if d["name"] and (d["name"] == name or str(d["name"]).upper().startswith("NUM-"))]
+    if named:
+        d = named[0]
+        uuids = ", ".join(d["uuids"]) or "aucun"
+        return None, (f"« {d['name']} » vu, mais son annonce n'a pas le service NUM Link (UUID annoncés : {uuids}) ; "
+                      "sur le Pi : num journal, puis sudo systemctl restart num-link")
+    return None, (f"aucun Pi NUM en Bluetooth (service non vu ; {len(devices)} appareil(s) Bluetooth vu(s) : "
+                  "pisim scan --bluetooth pour la liste)")
+
+
+def scan(timeout=3.0):
+    """Noms des modules NUM qui annoncent le service NUM Link en Bluetooth
+    (Labo > Sans-fil > Modules NUM, Bluetooth activé)."""
+    names = []
+    for d in scan_devices(timeout):
+        if d["numlink"] and d["name"] and d["name"] not in names:
+            names.append(d["name"])
     return names
+
+
+def describe_devices(devices: list, show_all: bool = False) -> list:
+    """Lignes de pisim scan --bluetooth."""
+    lines = []
+    for d in devices:
+        if not show_all and not d["numlink"] and not (d["name"] and str(d["name"]).upper().startswith("NUM")):
+            continue
+        tag = "NUM Link" if d["numlink"] else "        "
+        rssi = f"{d['rssi']} dBm" if d["rssi"] is not None else "? dBm"
+        connectable = {True: "connectable", False: "non connectable", None: "connectable ?"}[d["connectable"]]
+        lines.append(f"{tag}  {d['name'] or '(sans nom)'}  [{d['address']}]  {rssi}  {connectable}")
+        if d["local_name"] and d["local_name"] != d["name"]:
+            lines.append(f"          nom annoncé : {d['local_name']}")
+        lines.append("          UUID : " + (", ".join(d["uuids"]) if d["uuids"] else "aucun"))
+    return lines
 
 
 class BluetoothSwitch:
