@@ -79,7 +79,7 @@ bool AboutController::handleEvent(Ion::Events::Event event) {
       }
       if(childLabel == I18n::Message::Battery){
         MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)m_selectableTableView.selectedCell();
-        char batteryLevel[5];
+        char batteryLevel[k_accessoryBufferSize];
         if(strchr(myCell->accessoryText(), '%') == NULL) {
           float voltage = (Ion::Battery::voltage() - 3.6) * 166;
           if(voltage < 0.0) {
@@ -89,13 +89,13 @@ bool AboutController::handleEvent(Ion::Events::Event event) {
             myCell->setAccessoryText("100%");
             return true;
           } else {
-            int batteryLen = Poincare::Integer((int) voltage).serialize(batteryLevel, 5);
+            int batteryLen = Poincare::Integer((int) voltage).serialize(batteryLevel, sizeof(batteryLevel) - 1);
             batteryLevel[batteryLen] = '%';
             batteryLevel[batteryLen+1] = '\0';
           }
         }
         else {
-          int batteryLen = Poincare::Number::FloatNumber(Ion::Battery::voltage()).serialize(batteryLevel, 5, Poincare::Preferences::PrintFloatMode::Decimal, 3);
+          int batteryLen = Poincare::Number::FloatNumber(Ion::Battery::voltage()).serialize(batteryLevel, sizeof(batteryLevel) - 1, Poincare::Preferences::PrintFloatMode::Decimal, 3);
           batteryLevel[batteryLen] = 'V';
           batteryLevel[batteryLen+1] = '\0';
         }
@@ -150,29 +150,32 @@ void AboutController::willDisplayCellForIndex(HighlightCell * cell, int index) {
     MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)cell;
     myCell->setAccessoryText(memUseBuffer);
   } else {
+    /* NUM : chaque ligne calcule son texte dans un tampon local, sans
+     * tableau statique partagé. L'ancien tampon de tension (5 octets)
+     * recevait 6 octets pour « 3.98V » : sur la calculatrice, le zéro final
+     * débordait sur la version voisine, qui s'affichait vide (le simulateur,
+     * à 0 V, ne débordait pas). */
     MessageTableCellWithBuffer * myCell = (MessageTableCellWithBuffer *)cell;
-    // NUM : « 1.0.0 (820bd46) », version en constante + hash court du build
-    static char numVersion[sizeof(NUM_VERSION) + 16];
-    if (numVersion[0] == 0) {
-      strlcpy(numVersion, NUM_VERSION " (", sizeof(numVersion));
-      strlcat(numVersion, Ion::patchLevel(), sizeof(numVersion));
-      strlcat(numVersion, ")", sizeof(numVersion));
+    I18n::Message label = m_messageTreeModel->childAtIndex(i)->label();
+    char buffer[k_accessoryBufferSize];
+    buffer[0] = 0;
+    if (label == I18n::Message::Username) {
+      strlcpy(buffer, (const char *)Ion::username(), sizeof(buffer));
+    } else if (label == I18n::Message::NumVersion) {
+      // « 1.0.0 (820bd46) » : version en constante + hash court du build
+      strlcpy(buffer, NUM_VERSION " (", sizeof(buffer));
+      strlcat(buffer, Ion::patchLevel(), sizeof(buffer));
+      strlcat(buffer, ")", sizeof(buffer));
+    } else if (label == I18n::Message::Battery) {
+      int len = Poincare::Number::FloatNumber(Ion::Battery::voltage()).serialize(buffer, sizeof(buffer) - 1, Poincare::Preferences::PrintFloatMode::Decimal, 3);
+      buffer[len] = 'V';
+      buffer[len + 1] = 0;
+    } else if (label == I18n::Message::SerialNumber) {
+      strlcpy(buffer, Ion::serialNumber(), sizeof(buffer));
+    } else if (label == I18n::Message::FccId) {
+      strlcpy(buffer, Ion::fccId(), sizeof(buffer));
     }
-
-    static char batteryLevel[5];
-    int batteryLen = Poincare::Number::FloatNumber(Ion::Battery::voltage()).serialize(batteryLevel, 5, Poincare::Preferences::PrintFloatMode::Decimal, 3);
-    batteryLevel[batteryLen] = 'V';
-    batteryLevel[batteryLen + 1] = '\0';
-
-    static const char * messages[] = {
-      (const char*) Ion::username(),
-      numVersion,
-      batteryLevel,
-      "",
-      Ion::serialNumber(),
-      Ion::fccId(),
-    };
-    myCell->setAccessoryText(messages[i]);
+    myCell->setAccessoryText(buffer);
   }
 }
 

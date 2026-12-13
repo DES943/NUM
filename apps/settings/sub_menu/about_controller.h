@@ -22,6 +22,7 @@ public:
   int numberOfRows() const override;
 private:
   constexpr static int k_totalNumberOfCell = 6;
+  constexpr static int k_accessoryBufferSize = 32;
   bool hasUsernameCell() const;
   MessageTableCellWithBuffer m_cells[k_totalNumberOfCell];
   HardwareTest::PopUpController m_hardwareTestPopUpController;
