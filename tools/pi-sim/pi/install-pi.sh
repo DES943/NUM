@@ -78,6 +78,11 @@ note() { printf '%s\n' "$*" >> "$SUMMARY"; }
 # Bluetooth débloqué (rfkill) et allumé ; AutoEnable=true dans
 # /etc/bluetooth/main.conf pour qu'il le reste après un redémarrage
 bluetooth_ready() {
+    # Coupé par « num bluetooth arret » : l'installation le laisse coupé
+    if [ -f /etc/num-link/bluetooth-coupe ]; then
+        echo "Bluetooth coupé (num bluetooth arret) : laissé éteint ; sudo num bluetooth marche pour le rallumer"
+        return 0
+    fi
     if ! command -v rfkill >/dev/null 2>&1 || ! rfkill list bluetooth 2>/dev/null | grep -q .; then
         echo "pas d'adaptateur Bluetooth vu par rfkill"
         return 0

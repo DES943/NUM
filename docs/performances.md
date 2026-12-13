@@ -810,3 +810,26 @@ et ses fichiers temporaires vont dans `/run` : attendu ~6 à 8 s.
 
 `num demarrage` affiche maintenant chaque étape : à relever après un
 redémarrage, objectif « liaison ouverte » < 10 s après le noyau.
+
+### Résultats après correction (essais de 7067ed02e)
+
+| Mesure | Avant (48da59a) | Après (7067ed02e) |
+|---|---|---|
+| 320x240-16bits, images/s | 7,1-7,2 | **9,8 à 12,3** |
+| USB Pi → calculatrice | ~600 Ko/s | **~970 Ko/s**, libusb occupé 98 à 100 % |
+| Wi-Fi par la box, Pi → calculatrice | 474 Ko/s (3 pertes) | **860 à 920 Ko/s**, 0 perte |
+| Fichiers par la box, envoi / lecture | 248 / 134 Ko/s | 270-375 / 150-180 Ko/s |
+| Point d'accès du Pi (Mac direct) | refusé par macOS | latence 11 ms, 0 pic > 50 ms |
+| Démarrage, pi-sim prêt | 28,9 s | 16,0 s sans `--demarrage-rapide` (lancé à 13,8 s derrière swap.target, corrigé depuis) |
+
+L'USB Full Speed est maintenant le plafond (libusb occupé presque tout le
+temps, ~970 Ko/s, proche du maximum pratique du bus) : ~12 i/s pour ~79 Ko
+par image 320x240-16bits. Pour aller au-delà, il faut moins d'octets par
+image (YUV 4:2:0 : moitié moins ; delta ; tolérance), pas un pi-sim plus
+rapide.
+
+Les pics du canal 3 n'apparaissent que par la box, jamais en point
+d'accès direct : ils viennent du trajet par la box (deux sauts radio, file
+et économie d'énergie gérées par la box), pas du Pi (économie d'énergie
+ou coexistence Bluetooth auraient aussi touché le point d'accès). Pour
+Pong ou une latence régulière : le réseau du Pi (`num-wifi creer`).

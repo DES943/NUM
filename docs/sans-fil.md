@@ -188,6 +188,11 @@ Réalisation (`pisim/ble.py`) :
   8 caractères au plus (`NUM-xxxx` : tout juste). Le Mac prend un Pi qui
   annonce le service sous un autre nom s'il est seul, et dit sinon ce qu'il
   voit ; `pisim scan --bluetooth` liste les appareils et leurs UUID.
+- **`num bluetooth arret`** éteint l'adaptateur tout de suite (`bluetoothctl
+  power off`, après avoir relancé le service sans `--bluetooth`) et pour
+  les démarrages suivants (`AutoEnable=false`, marque
+  `/etc/num-link/bluetooth-coupe` que install-pi.sh respecte) ; `marche`
+  défait tout. Labo > Sans-fil > Bluetooth rallume l'adaptateur s'il le faut.
 - **Adaptateur bloqué** : pi-sim lit `/sys/class/rfkill` avant d'annoncer et
   dit « Bluetooth bloqué (rfkill : Soft blocked) : sudo rfkill unblock
   bluetooth… » ; il allume l'adaptateur par D-Bus s'il est éteint.
@@ -456,6 +461,14 @@ devant) : les petites trames du canal 3 passent maintenant devant. Pour
 les pics sans transfert : comparer après `sudo iw wlan0 set power_save
 off`, puis après `num bluetooth arret` (coexistence Wi-Fi / Bluetooth de
 la CYW43436) ; le banc donne médiane, 95e, 99e centiles et pics > 50 ms.
+
+**Vrai Pi, essais de 7067ed02e** : point d'accès du Pi rejoint par le Mac,
+latence 11 ms, 0 pic > 50 ms ; par la box, Pi → calculatrice 860 à
+920 Ko/s sans perte (le MTU 2036 a levé le plafond de ~470 Ko/s), fichiers
+270-375 Ko/s en envoi et 150-180 Ko/s en lecture. Les pics du canal 3
+n'apparaissent que par la box, jamais en point d'accès direct : ils
+viennent de la box, pas du Pi. Réseau connu rejoint sans mot de passe
+depuis le Labo.
 
 **Deux modules, Mac seul** : deux simulateurs, deux pi-sim, Pong :
 l'invitée reçoit 31 ÉTAT/s, aller-retour 19 ms (pont compris).

@@ -14,7 +14,7 @@
 #   num selftest   vérification complète (pisim selftest)
 #   num banc       banc vidéo sur les échantillons (calculatrice branchée,
 #                  service arrêté le temps du banc)
-#   num bluetooth [marche|arret]   Bluetooth du service (BLE) au démarrage
+#   num bluetooth [marche|arret]   Bluetooth (BLE) allumé ou éteint, tout de suite et au démarrage
 #   num demarrage  temps de démarrage (systemd-analyze, pi-sim prêt à …)
 #   num lecture-seule   système en lecture seule ou non (étude : docs/pi.md)
 #   num reglages   ouvre /etc/default/num-link, puis redémarre le service
@@ -61,7 +61,7 @@ Appairage (Mac, autre Pi)
 
 Bluetooth (BLE ; aussi : Labo > Sans-fil > Bluetooth, jusqu'au redémarrage)
   num bluetooth         état
-  sudo num bluetooth marche | arret   au démarrage du service, puis redémarre
+  sudo num bluetooth marche | arret   allume ou éteint tout de suite, et au démarrage
 
 Vérifications
   num selftest          vérification complète (ok / !! / --)
@@ -176,12 +176,27 @@ sys.exit(0 if gone else 1)
 ' "$1"
 }
 
+# AutoEnable de bluetoothd : true = adaptateur allumé à chaque démarrage
+bluetooth_autoenable() {
+    main=/etc/bluetooth/main.conf
+    [ -f "$main" ] || return 0
+    if grep -q '^[#;]*[[:space:]]*AutoEnable[[:space:]]*=' "$main"; then
+        sed -i "s/^[#;]*[[:space:]]*AutoEnable[[:space:]]*=.*/AutoEnable=$1/" "$main"
+    elif grep -q '^\[Policy\]' "$main"; then
+        sed -i "/^\[Policy\]/a AutoEnable=$1" "$main"
+    else
+        printf '\n[Policy]\nAutoEnable=%s\n' "$1" >> "$main"
+    fi
+}
+
 bluetooth() {
     file=/etc/default/num-link
     case "${1:-etat}" in
         etat)
             if grep -q '^PISIM_SANS_FIL=.*--bluetooth' "$file" 2>/dev/null; then
                 echo "Bluetooth : activé au démarrage du service"
+            elif [ -f /etc/num-link/bluetooth-coupe ]; then
+                echo "Bluetooth : coupé (num bluetooth arret), adaptateur éteint, même après un redémarrage"
             else
                 echo "Bluetooth : coupé au démarrage (Labo > Sans-fil > Bluetooth l'active jusqu'au redémarrage)"
             fi
@@ -196,22 +211,24 @@ bluetooth() {
             sed -i '/^PISIM_SANS_FIL=/d' "$file"
             if [ "$1" = marche ]; then
                 echo 'PISIM_SANS_FIL="--sans-fil --bluetooth"' >> "$file"
+                rm -f /etc/num-link/bluetooth-coupe
                 # Adaptateur débloqué et allumé, durablement (AutoEnable)
                 rfkill unblock bluetooth 2>/dev/null || true
-                main=/etc/bluetooth/main.conf
-                if [ -f "$main" ] && ! grep -q '^AutoEnable=true' "$main"; then
-                    if grep -q '^[#;]*[[:space:]]*AutoEnable[[:space:]]*=' "$main"; then
-                        sed -i 's/^[#;]*[[:space:]]*AutoEnable[[:space:]]*=.*/AutoEnable=true/' "$main"
-                    elif grep -q '^\[Policy\]' "$main"; then
-                        sed -i '/^\[Policy\]/a AutoEnable=true' "$main"
-                    else
-                        printf '\n[Policy]\nAutoEnable=true\n' >> "$main"
-                    fi
-                fi
+                bluetooth_autoenable true
                 systemctl enable --now bluetooth >/dev/null 2>&1 || true
                 timeout 10 bluetoothctl power on >/dev/null 2>&1 || true
+                systemctl restart num-link
+            else
+                # pi-sim lâche d'abord le Bluetooth (service relancé sans
+                # --bluetooth), puis l'adaptateur s'éteint tout de suite et
+                # reste éteint au démarrage (AutoEnable=false ; num-link ne
+                # fait que débloquer rfkill, il ne l'allume pas)
+                systemctl restart num-link
+                install -d -m 755 /etc/num-link
+                echo "# NUM : num bluetooth arret (install-pi.sh le laisse éteint)" > /etc/num-link/bluetooth-coupe
+                bluetooth_autoenable false
+                timeout 10 bluetoothctl power off >/dev/null 2>&1 || true
             fi
-            systemctl restart num-link
             bluetooth etat ;;
         *) echo "num bluetooth [etat|marche|arret]" >&2; exit 2 ;;
     esac
