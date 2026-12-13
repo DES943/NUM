@@ -18,6 +18,15 @@
 #error This file expects UPSILON_VERSION to be defined
 #endif
 
+#ifndef NUM_VERSION
+#error This file expects NUM_VERSION to be defined
+#endif
+
+/* NUM : le menu du bootloader Upsilon (inchangé) affiche pour le slot A le
+ * texte « -- Upsilon » qu'il porte lui-même, puis cette chaîne de l'en-tête. */
+#define NUM_SLOT_VERSION "NUMPY " NUM_VERSION
+static_assert(sizeof(NUM_SLOT_VERSION) <= 16, "version du slot trop longue pour l'en-tête (16 octets)");
+
 extern "C" {
   extern void recovery_start();
   extern void eadk_display_draw_string(const char * text, KDPoint point, bool large_font, KDColor text_color, KDColor background_color);
@@ -140,7 +149,7 @@ const UserlandHeader __attribute__((section(".userland_header"), used)) k_userla
 #endif
   .m_omegaMagicFooter = OmegaMagic,
   .m_upsilonMagicHeader = UpsilonMagic,
-  .m_UpsilonVersion = {UPSILON_VERSION},
+  .m_UpsilonVersion = NUM_SLOT_VERSION,
   .m_osType = OSType,
   .m_upsilonMagicFooter = UpsilonMagic,
   .m_upsilonExtraMagicHeader = UpsilonExtraMagic,
@@ -179,8 +188,11 @@ const char * Ion::omegaVersion() {
   return k_omega_version;
 }
 
+const char k_upsilon_version[16] = {UPSILON_VERSION};
 const char * Ion::upsilonVersion() {
-  return k_userlandHeader.m_UpsilonVersion;
+  // L'en-tête porte « NUMPY x.y.z » pour le bootloader : la vraie version
+  // d'Upsilon (Labo > Diagnostic) vient d'ici
+  return k_upsilon_version;
 }
 
 const volatile char * Ion::username() {
