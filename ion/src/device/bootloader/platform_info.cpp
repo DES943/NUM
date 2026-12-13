@@ -24,7 +24,7 @@
 
 /* NUM : le menu du bootloader Upsilon (inchangé) affiche pour le slot A le
  * texte « -- Upsilon » qu'il porte lui-même, puis cette chaîne de l'en-tête. */
-#define NUM_SLOT_VERSION "NUMPY " NUM_VERSION
+#define NUM_SLOT_VERSION "NUM " NUM_VERSION
 static_assert(sizeof(NUM_SLOT_VERSION) <= 16, "version du slot trop longue pour l'en-tête (16 octets)");
 
 extern "C" {
@@ -190,7 +190,7 @@ const char * Ion::omegaVersion() {
 
 const char k_upsilon_version[16] = {UPSILON_VERSION};
 const char * Ion::upsilonVersion() {
-  // L'en-tête porte « NUMPY x.y.z » pour le bootloader : la vraie version
+  // L'en-tête porte « NUM x.y.z » pour le bootloader : la vraie version
   // d'Upsilon (Labo > Diagnostic) vient d'ici
   return k_upsilon_version;
 }
