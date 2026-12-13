@@ -41,7 +41,7 @@ from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
 from . import bench, convert, library, meter, numv, pong, video
 from .files import FileClient, FileError, script_name_ok, to_crlf
-from .session import PORT_CHAT, Session
+from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, Hello, Session
 
 
 def _log(message: str) -> None:
@@ -54,6 +54,16 @@ def _read_stdin(lines: "queue.Queue") -> None:
     lines.put(None)
 
 
+def _is_local_pi() -> bool:
+    if sys.platform != "linux":
+        return False
+    try:
+        with open("/proc/device-tree/model", "rb") as model:
+            return model.read(128).startswith(b"Raspberry Pi")
+    except OSError:
+        return False
+
+
 def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     """(liaison, session) prêtes à être servies par link.poll() et session.tick().
 
@@ -62,10 +72,12 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     un pair sans fil (wireless.RelayLink)."""
     link = None
     hello = None
+    relay_enabled = args is not None and getattr(args, "sans_fil", False)
     if kind in ("wifi", "ble"):
-        from .session import Hello
         from . import wireless
         hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32])
+    elif relay_enabled or _is_local_pi():
+        hello = Hello(capabilities=CAP_CHAT | CAP_FILES | CAP_RELAY)
     session = Session(send_bytes=lambda data: link.send(data),
                       close_link=lambda: link.close_client(), log=_log, hello=hello)
     if kind in ("wifi", "ble"):
@@ -73,7 +85,7 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         return link, session
     relay = None
     owner = session
-    if args is not None and getattr(args, "sans_fil", False):
+    if relay_enabled:
         from . import wireless
         store = wireless.open_store(wireless.PI_APP, wireless.pi_name())
         server = wireless.PeerServer(store, port=args.port_sans_fil, log=_log)

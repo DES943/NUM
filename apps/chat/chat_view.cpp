@@ -145,7 +145,12 @@ KDCoordinate ChatView::HistoryView::paint(KDContext * ctx) const {
 
   // Fil vide : on explique ou on en est
   if (m_state->count == 0) {
-    const char * hint = m_state->connected ? "Connecté ! Écris un message." : "En attente d'un correspondant…";
+    const char * hint = "En attente d'une liaison…";
+    if (m_state->connection == Connection::WiredToRelay) {
+      hint = "Raspberry Pi relié par USB.";
+    } else if (m_state->connection == Connection::Correspondent) {
+      hint = "Correspondant connecté.";
+    }
     int bytes = static_cast<int>(strlen(hint));
     KDCoordinate textW = glyphCount(hint, bytes) * glyphW;
     KDCoordinate y = (bottom - glyphH) / 2;
@@ -223,9 +228,13 @@ KDCoordinate ChatView::HistoryView::paint(KDContext * ctx) const {
 /* ---------- Pastille et saisie ---------- */
 
 void ChatView::StatusView::drawRect(KDContext * ctx, KDRect rect) const {
-  // Pastille : verte = connecte, rouge = en attente du correspondant
   KDColor bg = inputBackground();
-  KDColor dot = m_state->connected ? KDColor::RGB24(0x1D9E75) : KDColor::RGB24(0xE24B4A);
+  KDColor dot = KDColor::RGB24(0xE24B4A);
+  if (m_state->connection == Connection::WiredToRelay) {
+    dot = KDColor::RGB24(0xE88924);
+  } else if (m_state->connection == Connection::Correspondent) {
+    dot = KDColor::RGB24(0x1D9E75);
+  }
   KDCoordinate size = 6;
   KDCoordinate x = ChatView::k_margin;
   KDCoordinate y = (bounds().height() - size) / 2;

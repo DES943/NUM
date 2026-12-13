@@ -22,7 +22,7 @@ cd "$ROOT"
 [ -f .venv/bin/activate ] && source .venv/bin/activate
 
 echo "==> Compilation de NUM pour le slot A..."
-make MODEL=bootloader OMEGA_USERNAME="$USERNAME" epsilon.A.bin -j"$(sysctl -n hw.ncpu)"
+make MODEL=bootloader OMEGA_USERNAME="$USERNAME" epsilon.A.bin -j"$(getconf _NPROCESSORS_ONLN)"
 
 if [ ! -f "$BIN" ]; then
   echo "Fichier introuvable : $BIN" >&2
@@ -44,7 +44,7 @@ if [ -z "$START" ] || [ "$START" != "$END" ]; then
 fi
 
 echo "==> Copie dans $DEST"
-rm -rf "$DEST" && mkdir -p "$DEST"
+mkdir -p "$DEST"
 cp "$BIN" "$DEST/"
 ls -lh "$DEST"
 

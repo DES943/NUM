@@ -15,7 +15,7 @@ import pytest
 from pisim import secure, wireless
 from pisim.files import FileClient
 from pisim.link_tcp import TcpServerLink
-from pisim.session import Hello, Session
+from pisim.session import CAP_PAIRING_NOTICE, CAP_RELAY, Hello, Session
 
 sys.path.insert(0, os.path.dirname(__file__))
 from fake_calc import FakeCalculator  # noqa: E402
@@ -27,7 +27,10 @@ class Setup:
         log = self.log.append
         # Pi : session locale, serveur sans fil, relais autour de la liaison TCP du « simulateur »
         self.pi_store = secure.PairStore(str(tmp_path / "pi.json"), "NUM-test")
-        self.pi_session = Session(lambda d: self.relay.send(d), lambda: self.relay.close_client(), log=log)
+        pi_hello = Hello()
+        pi_hello.capabilities |= CAP_RELAY
+        self.pi_session = Session(lambda d: self.relay.send(d), lambda: self.relay.close_client(),
+                                  log=log, hello=pi_hello)
         self.server = wireless.PeerServer(self.pi_store, port=0, host="127.0.0.1", log=log, advertise=False)
         self.relay = wireless.RelayLink(self.pi_session, self.server, log=log)
         self.relay.inner = TcpServerLink(self.relay, "127.0.0.1", 0, log=log)
@@ -100,6 +103,8 @@ def _pair(setup):
 
 def test_pair_chat_file_and_reconnect(setup):
     _pair(setup)
+    setup.until(lambda: "Appairage avec « Mac-test » : réussi." in setup.calc.chat)
+    assert not setup.calc.session.remote_hello.capabilities & CAP_RELAY
     assert setup.mac_store.key_for(setup.pi_store.ident) == setup.pi_store.key_for(setup.mac_store.ident)
     assert setup.calc.peers[-1] == "Mac-test (Wi-Fi)"         # la calculatrice parle au Mac
     assert not setup.pi_session.connected
@@ -135,9 +140,97 @@ def test_pair_chat_file_and_reconnect(setup):
     setup.until(lambda: "de retour" in setup.calc.chat)
 
     # Le Mac s'en va proprement : la calculatrice revient au Pi
+    calc_socket = setup.calc.sock
+    setup.mac_session.close()                                   # Ctrl+C côté Mac : BYE NUM Link
     setup.mac_link.close()
     setup.mac_link = None
     setup.until(lambda: setup.pi_session.connected and setup.relay.peer is None)
+    assert setup.calc.sock is calc_socket                       # le BYE ne ferme pas la liaison Pi
+    assert setup.calc.session.remote_hello.capabilities & CAP_RELAY
+
+
+def test_code_waits_for_discussion_and_survives_reopen(setup):
+    hello = setup.calc.session.local_hello
+    hello.name = "NUM Fichiers"
+    hello.capabilities &= ~CAP_PAIRING_NOTICE
+    wait_for_code = threading.Event()
+    code = []
+
+    def typed():
+        return int(code[0]) if wait_for_code.wait(10) else None
+
+    setup.until(lambda: setup.pi_session.connected)
+    setup.open_mac(pair_code=typed)
+    setup.until(lambda: any("appairage demandé" in line for line in setup.log))
+    assert not setup.calc.chat
+
+    setup.calc._drop()
+    setup.until(lambda: not setup.relay.calc_up)
+    hello.name = "NUM"
+    hello.capabilities |= CAP_PAIRING_NOTICE
+    setup.calc.connect()
+    prefix = "Code d'appairage NUM pour « Mac-test » : "
+    setup.until(lambda: any(text.startswith(prefix) for text in setup.calc.chat))
+    message = setup.calc.chat[-1]
+
+    setup.calc._drop()
+    setup.until(lambda: not setup.relay.calc_up)
+    setup.calc.connect()
+    setup.until(lambda: setup.calc.chat.count(message) == 2)
+    code.append(message.removeprefix(prefix))
+    wait_for_code.set()
+    setup.until(lambda: setup.mac_session.connected)
+    setup.until(lambda: "Appairage avec « Mac-test » : réussi." in setup.calc.chat)
+
+
+def test_cancelled_pairing_is_reported_when_discussion_opens(setup):
+    setup.calc._drop()
+    setup.until(lambda: not setup.relay.calc_up)
+    setup.open_mac(pair_code=lambda: None)                       # annulation au moment de saisir le code
+    setup.until(lambda: setup.mac_link.error is not None)
+    setup.calc.connect()
+    setup.until(lambda: "Appairage avec « Mac-test » : interrompu." in setup.calc.chat)
+    assert not any(text.startswith("Code d'appairage") for text in setup.calc.chat)
+
+
+def test_pending_code_reappears_after_discussion_sends_bye(setup):
+    done = threading.Event()
+
+    def wait_for_test():
+        done.wait(10)
+
+    setup.until(lambda: setup.pi_session.connected)
+    setup.open_mac(pair_code=wait_for_test)
+    try:
+        setup.until(lambda: bool(setup.relay._pairings and setup.relay._pairings[0].shown))
+        code = setup.calc.chat[-1]
+        setup.calc.session.close()
+        setup.until(lambda: setup.calc.sock is None)
+        assert not setup.relay.calc_up
+        setup.calc.connect()
+        setup.until(lambda: setup.calc.chat.count(code) == 2)
+    finally:
+        done.set()
+
+
+def test_expired_pairing_is_reported_when_discussion_opens(setup, monkeypatch):
+    monkeypatch.setattr(wireless, "PAIRING_TIMEOUT", 0.3)
+    setup.calc._drop()
+    setup.until(lambda: not setup.relay.calc_up)
+    unblock = threading.Event()
+
+    def typed():
+        unblock.wait(10)
+        return None
+
+    setup.open_mac(pair_code=typed)
+    try:
+        setup.until(lambda: any("refusé" in line for line in setup.log))
+        setup.calc.connect()
+        setup.until(lambda: "Appairage avec « Mac-test » : expiré." in setup.calc.chat)
+        assert not any(text.startswith("Code d'appairage") for text in setup.calc.chat)
+    finally:
+        unblock.set()
 
 
 def test_unknown_peer_is_refused(setup, tmp_path):

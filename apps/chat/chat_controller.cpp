@@ -42,10 +42,10 @@ bool ChatController::fire() {
   if (newMessages) {
     m_view.reloadHistory();
   }
-  bool connected = m_transport->isConnected();
-  bool statusChanged = connected != m_state.connected;
+  Connection connection = m_transport->connection();
+  bool statusChanged = connection != m_state.connection;
   if (statusChanged) {                   // la connexion a change d'etat
-    m_state.connected = connected;
+    m_state.connection = connection;
     m_view.reloadStatus();
     if (m_state.count == 0) {
       m_view.reloadHistory();            // le texte du fil vide en dépend
@@ -121,7 +121,7 @@ bool ChatController::handleEvent(Ion::Events::Event event) {
   }
   int count = m_state.count;
   int scroll = m_state.scroll;
-  bool connected = m_state.connected;
+  Connection connection = m_state.connection;
   if (event == Ion::Events::EXE || event == Ion::Events::OK) {
     send();
   } else if (event == Ion::Events::Backspace) {
@@ -147,7 +147,7 @@ bool ChatController::handleEvent(Ion::Events::Event event) {
   if (m_state.count != count || m_state.scroll != scroll || m_state.banner != nullptr) {
     m_view.reloadHistory();
   }
-  if (m_state.connected != connected) {
+  if (m_state.connection != connection) {
     m_view.reloadStatus();
   }
   if (event != Ion::Events::Up && event != Ion::Events::Down) {
@@ -166,8 +166,8 @@ void ChatController::send() {
     return;
   }
   // Envoi impossible : le texte reste dans la saisie, on dit pourquoi
-  m_state.connected = m_transport->isConnected();
-  m_state.banner = m_state.connected
+  m_state.connection = m_transport->connection();
+  m_state.banner = m_state.connection != Connection::Disconnected
     ? "Envoi en cours, réessaie dans un instant"
     : "Pas de liaison : message non envoyé";
 }

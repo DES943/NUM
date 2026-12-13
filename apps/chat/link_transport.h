@@ -1,7 +1,7 @@
 #ifndef CHAT_LINK_TRANSPORT_H
 #define CHAT_LINK_TRANSPORT_H
 
-#include "transport.h"
+#include "chat_state.h"
 #include <apps/shared/link/file_service.h>
 #include <apps/shared/link/session.h>
 #include <apps/shared/link/platform_link.h>
@@ -14,14 +14,21 @@ namespace Chat {
  * port 1. Sur la calculatrice en USB, sur le simulateur en TCP vers pi-sim.
  * Tant que Discussion est ouverte, le service fichiers (port 2, canal 1)
  * répond aussi : pi-sim peut lister, envoyer et récupérer des scripts. */
-class LinkTransport : public Transport {
+class LinkTransport : public Transport, private Link::PairingHandler {
 public:
   LinkTransport() : m_session(&m_link, "NUM"), m_files(&m_session) {
     m_session.setReliableHandler(&m_files);
+    m_session.setPairingHandler(this);
   }
   ~LinkTransport() { m_session.close(); }
 
-  bool isConnected() const override { return m_session.isConnected(); }
+  Connection connection() const override {
+    if (!m_session.isConnected()) {
+      return Connection::Disconnected;
+    }
+    return (m_session.remoteCapabilities() & Link::Session::k_capabilityRelay)
+      ? Connection::WiredToRelay : Connection::Correspondent;
+  }
 
   bool send(const char * text) override {
     m_session.update(Ion::Timing::millis());
@@ -30,6 +37,11 @@ public:
 
   bool receive(char * buffer, size_t bufferSize) override {
     m_session.update(Ion::Timing::millis());
+    if (m_pairingNotice[0] != 0) {
+      strlcpy(buffer, m_pairingNotice, bufferSize);
+      m_pairingNotice[0] = 0;
+      return true;
+    }
     uint8_t port;
     size_t length;
     while (m_session.receiveNormal(&port, reinterpret_cast<uint8_t *>(buffer), bufferSize - 1, &length)) {
@@ -57,9 +69,28 @@ public:
   int takeFailedCount() override { return m_session.takeFailedCount(); }
 
 private:
+  bool pairingNoticeReceived(const uint8_t * data, size_t length) override {
+    constexpr size_t idSize = Link::Session::k_pairingNoticeIdSize;
+    if (m_hasPairingId && memcmp(data, m_pairingId, idSize) == 0) {
+      return true;        // accusé de réception perdu : ne pas réafficher le message
+    }
+    if (m_pairingNotice[0] != 0 || length - idSize > k_maxLength) {
+      return false;
+    }
+    memcpy(m_pairingId, data, idSize);
+    m_hasPairingId = true;
+    size_t messageLength = length - idSize;
+    memcpy(m_pairingNotice, data + idSize, messageLength);
+    m_pairingNotice[messageLength] = 0;
+    return true;
+  }
+
   Link::PlatformLink m_link;
   Link::Session m_session;
   Link::FileService m_files;
+  uint8_t m_pairingId[Link::Session::k_pairingNoticeIdSize];
+  bool m_hasPairingId = false;
+  char m_pairingNotice[k_maxLength + 1] = {0};
 };
 
 }

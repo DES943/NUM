@@ -138,6 +138,16 @@ code .                         # ouvrir dans VS Code (brew install --cask visual
 
 Par défaut, rien n'est envoyé sur GitHub : il faut ajouter `--push`.
 
+Sur macOS, `scripts/build-device.command` se lance par double-clic dans le Finder ou depuis le Terminal. Avec les outils de la section 2 installés, il prépare le venv si nécessaire, compile et écrit `builds/device/slotA/epsilon.A.bin`.
+
+Pour mettre à jour le Pi depuis le Mac, ouvrir `scripts/deploy-pi.command` et entrer l'identifiant SSH du Pi. Depuis le Terminal, on peut aussi fournir directement l'identifiant.
+
+```sh
+./scripts/deploy-pi.command num@num-pi.local
+```
+
+Le lanceur compare les fichiers par contenu et transfère uniquement ceux qui sont nouveaux ou différents. Il installe `rsync` sur le Pi au besoin. Il installe le service au premier lancement, relance l'installateur si ses fichiers ou les dépendances ont changé et redémarre simplement `num-link` après une modification du code. Les vidéos, le venv et les réglages existants sont conservés.
+
 Le nom affiché sur la calculatrice se règle dans `scripts/build-device.sh` (variable `USERNAME`, 15 caractères max).
 Les scripts sont écrits pour **macOS**.
 
@@ -281,9 +291,19 @@ make PLATFORM=simulator test.bin -j8 && ./output/release/simulator/macos/$(uname
 En quittant Discussion, la calculatrice se déconnecte de l'USB (elle charge seulement ; pour webDFU : Labo > Outils > Flash) ; pi-sim l'attend et se reconnecte tout seul à la prochaine ouverture.
 
 Sur l'écran de la calculatrice :
-- pastille verte = connecté, rouge = pas de liaison ;
+- La **pastille rouge** indique qu'aucune liaison NUM Link ne répond.
+- La **pastille orange** confirme la liaison USB avec le Raspberry Pi. Discussion peut échanger avec `pi-sim` lancé en mode Discussion sur le Pi.
+- La **pastille verte** indique qu'un correspondant est connecté. Il peut s'agir d'un ordinateur relié directement ou d'un appareil qui passe par le relais sans fil. Quand il ferme sa session, la pastille redevient orange si le Pi répond toujours.
 - « Pas de liaison : message non envoyé » : rien n'est parti, le texte reste dans la saisie ;
 - « Message non remis » dans le fil : le message est parti mais n'a jamais été confirmé (3 renvois sans réponse, ou liaison coupée).
+
+**Ouvrir Discussion sur le Mac via le Pi.** Une fois le Mac et le Pi sur le même Wi-Fi, double-cliquer sur `scripts/pair-pi.command` dans le Finder. Le lanceur prépare le venv si nécessaire, cherche le Pi et démarre un nouvel appairage à chaque ouverture. Depuis le Terminal, on peut aussi préciser l'adresse du Pi.
+
+```sh
+./scripts/pair-pi.command --pi num-pi.local
+```
+
+Le lanceur peut démarrer avant d'ouvrir **Labo > Liaison > Discussion**. Pour un nouvel appairage, le Pi garde la demande en mémoire et affiche le code à l'ouverture de l'app si le Mac attend encore. Saisir le code dans la console du Mac. Discussion affiche le résultat, même si la demande s'est terminée pendant que l'app était fermée. Pour terminer la liaison depuis le Mac, saisir `/quit` ou appuyer sur Ctrl+C. L'essai complet de la pastille est **rouge → orange → vert → orange**. Voir [l'installation et les essais sur le Pi](docs/pi.md#7-sans-fil--calculatrice--pi--mac).
 
 **Mesurer la liaison** (Discussion ouverte sur la calculatrice) :
 ```bat

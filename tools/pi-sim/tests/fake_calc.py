@@ -15,8 +15,28 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from pisim.session import PORT_CHAT, ROLE_CALCULATOR, Hello, Session  # noqa: E402
+from pisim.frame import Channel, Frame, Type  # noqa: E402
+from pisim.session import CAP_PAIRING_NOTICE, PORT_CHAT, ROLE_CALCULATOR, Hello, Session  # noqa: E402
 from fake_files import FakeFileServer  # noqa: E402
+
+
+class DiscussionSession(Session):
+    def __init__(self, send, close, log, show_notice):
+        hello = Hello(role=ROLE_CALCULATOR, name="NUM")
+        hello.capabilities |= CAP_PAIRING_NOTICE
+        super().__init__(send, close, log=log, hello=hello)
+        self.show_notice = show_notice
+        self.last_notice = None
+
+    def _handle_control(self, frame):
+        if frame.type != Type.PAIRING_NOTICE:
+            super()._handle_control(frame)
+        elif self.connected and self.local_hello.capabilities & CAP_PAIRING_NOTICE:
+            key = frame.payload[:4]
+            if self.last_notice != key:
+                self.last_notice = key
+                self.show_notice(frame.payload[4:].decode())
+            self._send(Frame(Channel.CONTROL, Type.PAIRING_NOTICE_ACK, payload=key))
 
 
 class FakeCalculator:
@@ -25,10 +45,9 @@ class FakeCalculator:
         self.sock = None
         # BYE reçu : comme la vraie calculatrice, la session attend un nouveau
         # HELLO sans couper le lien (close_link rouvre aussitôt la session)
-        self.session = Session(self._send, self._reopen, log=log,
-                               hello=Hello(role=ROLE_CALCULATOR, name="NUM (fausse)", mtu=512, window=4))
-        self.files = FakeFileServer(self.session)
         self.chat = []              # messages reçus (texte)
+        self.session = DiscussionSession(self._send, self._reopen, log, self.chat.append)
+        self.files = FakeFileServer(self.session)
         self.peers = []             # noms des hôtes vus (HELLO)
         self._last_peer = None
 
@@ -50,6 +69,7 @@ class FakeCalculator:
             self.session.link_closed()
 
     def connect(self):
+        self.session.last_notice = None
         self.sock = socket.create_connection((self.host, self.port), timeout=2)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.session.link_opened()

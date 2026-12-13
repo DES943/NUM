@@ -68,6 +68,7 @@ Session::Session(ByteLink * link, const char * name) :
   m_linkOpen(false),
   m_failed(0),
   m_reliableHandler(nullptr),
+  m_pairingHandler(nullptr),
   m_fastHandler(nullptr),
   m_fastHandlerPort(0)
 {
@@ -81,6 +82,7 @@ void Session::resetState() {
   m_lastPing = m_now;
   m_connected = false;
   m_mtu = k_mtu;
+  m_remoteCapabilities = 0;
   m_normalTx.clear();
   m_inFlight = false;
   m_inFlightSeq = 0;
@@ -242,6 +244,7 @@ void Session::handleControl(const Frame & frame) {
         return;
       }
       uint16_t remoteMtu = frame.payload[2] | (frame.payload[3] << 8);
+      m_remoteCapabilities = frame.payload[5] | (frame.payload[6] << 8);
       m_mtu = remoteMtu < k_mtu ? remoteMtu : k_mtu;
       if (m_mtu < 16) {
         m_mtu = 16;         // valeur absurde : on garde de quoi travailler
@@ -258,6 +261,13 @@ void Session::handleControl(const Frame & frame) {
     case Type::Bye:
       linkClosed();
       m_link->close();
+      return;
+    case Type::PairingNotice:
+      if (m_connected && m_pairingHandler != nullptr &&
+          frame.length > k_pairingNoticeIdSize &&
+          m_pairingHandler->pairingNoticeReceived(frame.payload, frame.length)) {
+        sendControl(Type::PairingNoticeAck, frame.payload, k_pairingNoticeIdSize);
+      }
       return;
     case Type::Reset:
       if (frame.length >= 1 && frame.payload[0] == static_cast<uint8_t>(Channel::Reliable)) {
@@ -327,7 +337,10 @@ uint16_t Session::helloPayload(uint8_t * buffer) const {
   buffer[1] = k_roleCalculator;
   buffer[2] = k_mtu & 0xFF;
   buffer[3] = k_mtu >> 8;
-  constexpr uint16_t capabilities = k_capabilityFiles | k_capabilityChat;
+  uint16_t capabilities = k_capabilityFiles | k_capabilityChat;
+  if (m_pairingHandler != nullptr) {
+    capabilities |= k_capabilityPairingNotice;
+  }
   buffer[4] = k_reliableWindow;
   buffer[5] = capabilities & 0xFF;
   buffer[6] = capabilities >> 8;

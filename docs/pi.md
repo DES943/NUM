@@ -34,6 +34,8 @@ caches, venv du Mac, vidéos ni version portable Windows, puis lance
 Sans `--installer`, il copie seulement : le service garde son venv.
 `--essai DOSSIER` montre ce qui partirait, sans se connecter.
 
+Pour les mises à jour depuis macOS, lancer `./scripts/deploy-pi.command num@num-pi.local` ou ouvrir ce fichier dans le Finder. Il utilise `--incremental` pour comparer les fichiers par contenu. Un changement du code suffit à redémarrer `num-link`. Un changement des fichiers d'installation ou des dépendances relance l'installateur.
+
 Sur le Pi, à la main, depuis n'importe quel dossier :
 
 ```sh
@@ -195,8 +197,7 @@ sudo num-wifi-secours etat               # réseau connu ou point d'accès NUM-x
 sudo cat /etc/num-link/point-acces       # mot de passe du point d'accès NUM-xxxx
 ```
 
-**3. Appairage** : sur la calculatrice branchée au Pi, Labo > Liaison >
-Discussion. Sur le Mac (dans `tools/pi-sim`, venv avec `zeroconf` :
+**3. Appairage** : sur le Mac (dans `tools/pi-sim`, venv avec `zeroconf` :
 `.venv/bin/pip install -r requirements.txt`) :
 
 ```sh
@@ -204,9 +205,11 @@ Discussion. Sur le Mac (dans `tools/pi-sim`, venv avec `zeroconf` :
 .venv/bin/python -m pisim pair --pi num-pi.local   # si mDNS ne passe pas
 ```
 
-Le Pi affiche dans Discussion « Code d'appairage NUM pour « … » : NNNN » ;
-le taper sur le Mac. La console s'ouvre ensuite (plus de code les fois
-suivantes).
+Sur la calculatrice branchée au Pi, ouvrir **Labo > Liaison > Discussion**.
+Le Pi affiche le code de la demande en cours, même si elle a commencé avant
+l'ouverture de l'app. Taper le code sur le Mac. Discussion affiche aussi
+les demandes réussies, refusées, expirées ou interrompues à l'autre bout.
+Une fois l'appairage réussi, les connexions suivantes utilisent la clé enregistrée.
 
 **4. Essais** (calculatrice dans Discussion, puis Fichiers) :
 

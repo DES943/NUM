@@ -41,6 +41,12 @@ public:
   virtual void fastReceived(uint8_t port, const uint8_t * data, size_t length) = 0;
 };
 
+/* Notification locale du relais Pi, indépendante de la session du pair. */
+class PairingHandler {
+public:
+  virtual bool pairingNoticeReceived(const uint8_t * data, size_t length) = 0;
+};
+
 /* NUM : dernier rapport de banc envoyé à pi-sim (Diagnostic du Labo).
  * Gardé après la fermeture de la session ; POD sans constructeur (pas de
  * constructeur statique sur la calculatrice). */
@@ -60,6 +66,9 @@ public:
   static constexpr uint8_t k_rolePi = 2;
   static constexpr uint16_t k_capabilityFiles = 1 << 0;
   static constexpr uint16_t k_capabilityChat = 1 << 1;
+  static constexpr uint16_t k_capabilityRelay = 1 << 4;
+  static constexpr uint16_t k_capabilityPairingNotice = 1 << 5;
+  static constexpr size_t k_pairingNoticeIdSize = 4;
   static constexpr uint64_t k_pingAfterMs = 1000;
   static constexpr uint64_t k_lostAfterMs = 3000;
   static constexpr uint16_t k_normalMaxPayload = 255;
@@ -84,6 +93,8 @@ public:
   void update(uint64_t nowMs);
   // Poignée de main faite
   bool isConnected() const { return m_connected; }
+  uint16_t remoteCapabilities() const { return m_remoteCapabilities; }
+  void setPairingHandler(PairingHandler * handler) { m_pairingHandler = handler; }
   // Fermeture volontaire : BYE puis coupure de la liaison
   void close();
 
@@ -192,6 +203,7 @@ private:
   bool m_linkOpen;
   bool m_connected;
   uint16_t m_mtu;
+  uint16_t m_remoteCapabilities;
 
   // Canal 2, émission (le message en tête de file est celui en attente d'ACK)
   MessageQueue m_normalTx;
@@ -229,6 +241,7 @@ private:
   bool m_reliableAckPending;
   uint8_t m_reliableAckPort;
   ReliableHandler * m_reliableHandler;
+  PairingHandler * m_pairingHandler;
 
   // Canal 3
   struct FastMessage {

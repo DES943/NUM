@@ -1,6 +1,8 @@
 #ifndef CHAT_CHAT_STATE_H
 #define CHAT_CHAT_STATE_H
 
+#include "transport.h"
+
 namespace Chat {
 
 constexpr int k_maxMessages = 16;   // messages gardes en memoire
@@ -27,7 +29,7 @@ struct ChatState {
   int inputBytes = 0;               // longueur de input en octets
   int cursor = 0;                   // position du curseur (en caracteres)
   int inputFirst = 0;               // premier caractere visible de la saisie
-  bool connected = false;           // le correspondant est-il joignable ?
+  Connection connection = Connection::Disconnected;
   /* Bandeau temporaire au-dessus de la saisie (envoi impossible...),
    * efface a la touche suivante. nullptr = pas de bandeau. */
   const char * banner = nullptr;

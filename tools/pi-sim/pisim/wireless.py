@@ -21,9 +21,12 @@ import struct
 import subprocess
 import threading
 import time
+from collections import deque
+from dataclasses import dataclass
 
 from . import secure
-from .frame import Channel, Decoder, encode
+from .frame import Channel, Decoder, Frame, Type, encode
+from .session import CAP_PAIRING_NOTICE, ROLE_CALCULATOR, Hello
 
 SERVICE_TYPE = "_numlink._tcp.local."
 DEFAULT_PORT = 5560
@@ -37,6 +40,10 @@ EVENT_QUEUE = 64
 EVENTS_PER_POLL = 32
 SEND_TIMEOUT_S = 5.0
 FAST_WAITING = 4            # canal 3 : trames au plus en attente de l'USB (sinon jetée)
+PAIRING_HISTORY = 16        # demandes gardées en mémoire tant que Discussion est fermée
+PAIRING_TIMEOUT = 60.0      # temps pour ouvrir Discussion et saisir le code
+PAIRING_RETRY = 1.0         # délai de renvoi en l'absence de réponse de Discussion
+DISCUSSION_NAME = "NUM"     # HELLO de Discussion ; les autres apps ont leur propre nom
 PI_APP = "num-link"         # ~/.config/num-link/sans-fil.json (Pi)
 CLIENT_APP = "pisim"        # ~/.config/pisim/sans-fil.json (Mac)
 
@@ -309,6 +316,27 @@ class PeerConnection:
 
 # --- Pi : serveur ---
 
+@dataclass(eq=False)
+class PairingRequest:
+    code: int
+    name: str
+    result: str = ""
+    shown: bool = False
+
+    def message(self):
+        if self.result:
+            return f"Appairage avec « {self.name} » : {self.result}."
+        return f"Code d'appairage NUM pour « {self.name} » : {self.code:04d}"
+
+
+@dataclass
+class PairingNotice:
+    request: PairingRequest
+    result: str
+    payload: bytes
+    retry_at: float = 0.0
+
+
 class PeerServer:
     """Écoute les pairs sans fil, fait la poignée de main dans un fil par
     connexion ; les connexions établies attendent dans ready."""
@@ -318,7 +346,7 @@ class PeerServer:
         self.store, self.log = store, log
         self.guard = secure.PairingGuard()
         self.allow_pairing = allow_pairing
-        self.codes = queue.Queue()          # (code, nom du pair) à montrer sur la calculatrice
+        self.pairing_events = queue.Queue() # (demande, résultat) ; seul le relais modifie la demande
         self.ready = queue.Queue()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -349,20 +377,35 @@ class PeerServer:
         threading.Thread(target=self._handshake, args=(pipe, address), daemon=True,
                          name=f"sans-fil : poignée de main {address[0]}").start()
 
-    def _show_code(self, code, name):
-        self.log(f"appairage demandé par « {name} » : code {code:04d} (affiché sur la calculatrice)")
-        self.codes.put((code, name))
-
     def _handshake(self, pipe, address):
-        pipe.settimeout(secure.HANDSHAKE_TIMEOUT + 45)     # le temps de lire et taper le code
+        request = None
+
+        def show_code(code, name):
+            nonlocal request
+            name = "".join(char for char in name if char.isprintable())
+            name = name.encode("utf-8")[:32].decode("utf-8", errors="ignore") or "Correspondant"
+            request = PairingRequest(code, name)
+            self.pairing_events.put((request, ""))
+            self.log(f"appairage demandé par « {name} »")
+
+        pipe.settimeout(PAIRING_TIMEOUT)
         try:
             channel = secure.server_handshake(pipe, self.store, self.guard,
-                                              show_code=self._show_code, allow_pairing=self.allow_pairing)
+                                              show_code=show_code, allow_pairing=self.allow_pairing)
         except (OSError, ConnectionError, TimeoutError, secure.SecureError) as error:
             self.log(f"sans fil : {address[0]} refusé ({error})")
+            if request is not None:
+                if isinstance(error, TimeoutError):
+                    result = "expiré"
+                elif isinstance(error, secure.SecureError):
+                    result = "refusé"
+                else:
+                    result = "interrompu"
+                self.pairing_events.put((request, result))
             pipe.close()
             return
-        if channel.paired_now:
+        if request is not None:
+            self.pairing_events.put((request, "réussi"))
             self.log(f"sans fil : « {channel.peer_name} » appairé")
         self.ready.put(PeerConnection(pipe, channel, address))
 
@@ -396,6 +439,10 @@ class RelayLink:
         self.peer = None
         self.calc_up = False
         self._decoder = Decoder()
+        self._calc_decoder = Decoder()
+        self._calc_hello = None
+        self._pairings = deque(maxlen=PAIRING_HISTORY)
+        self._notice = None
         self._fast_ready = lambda: True
         self.dropped_fast = 0
         self.extra = []                     # à fermer avec le relais (ble.BlePeripheral)
@@ -412,6 +459,8 @@ class RelayLink:
         self.local.fast_ready = function
 
     def feed(self, data: bytes) -> None:
+        if self._calc_hello is None or self._notice is not None:
+            self._observe_calculator(data)
         if self.peer is not None:
             self.peer.send(secure.REC_DATA, bytes(data))
         else:
@@ -419,17 +468,26 @@ class RelayLink:
 
     def link_opened(self) -> None:
         self.calc_up = True
+        self._calc_decoder = Decoder()
+        self._calc_hello = None
         if self.peer is not None:
             self.peer.send(secure.REC_CALC_UP)
         else:
             self.local.link_opened()
 
     def link_closed(self) -> None:
-        self.calc_up = False
+        self._forget_calculator()
         if self.peer is not None:
             self.peer.send(secure.REC_CALC_DOWN)
         else:
             self.local.link_closed()
+
+    def _forget_calculator(self) -> None:
+        self.calc_up = False
+        self._calc_hello = None
+        self._notice = None
+        for request in self._pairings:
+            request.shown = False
 
     # --- Côté session locale (elle croit parler à la liaison) ---
 
@@ -440,6 +498,9 @@ class RelayLink:
     def close_client(self) -> None:
         if self.peer is None:
             self.inner.close_client()
+            # La session locale est déjà fermée. Le transport ferme le port
+            # sans nous rappeler, mais il faudra reproposer le code à la réouverture.
+            self._forget_calculator()
 
     def close(self) -> None:
         if self.peer is not None:
@@ -477,24 +538,22 @@ class RelayLink:
     def _service(self) -> None:
         while (connection := self.server.take_ready()) is not None:
             self._attach(connection)
-        while True:
-            try:
-                code, name = self.server.codes.get_nowait()
-            except queue.Empty:
-                break
-            text = f"Code d'appairage NUM pour « {name} » : {code:04d}"
-            if self.peer is None and self.local.connected:
-                self.local.send_chat(text)
-            else:
-                self.log("calculatrice pas dans Discussion : code seulement dans ce journal")
+        self._collect_pairings()
+        self._send_pairing_notice()
         peer = self.peer
         if peer is None:
             return
         for kind, data in peer.events():
             if kind == secure.REC_DATA:
                 for frame in self._decoder.feed(data):
+                    if frame.channel == Channel.CONTROL and frame.type in (
+                        Type.BYE, Type.PAIRING_NOTICE, Type.PAIRING_NOTICE_ACK
+                    ):
+                        # Le pair peut fermer sa session sans fermer le port USB.
+                        # Seul le Pi envoie les notifications d'appairage.
+                        continue
                     if frame.channel == Channel.FAST and not self._fast_ready():
-                        self.dropped_fast += 1      # canal 3 : la plus récente compte
+                        self.dropped_fast += 1
                         continue
                     self.inner.send(encode(frame))
             elif kind in (secure.REC_BYE, None):
@@ -502,6 +561,66 @@ class RelayLink:
                 return
         if not peer.tick():
             self._detach(f"« {peer.name} » : {peer.reason}")
+
+    def _collect_pairings(self) -> None:
+        while True:
+            try:
+                request, result = self.server.pairing_events.get_nowait()
+            except queue.Empty:
+                return
+            if result:
+                request.result = result
+            else:
+                self._pairings.append(request)
+
+    def _observe_calculator(self, data: bytes) -> None:
+        for frame in self._calc_decoder.feed(data):
+            if frame.channel != Channel.CONTROL:
+                continue
+            if frame.type in (Type.HELLO, Type.HELLO_ACK):
+                try:
+                    hello = Hello.decode(frame.payload)
+                except ValueError:
+                    continue
+                if hello.role == ROLE_CALCULATOR:
+                    self._calc_hello = hello
+            if frame.type == Type.PAIRING_NOTICE_ACK and self._notice is not None:
+                if frame.payload == self._notice.payload[:4]:
+                    self._mark_notice_shown(self._notice.request, self._notice.result)
+                    self._notice = None
+
+    def _mark_notice_shown(self, request: PairingRequest, result: str) -> None:
+        request.shown = True
+        if result and request in self._pairings:
+            self._pairings.remove(request)
+
+    def _send_pairing_notice(self) -> None:
+        hello = self._calc_hello
+        if not self.calc_up or hello is None or not self._pairings:
+            return
+        if not (hello.capabilities & CAP_PAIRING_NOTICE):
+            # Les firmwares précédents reçoivent le code via le chat local.
+            if hello.name == DISCUSSION_NAME and self.peer is None and self.local.connected:
+                for request in self._pairings:
+                    if request.result or not request.shown:
+                        if self.local.send_chat(request.message()):
+                            self._mark_notice_shown(request, request.result)
+                        break
+            return
+
+        notice = self._notice
+        if notice is None or notice.result != notice.request.result or notice.request not in self._pairings:
+            self._notice = None
+            request = next((r for r in self._pairings if r.result or not r.shown), None)
+            if request is None:
+                return
+            payload = os.urandom(4) + request.message().encode("utf-8")
+            notice = self._notice = PairingNotice(request, request.result, payload)
+
+        now = time.monotonic()
+        if now >= notice.retry_at:
+            self.inner.send(encode(Frame(Channel.CONTROL, Type.PAIRING_NOTICE, payload=notice.payload)))
+            notice.retry_at = now + PAIRING_RETRY
 
     def _attach(self, connection: PeerConnection) -> None:
         if self.peer is not None:

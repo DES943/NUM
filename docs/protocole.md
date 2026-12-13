@@ -167,6 +167,8 @@ la fiabilité du canal 1 et 2 s'occupe de la renvoyer.
 | `RESET` | `0x14` | 0 | réinitialise un canal (charge : numéro du canal) |
 | `ERROR` | `0x15` | 0 | erreur (charge : code u8 + texte facultatif) |
 | `BYE` | `0x16` | 0 | fermeture propre |
+| `PAIRING_NOTICE` | `0x17` | 0 | avis d'appairage envoyé par le relais Pi |
+| `PAIRING_NOTICE_ACK` | `0x18` | 0 | réception de l'avis confirmée par Discussion |
 
 Une trame de type inconnu est ignorée (compatibilité future).
 
@@ -206,7 +208,7 @@ attente. Les `ACK` partent toujours en priorité contrôle.
 | 1 | rôle : `1` calculatrice, `2` Pi |
 | 2 | MTU maximal accepté en réception |
 | 1 | fenêtre du canal 1 acceptée en réception (1 à 8) |
-| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python ; autres à 0) |
+| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage ; autres à 0) |
 | 1 + n | nom lisible (longueur puis UTF-8, ≤ 32 octets), ex. `NUM 1.1` |
 
 Valeurs effectives : MTU = minimum des deux, fenêtre = minimum des deux.
@@ -223,6 +225,14 @@ Valeurs proposées : calculatrice MTU **512**, fenêtre **4**.
   qu'un `HELLO` : tout est réinitialisé, l'application affiche « déconnecté »).
 - `BYE` : fermeture volontaire (sortie de l'application côté calculatrice,
   arrêt de `pi-sim`). L'autre côté réinitialise sans attendre les 3 s.
+  Le relais intercepte le `BYE` du pair sans fil et reprend la session USB.
+
+Le relais annonce la capacité 4 dans son propre `HELLO`. Discussion
+annonce la capacité 5 et reçoit du Pi des `PAIRING_NOTICE` composés d'un
+identifiant de 4 octets suivi du texte UTF-8. Discussion confirme en
+renvoyant cet identifiant dans `PAIRING_NOTICE_ACK` et garde le dernier
+identifiant affiché pour éviter un doublon en cas de retransmission. Ces
+avis sont indépendants du canal normal du correspondant sans fil.
 
 **Codes `ERROR`** : `1` version non gérée, `2` port inconnu, `3` plus de
 place (stockage plein), `4` fichier refusé, `5` canal réinitialisé, `255`

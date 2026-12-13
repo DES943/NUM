@@ -40,7 +40,9 @@ enum class Type : uint8_t {
   Pong = 0x13,
   Reset = 0x14,
   Error = 0x15,
-  Bye = 0x16
+  Bye = 0x16,
+  PairingNotice = 0x17,
+  PairingNoticeAck = 0x18
 };
 
 struct Frame {

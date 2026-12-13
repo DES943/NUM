@@ -143,8 +143,9 @@ git.
 - **Appairage** (une fois par paire de machines) :
   1. `pisim pair` sur le Mac demande l'appairage. Le Pi tire un code à 4
      chiffres et l'**affiche sur la calculatrice** : un message dans
-     Discussion (« Code d'appairage : 4821 »), et dans son journal. Seul
-     celui qui tient la calculatrice le lit.
+     Discussion (« Code d'appairage : 4821 »). Le Pi le garde en mémoire
+     jusqu'à l'ouverture de Discussion si la demande est encore active. Le
+     résultat de la demande est transmis lui aussi, même après réouverture.
   2. On tape le code sur le Mac.
   3. Les deux machines ont fait un échange Diffie-Hellman (groupe MODP
      2048 bits, RFC 3526). Le code est vérifié bit par bit en 14 tours

@@ -12,7 +12,7 @@ class LoopbackTransport : public Transport {
 public:
   LoopbackTransport() : m_hasPending(false) { m_pending[0] = 0; }
 
-  bool isConnected() const override { return true; }
+  Connection connection() const override { return Connection::Correspondent; }
 
   bool send(const char * text) override {
     strlcpy(m_pending, "Echo: ", sizeof(m_pending));

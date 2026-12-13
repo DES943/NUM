@@ -39,6 +39,8 @@ class Type(IntEnum):
     RESET = 0x14
     ERROR = 0x15
     BYE = 0x16
+    PAIRING_NOTICE = 0x17
+    PAIRING_NOTICE_ACK = 0x18
 
 
 @dataclass(frozen=True)
