@@ -45,7 +45,7 @@ from .link_usb import UsbHostLink
 from . import bench, convert, fastconv, library, meter, numv, pong, video
 from .frame import DEFAULT_MTU, LARGE_MTU
 from .files import FileClient, FileError, script_name_ok, to_crlf
-from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW, Hello, Session
+from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, BLE_WINDOW, WIRELESS_WINDOW, Hello, Session
 
 
 def _log(message: str) -> None:
@@ -129,7 +129,8 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         from . import wireless
         # Wi-Fi : trames de 2036 octets de bout en bout (Mac -> Pi -> USB), comme
         # en USB direct ; Bluetooth : 512 (le débit radio ne gagne rien à plus)
-        hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32], window=WIRELESS_WINDOW,
+        hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32],
+                      window=WIRELESS_WINDOW if kind == "wifi" else BLE_WINDOW,
                       mtu=_direct_mtu() if kind == "wifi" else DEFAULT_MTU)
     elif relay_enabled or _is_local_pi():
         hello = Hello(capabilities=CAP_CHAT | CAP_FILES | CAP_RELAY, mtu=_direct_mtu())

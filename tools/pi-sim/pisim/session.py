@@ -55,6 +55,9 @@ ERROR_UNKNOWN_PORT = 2
 # le minimum des deux s'applique.
 DIRECT_WINDOW = 4
 WIRELESS_WINDOW = 24
+# Bluetooth : quelques Ko/s ; 24 trames de 512 octets en route faisaient
+# attendre le PING de session derrière plusieurs secondes de données
+BLE_WINDOW = 4
 
 
 @dataclass

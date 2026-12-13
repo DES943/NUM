@@ -33,6 +33,7 @@ SERVICE_TYPE = "_numlink._tcp.local."
 DEFAULT_PORT = 5560
 KEEPALIVE_S = 1.0           # PING chiffré après 1 s sans rien envoyer
 LOST_S = 5.0                # 5 s sans rien reçu : liaison perdue
+BLE_LOST_S = 10.0           # Bluetooth : une radio chargée peut se taire plus longtemps
 RETRY_S = 2.0               # Mac : nouvel essai de connexion
 ADVERTISE_RETRY_S = 5.0     # Pi : avahi-publish arrêté, relancé
 # Contre-pression : au-delà de EVENT_QUEUE enregistrements reçus et pas encore
@@ -48,6 +49,15 @@ DATAGRAM_QUEUE = 16         # canal 3 reçu en UDP, pas encore traité (au-delà
 # prenne et rend un crédit par trame partie. Avant, il jetait ce que l'USB ne
 # prenait pas (39 % de pertes au banc Pi -> calculatrice en Wi-Fi).
 FAST_WINDOW = 48            # 24 Ko en route : ~1 Mo/s possible avec 20 ms d'aller-retour
+# Bluetooth (BLE) : quelques dizaines de Ko/s au mieux et ~60 ms d'aller-retour ;
+# 48 trames en route (25 Ko) = plusieurs secondes de file dans la radio : le
+# PING de session et les crédits attendaient derrière, la session expirait
+# (bench --link ble : « session fermée » au test de débit). 6 trames = 3 Ko,
+# ~100 à 300 ms de file au plus. Le même plafond vaut dans l'autre sens
+# (Pi -> Mac) : le Mac annonce sa fenêtre (REC_FLOW) et rend un crédit par
+# trame du canal 3 reçue ; au-delà, le Pi jette les plus anciennes (canal 3 :
+# la plus récente compte), au lieu d'empiler des notifications sans fin.
+BLE_FAST_WINDOW = 6
 CREDIT_BATCH = 4            # crédits rendus par paquets (ou toutes les CREDIT_DELAY s)
 CREDIT_DELAY = 0.005
 # Canal 3 en UDP (Wi-Fi) : petites trames seulement (Pong, écho du banc) ;
@@ -295,6 +305,7 @@ class PeerConnection:
         """pipe : secure.SocketPipe (Wi-Fi) ou ble.PacketPipe (Bluetooth)."""
         self.pipe, self.channel, self.address = pipe, channel, address
         self.transport = "Bluetooth" if address and address[0] == "Bluetooth" else "Wi-Fi"
+        self.lost_s = BLE_LOST_S if self.transport == "Bluetooth" else LOST_S
         self.name = channel.peer_name
         self.ident = channel.peer_id
         self._events = queue.Queue(maxsize=EVENT_QUEUE)
@@ -452,8 +463,8 @@ class PeerConnection:
         if self.closed:
             return False
         now = time.monotonic()
-        if now - self._last_rx > LOST_S:
-            self.close(f"plus de nouvelles depuis {LOST_S:.0f} s")
+        if now - self._last_rx > self.lost_s:
+            self.close(f"plus de nouvelles depuis {self.lost_s:.0f} s")
             return False
         if now - self._last_tx >= KEEPALIVE_S:
             self.send(secure.REC_PING)
@@ -661,6 +672,11 @@ class RelayLink:
         self._fast_urgent = deque()
         self._credits = 0                   # trames du canal 3 parties, pas encore rendues au pair
         self._credit_at = 0.0
+        # Sens calculatrice -> pair : fenêtre annoncée par le pair (REC_FLOW ;
+        # None : pair d'avant, sans contrôle de flux) et trames en route
+        self._down_window = None
+        self._down_outstanding = 0
+        self.dropped_down = 0
         self.relayed_fast = 0
         self.extra = []                     # à fermer avec le relais (ble.BluetoothSwitch)
         self.services = []                  # servis à chaque poll (wifi_service.WirelessService et son pont)
@@ -686,16 +702,23 @@ class RelayLink:
 
     def _to_peer(self, data: bytes) -> None:
         """Octets de la calculatrice vers le pair : les petites trames du canal
-        3 partent en UDP s'il répond, le reste en TCP, dans l'ordre."""
+        3 partent en UDP s'il répond, le reste en TCP, dans l'ordre. Pair
+        avec contrôle de flux (Bluetooth) : jamais plus de _down_window
+        trames du canal 3 en route ; les autres sont jetées."""
         peer = self.peer
-        if getattr(peer, "udp", None) is None:
+        if getattr(peer, "udp", None) is None and self._down_window is None:
             peer.send(secure.REC_DATA, bytes(data))     # pair sans UDP : octets tels quels
             return
-        # Pair qui sait faire UDP : découpé en trames depuis le début du relais
-        udp = peer.udp_alive()
+        # Découpé en trames depuis le début du relais
+        udp = getattr(peer, "udp", None) is not None and peer.udp_alive()
         stream = bytearray()
         for frame in self._up_decoder.feed(data):
             raw = encode(frame)
+            if frame.channel == Channel.FAST and self._down_window is not None:
+                if self._down_outstanding >= self._down_window:
+                    self.dropped_down += 1
+                    continue
+                self._down_outstanding += 1
             if udp and frame.channel == Channel.FAST and len(frame.payload) <= UDP_FAST_MAX:
                 if stream:
                     peer.send(secure.REC_DATA, bytes(stream))
@@ -835,6 +858,11 @@ class RelayLink:
                     for frame in Decoder(LARGE_MTU).feed(data):
                         if frame.channel == Channel.FAST:
                             self._hold_fast(frame, credit=False)
+            elif kind == secure.REC_FLOW and len(data) >= 2:
+                self._down_window = max(1, int.from_bytes(data[:2], "little"))
+                self._down_outstanding = 0
+            elif kind == secure.REC_CREDIT and len(data) >= 2:
+                self._down_outstanding = max(0, self._down_outstanding - int.from_bytes(data[:2], "little"))
             elif kind in (secure.REC_BYE, None):
                 self._detach(f"« {peer.name} » parti" if kind == secure.REC_BYE else f"« {peer.name} » : {data}")
                 return
@@ -956,8 +984,12 @@ class RelayLink:
         self._fast_hold.clear()
         self._fast_urgent.clear()
         self._credits = 0
+        self._down_window = None
+        self._down_outstanding = 0
         # Ce pair n'envoie pas plus de FAST_WINDOW trames du canal 3 d'avance
-        connection.send(secure.REC_FLOW, FAST_WINDOW.to_bytes(2, "little"))
+        # (BLE_FAST_WINDOW en Bluetooth)
+        window = BLE_FAST_WINDOW if connection.transport == "Bluetooth" else FAST_WINDOW
+        connection.send(secure.REC_FLOW, window.to_bytes(2, "little"))
         self.server.offer_udp(connection)
         if connection.transport == "Wi-Fi" and connection.address:
             self.server.store.note(connection.ident, adresse=connection.address[0])
@@ -971,6 +1003,7 @@ class RelayLink:
     def _offer_calculator(self) -> None:
         self._decoder = Decoder(LARGE_MTU)
         self._up_decoder = Decoder(LARGE_MTU)
+        self._down_outstanding = 0
         self.peer.send(secure.REC_CALC_UP)
 
     def _take_over(self) -> None:
@@ -978,6 +1011,7 @@ class RelayLink:
         place ; la liaison USB (ou TCP) reste ouverte."""
         self._relaying = True
         self._up_decoder = Decoder(LARGE_MTU)
+        self._down_outstanding = 0
         try:
             self.local.link_closed(reason=f"cédée à « {self.peer.name} » ({self.peer.transport}), liaison gardée")
         except TypeError:                   # session sans raison (tests, ponts)
@@ -1027,6 +1061,10 @@ class WifiClientLink:
         # (None : Pi d'avant, sans contrôle de flux)
         self.flow_window = None
         self.fast_outstanding = 0
+        # Bluetooth : le Mac limite aussi ce que le Pi lui envoie sur le canal 3
+        self._down_decoder = None
+        self._down_credits = 0
+        self._down_credit_at = 0.0
         self._udp_logged = False
         session.fast_ready = self.fast_ready
         threading.Thread(target=self._connect_loop, daemon=True, name="sans-fil : connexion").start()
@@ -1087,6 +1125,12 @@ class WifiClientLink:
             self.flow_window = None
             self.fast_outstanding = 0
             self._udp_logged = False
+            self._down_decoder = None
+            self._down_credits = 0
+            if self.transport == "ble":
+                # Fenêtre du sens Pi -> Mac ; un Pi d'avant ignore ce message
+                self._down_decoder = Decoder(LARGE_MTU)
+                connection.send(secure.REC_FLOW, BLE_FAST_WINDOW.to_bytes(2, "little"))
             where = "" if self.transport == "ble" else f" ({connection.address[0]}:{connection.address[1]})"
             self._log(f"{self.label} : connecté à « {connection.name} »{where}")
         connection = self.conn
@@ -1102,6 +1146,8 @@ class WifiClientLink:
                 self._log(f"{self.label} : UDP sans réponse, canal 3 en TCP")
         for kind, data in connection.events():
             if kind == secure.REC_DATA:
+                if self._down_decoder is not None:
+                    self._down_credits += sum(1 for f in self._down_decoder.feed(data) if f.channel == Channel.FAST)
                 if self.calc_up:
                     self.session.feed(data)
             elif kind == KIND_DATAGRAM:
@@ -1122,6 +1168,12 @@ class WifiClientLink:
             elif kind in (secure.REC_BYE, None):
                 self._lost("le Pi a fermé la liaison" if kind == secure.REC_BYE else str(data))
                 return
+        if self._down_credits:
+            now = time.monotonic()
+            if self._down_credits >= CREDIT_BATCH or now - self._down_credit_at >= CREDIT_DELAY:
+                connection.send(secure.REC_CREDIT, min(self._down_credits, 0xFFFF).to_bytes(2, "little"))
+                self._down_credits -= min(self._down_credits, 0xFFFF)
+                self._down_credit_at = now
         if not connection.tick():
             self._lost(connection.reason)
             return

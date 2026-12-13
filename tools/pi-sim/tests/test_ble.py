@@ -632,3 +632,25 @@ def test_selftest_flags_blocked_bluetooth(tmp_path):
     report = selftest.Report(lines.append)
     selftest.check_bluetooth(report, _rfkill(tmp_path, [("bluetooth", 1, 0)]))
     assert report.problems == 1 and any("rfkill unblock bluetooth" in line for line in lines)
+
+
+def test_ble_flow_control_both_ways_under_load(setup):
+    """Point 2 : en Bluetooth, la fenêtre du canal 3 est petite dans les deux
+    sens ; un flot de la calculatrice vers le Mac ne remplit jamais la radio
+    (le Pi jette les plus anciennes) et la session survit."""
+    _pair(setup)
+    setup.until(lambda: setup.mac_link.flow_window == wireless.BLE_FAST_WINDOW)
+    setup.until(lambda: setup.relay._down_window == wireless.BLE_FAST_WINDOW)
+    got = []
+    setup.mac_session.on_fast = lambda frame: got.append(frame.seq)
+    peak = 0
+    for n in range(300):
+        setup.calc.session.send_fast(5, bytes([n & 0xFF]) * 60)
+        setup.pump()
+        peak = max(peak, setup.relay._down_outstanding)
+    setup.until(lambda: setup.relay._down_outstanding == 0)
+    assert peak <= wireless.BLE_FAST_WINDOW
+    assert got and setup.mac_session.connected
+    # Le canal 2 passe toujours
+    assert setup.mac_session.send_chat("toujours là")
+    setup.until(lambda: "toujours là" in setup.calc.chat)

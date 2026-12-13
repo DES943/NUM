@@ -213,6 +213,19 @@ Réalisation (`pisim/ble.py`) :
 - **La session USB reste ouverte** : un pair qui se connecte (Wi-Fi ou
   Bluetooth, appairage compris) ne ferme plus la session du Pi avec la
   calculatrice ; elle n'est cédée qu'au premier message du pair.
+- **Contrôle de flux adapté au BLE** (bench --link ble coupait la liaison au
+  test « débit Pi → calculatrice ») : les fenêtres Wi-Fi (48 trames du canal
+  3, 24 du canal 1) faisaient plusieurs secondes de file dans la radio ; le
+  PING de session et les crédits attendaient derrière et la session expirait
+  (5 s). En Bluetooth : fenêtre du canal 3 de 6 trames (`BLE_FAST_WINDOW`)
+  **dans les deux sens** (le Mac annonce aussi la sienne par `REC_FLOW` et
+  rend un `REC_CREDIT` par trame du canal 3 reçue ; au-delà, le Pi jette :
+  `RelayLink.dropped_down`), fenêtre du canal 1 de 4 (`BLE_WINDOW`), délai de
+  perte de 10 s (`BLE_LOST_S`). Les paquets restent ceux de l'ATT MTU négocié
+  (notification ≤ MTU − 3) ; l'intervalle de connexion est choisi par macOS
+  (15 à 30 ms), pas réglable depuis bleak ni bless. Un Pi d'avant ignore le
+  `REC_FLOW` du Mac (comportement d'avant). Débit réel : à mesurer avec
+  `pisim bench --link ble` (non mesuré sans le Pi).
 
 ## 4. Sécurité
 

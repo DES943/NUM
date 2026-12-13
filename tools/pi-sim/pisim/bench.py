@@ -141,7 +141,7 @@ class Bench:
         via = ""
         if describe is not None:
             text = describe()
-            via = f", {text}" if text.startswith("Wi-Fi") else f", USB par {text}"
+            via = f", {text}" if text.startswith(("Wi-Fi", "Bluetooth")) else f", USB par {text}"
         self._log(f"connecté à « {remote.name} », MTU {self.session.mtu} octets{via}")
 
     def latency(self, count: int) -> dict:
