@@ -1,0 +1,22 @@
+# Gardien du Wi-Fi (docs/sans-fil.md §5.1) : si le Wi-Fi du Pi se bloque
+# (micrologiciel brcmfmac planté, par exemple pendant qu'un casque Bluetooth
+# classique se connecte), il le redémarre seul : radio, interface, pilote,
+# puis bus SDIO ; ensuite il conseille de redémarrer le Pi (Labo > Sans-fil).
+# Installé par install-pi.sh. Désactiver : sudo systemctl disable --now num-wifi-garde
+[Unit]
+Description=NUM : gardien du Wi-Fi (redémarre le Wi-Fi bloqué)
+After=NetworkManager.service num-link.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/num-wifi surveiller
+Restart=always
+RestartSec=10
+# État lu par « num-wifi etat » (compte de num-link) : /run/num-wifi/garde.json
+RuntimeDirectory=num-wifi
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

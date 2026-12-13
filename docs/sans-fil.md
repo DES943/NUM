@@ -327,6 +327,70 @@ num-wifi connus                   # réseaux mémorisés
 5. Le message « nl80211 driver interface is not designed to be used with
    ap_scan=2 » de wpa_supplicant est normal avec NetworkManager.
 
+### 5.1 Wi-Fi et Bluetooth sur la même puce : blocages et gardien
+
+**Incident (essais de 27260731f).** Pendant l'appairage d'AirPods en
+Bluetooth classique (A2DP), le Wi-Fi du Pi est tombé : SSH coupé, puis
+Labo > Sans-fil répondait « connexion impossible (Hint: use journalctl…) :
+mot de passe… » alors que le mot de passe enregistré était bon. Après un
+redémarrage du Pi, la Livebox est revenue seule. La puce était bloquée.
+
+**Pourquoi.** Le Pi Zero 2 W a une seule puce radio, CYW43436 (2,4 GHz
+seulement, une antenne), partagée dans le temps entre le Wi-Fi et le
+Bluetooth par son micrologiciel (coexistence). L'A2DP demande du temps
+d'antenne en continu et son appairage enchaîne recherche BR/EDR et
+négociation de profils ; le Wi-Fi n'a plus assez de créneaux, la poignée
+de main WPA expire (NetworkManager la prend pour un mauvais mot de passe :
+« Secrets were required »), et le micrologiciel brcmfmac peut se bloquer
+(« firmware has halted », « bus is down », « resumed on timeout » dans
+`journalctl -k`). Côté logiciel, pi-sim a aggravé les choses : il prenait
+le casque pour un central BLE et reconstruisait son serveur à son départ,
+en réécrivant l'alias de l'adaptateur (corrigé : §3, « Bluetooth classique
+jamais touché »).
+
+**Ce qui est garanti, ce qui ne l'est pas.** Aucun réglage accessible ne
+garantit qu'un casque Bluetooth classique ne bloquera jamais le Wi-Fi sur
+cette puce : la coexistence est dans le micrologiciel fermé de Broadcom
+et Cypress, les blocages du micrologiciel brcmfmac sur les Pi sont connus
+et ne se corrigent pas depuis Linux, et il n'existe pas de bande 5 GHz où
+fuir. Ce qui est fait : économie d'énergie Wi-Fi coupée (`wifi.powersave =
+2`, déjà en place), pi-sim ne touche plus jamais au Bluetooth classique,
+bluealsa n'est lancé que quand le son sert (`num son marche`), et surtout
+**le Wi-Fi bloqué revient seul** (gardien ci-dessous). Pour du son sans
+risque pour le Wi-Fi, il faudrait une seconde radio (clé Bluetooth USB),
+impossible ici puisque l'unique port USB du Pi sert à la calculatrice.
+
+**Gardien** (service `num-wifi-garde`, `num-wifi surveiller`, root, toutes
+les 20 s après 90 s de démarrage). « Bloqué » veut dire : erreurs graves
+du pilote ou interface inutilisable pendant 30 s, ou réseau connu visible
+mais jamais rejoint pendant 2 min, ou plus aucun réseau vu (puce sourde).
+Il ne fait rien en point d'accès, radio coupée exprès, ou dans les 2 min
+qui suivent une action de l'utilisateur (connexion, création…). Il
+répare par étapes, une par minute, de la plus douce à la plus forte :
+
+1. radio coupée puis rallumée (`nmcli radio wifi off/on`) ;
+2. interface relancée (`ip link set wlan0 down/up`) ;
+3. pilote rechargé (`modprobe -r brcmfmac`, puis `modprobe brcmfmac`) ;
+4. puce réinitialisée : l'hôte SDIO (`3f300000.mmcnr` sur le Pi Zero 2 W,
+   trouvé par l'identifiant Broadcom 0x02d0 et retenu dans
+   `/run/num-wifi`) est détaché puis rattaché à son pilote.
+
+Ensuite il conseille de redémarrer le Pi (Labo > Sans-fil l'affiche en
+rouge et propose « Redémarrer le Pi ») et recharge le pilote toutes les
+10 min. Son état est dans `/run/num-wifi/garde.json`, lu par
+`num-wifi etat` ; `num-wifi sante` montre interface, radio, réseaux vus,
+erreurs du pilote et gardien ; `sudo num-wifi redemarrer-wifi` (ou Labo >
+Sans-fil > Redémarrer le Wi-Fi du Pi) enchaîne les mêmes étapes tout de
+suite. Journal : `num journal` (le gardien y écrit chaque étape).
+
+**Messages de la calculatrice.** Le texte de nmcli n'est jamais affiché
+(il reste dans le journal de pi-sim) ; trois causes : « Mot de passe
+refusé par « X » », « Réseau « X » introuvable (hors de portée ?) », « Wi-Fi
+du Pi indisponible : essayez « Redémarrer le Wi-Fi du Pi » ». Une puce
+bloquée (erreurs du pilote, interface inutilisable, aucun réseau vu) donne
+toujours la troisième, même si nmcli parle de mot de passe, et le mot de
+passe enregistré n'est alors plus redemandé.
+
 ## 6. Pi à Pi : deux calculatrices reliées
 
 ```

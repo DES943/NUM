@@ -11,6 +11,10 @@
     num-wifi nom                       nom unique du Pi (NUM-xxxx, d'après le numéro de série)
     num-wifi auto [--attente S]        au démarrage : point d'accès si aucun réseau connu en S s
     num-wifi diagnostic                point d'accès : pays, canal, sécurité, journal (Mac ou iPhone refusé)
+    num-wifi sante                     interface, radio, erreurs du pilote, réseaux vus, gardien
+    num-wifi redemarrer-wifi           Wi-Fi bloqué : radio, interface, pilote brcmfmac, puis bus SDIO
+    num-wifi surveiller                gardien (service num-wifi-garde) : répare seul un Wi-Fi bloqué
+    num-wifi redemarrer-pi | eteindre  redémarre ou éteint le Pi (Labo > Sans-fil, calculatrice en USB)
 
     --json        réponses en JSON (service num-link : onglet Sans-fil du Labo)
     --stdin       connecter : mot de passe lu sur l'entrée standard (une ligne)
@@ -58,13 +62,53 @@ CHANNEL_FILE = "/etc/num-link/canal"    # autre canal : 1 ou 11
 PMF_DISABLE = 1                         # 802-11-wireless-security.pmf : 0 défaut, 1 coupée, 2 facultative, 3 exigée
 
 
+# Causes d'échec montrées par la calculatrice (jamais le texte de nmcli,
+# gardé dans « detail » pour le journal)
+CAUSE_PASSWORD = "mot_de_passe"
+CAUSE_NOT_FOUND = "introuvable"
+CAUSE_UNAVAILABLE = "indisponible"
+UNAVAILABLE_TEXT = "Wi-Fi du Pi indisponible : essayez « Redémarrer le Wi-Fi du Pi » (Labo > Sans-fil)"
+
+# Gardien du Wi-Fi (service num-wifi-garde, docs/sans-fil.md §5.1) : la puce
+# CYW43436 du Pi Zero 2 W partage sa radio 2,4 GHz entre Wi-Fi et Bluetooth ;
+# un casque Bluetooth classique peut bloquer le micrologiciel brcmfmac
+GUARD_DIR = "/run/num-wifi"
+GUARD_STATE = GUARD_DIR + "/garde.json"
+ACTION_STAMP = GUARD_DIR + "/action"    # connexion, création… en cours : le gardien attend
+SDIO_HOST_FILE = GUARD_DIR + "/hote-sdio"
+GUARD_PERIOD_S = 20.0
+GUARD_GRACE_S = 90.0                    # démarrage : NetworkManager se met en place
+GUARD_ACTION_QUIET_S = 120.0            # après une action de l'utilisateur
+HARDWARE_AFTER_S = 30.0                 # interface absente ou inutilisable, erreurs du pilote
+KNOWN_FAIL_AFTER_S = 120.0              # réseau connu visible, mais jamais rejoint
+DEAF_AFTER_S = 120.0                    # plus aucun réseau vu (puce sourde)
+STEP_WAIT_S = 60.0                      # entre deux étapes de réparation
+MODULE_RETRY_S = 600.0                  # après la dernière étape : pilote rechargé toutes les 10 min
+RECOVERY_STEPS = ("radio", "interface", "module", "sdio")
+STEP_TEXT = {"radio": "radio Wi-Fi coupée puis rallumée", "interface": "interface relancée",
+             "module": "pilote brcmfmac rechargé", "sdio": "puce Wi-Fi réinitialisée (bus SDIO)"}
+BROADCOM_SDIO_VENDOR = "0x02d0"
+# Erreurs du pilote brcmfmac qui veulent dire « micrologiciel bloqué »
+# (les messages bénins comme « set chanspec … fail » n'y sont pas)
+KERNEL_ERRORS = re.compile(r"brcmf.*(firmware has halted|bus is down|resumed on timeout|error -110|"
+                           r"checkdied|txglom read failed|Failed to get revinfo|fw.?crash)|"
+                           r"mmc1: (timeout|card removed|error -110)", re.I)
+UNHEALTHY_STATES = ("unavailable", "unmanaged", "absent")
+
+
 class WifiError(Exception):
-    pass
+    def __init__(self, message="", cause=None, detail=None):
+        super().__init__(message)
+        self.cause = cause
+        self.detail = detail
 
 
 class PasswordNeeded(WifiError):
     """Réseau protégé sans profil utilisable : la calculatrice demande le
     mot de passe (et seulement alors)."""
+
+    def __init__(self, message="", detail=None):
+        super().__init__(message, cause=CAUSE_PASSWORD, detail=detail)
 
 
 # --- Nom unique ---
@@ -150,16 +194,23 @@ def nmcli_result(*args, timeout=40):
     try:
         return _run(["nmcli"] + list(args), timeout=timeout)
     except FileNotFoundError:
-        raise WifiError("NetworkManager (nmcli) absent")
+        raise WifiError("Wi-Fi du Pi indisponible (NetworkManager absent)", cause=CAUSE_UNAVAILABLE,
+                        detail="nmcli absent")
     except subprocess.TimeoutExpired:
-        raise WifiError("nmcli ne répond pas")
+        raise WifiError(UNAVAILABLE_TEXT, cause=CAUSE_UNAVAILABLE, detail=f"nmcli {' '.join(args[:3])} : délai dépassé")
+
+
+def _last_line(result):
+    lines = (result.stderr or result.stdout or "").strip().splitlines()
+    return lines[-1] if lines else f"erreur {result.returncode}"
 
 
 def nmcli(*args, check=True, timeout=40):
     result = nmcli_result(*args, timeout=timeout)
     if check and result.returncode != 0:
-        raise WifiError((result.stderr or result.stdout).strip().splitlines()[-1] if (result.stderr or result.stdout)
-                        else f"nmcli {args[0]} : erreur {result.returncode}")
+        # Le texte de nmcli (anglais, « Hint: use journalctl… ») reste dans le journal
+        raise WifiError(UNAVAILABLE_TEXT, cause=CAUSE_UNAVAILABLE,
+                        detail=f"nmcli {' '.join(args[:3])} : {_last_line(result)}")
     return result.stdout
 
 
@@ -324,6 +375,381 @@ def random_password(length=PASSWORD_LENGTH):
     return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(length))
 
 
+# --- Santé du Wi-Fi (causes d'échec, gardien) ---
+
+def device_state():
+    """(interface, état NetworkManager) du Wi-Fi : (« wlan0 », « connected »),
+    (None, « absent ») sans interface, (None, None) si nmcli ne répond pas."""
+    try:
+        result = nmcli_result("-t", "-f", "DEVICE,TYPE,STATE", "device", timeout=10)
+    except WifiError:
+        return None, None
+    if result.returncode != 0:
+        return None, None
+    for line in result.stdout.splitlines():
+        fields = split_terse(line)
+        if len(fields) >= 3 and fields[1] == "wifi":
+            return fields[0], fields[2].split(" ")[0]
+    return None, "absent"
+
+
+def radio_enabled():
+    try:
+        result = nmcli_result("radio", "wifi", timeout=10)
+    except WifiError:
+        return None
+    if result.returncode != 0:
+        return None
+    text = result.stdout.strip().lower()
+    return True if text.startswith("enabled") else (False if text.startswith("disabled") else None)
+
+
+def kernel_errors(seconds=180):
+    """Erreurs graves du pilote brcmfmac dans le journal du noyau des
+    dernières secondes : [lignes]."""
+    try:
+        result = _run(["journalctl", "-k", "--since", f"-{int(seconds)}s", "-o", "cat", "--no-pager"], timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    return [line for line in result.stdout.splitlines() if KERNEL_ERRORS.search(line)]
+
+
+def visible_networks():
+    """Réseaux du dernier scan (sans en relancer un) ; None si nmcli refuse."""
+    try:
+        result = nmcli_result("-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                              "--rescan", "no", timeout=15)
+    except WifiError:
+        return None
+    if result.returncode != 0:
+        return None
+    return parse_scan(result.stdout)
+
+
+def health():
+    """Ce qu'il faut pour dire si le Wi-Fi marche : interface, état,
+    radio, erreurs du pilote, réseaux vus, réseaux connus visibles."""
+    interface, state = device_state()
+    networks = visible_networks()
+    try:
+        known_ssids = {profile["ssid"] for profile in wifi_profiles()}
+    except WifiError:
+        known_ssids = set()
+    return {"interface": interface, "etat": state, "radio": radio_enabled(), "erreurs": kernel_errors(),
+            "reseaux": None if networks is None else len(networks), "connus": len(known_ssids),
+            "connus_visibles": None if networks is None else sorted(n["ssid"] for n in networks
+                                                                     if n["ssid"] in known_ssids)}
+
+
+def hardware_problem(report):
+    """Le Wi-Fi lui-même est en panne (pas le réseau) : texte, ou ""."""
+    if report.get("erreurs"):
+        return "erreurs du pilote brcmfmac"
+    if report.get("radio") is False:
+        return ""                           # coupée exprès (nmcli radio wifi off)
+    if report.get("etat") in UNHEALTHY_STATES:
+        return f"interface Wi-Fi {report['etat']}"
+    if report.get("reseaux") == 0 and report.get("etat") not in (None, "connected"):
+        return "aucun réseau vu (puce sourde)"
+    return ""
+
+
+def classify_failure(detail, ssid, report=None, visible=None):
+    """Échec de connexion -> (cause, texte pour la calculatrice). detail :
+    dernière ligne de nmcli (journal seulement)."""
+    report = report if report is not None else health()
+    text = (detail or "").lower()
+    if hardware_problem(report):
+        return CAUSE_UNAVAILABLE, UNAVAILABLE_TEXT
+    if visible is None and report.get("connus_visibles") is not None:
+        networks = visible_networks() or []
+        visible = any(n["ssid"] == ssid for n in networks)
+    if visible is False or "no network with ssid" in text or "not found" in text:
+        return CAUSE_NOT_FOUND, f"Réseau « {ssid} » introuvable (hors de portée ?)"
+    if any(word in text for word in ("secrets", "802-1x", "supplicant", "password", "psk", "auth")):
+        return CAUSE_PASSWORD, f"Mot de passe refusé par « {ssid} »"
+    if "timeout" in text or "timed out" in text:
+        return CAUSE_UNAVAILABLE, UNAVAILABLE_TEXT
+    return CAUSE_PASSWORD, f"Mot de passe refusé par « {ssid} » (ou réseau trop loin)"
+
+
+def touch_action_stamp():
+    """L'utilisateur agit sur le Wi-Fi : le gardien ne s'en mêle pas."""
+    try:
+        os.makedirs(GUARD_DIR, exist_ok=True)
+        with open(ACTION_STAMP, "w") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+
+
+def recent_action(now=None):
+    try:
+        return (now or time.time()) - os.path.getmtime(ACTION_STAMP) < GUARD_ACTION_QUIET_S
+    except OSError:
+        return False
+
+
+# --- Réparation ---
+
+def sdio_host(root="/"):
+    """(dossier du pilote, nom du périphérique) de l'hôte SDIO de la puce
+    Wi-Fi Broadcom (Pi Zero 2 W : 3f300000.mmcnr), ou None. Gardé dans
+    /run/num-wifi : après un échec, la puce peut avoir disparu du bus."""
+    folder = os.path.join(root, "sys/bus/sdio/devices")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(folder, name, "vendor")) as f:
+                if f.read().strip().lower() != BROADCOM_SDIO_VENDOR:
+                    continue
+        except OSError:
+            continue
+        path = os.path.realpath(os.path.join(folder, name))
+        while path not in ("/", "") and path.startswith(os.path.realpath(os.path.join(root, "sys"))):
+            driver = os.path.join(path, "driver")
+            if os.path.islink(driver) and "/bus/platform/drivers/" in os.path.realpath(driver):
+                found = (os.path.realpath(driver), os.path.basename(path))
+                try:
+                    os.makedirs(os.path.join(root, GUARD_DIR.lstrip("/")), exist_ok=True)
+                    with open(os.path.join(root, SDIO_HOST_FILE.lstrip("/")), "w") as f:
+                        f.write("\n".join(found))
+                except OSError:
+                    pass
+                return found
+            path = os.path.dirname(path)
+    try:
+        with open(os.path.join(root, SDIO_HOST_FILE.lstrip("/"))) as f:
+            driver, device = f.read().split("\n")[:2]
+            return driver, device
+    except (OSError, ValueError):
+        return None
+
+
+def _write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def recovery_step(step, interface=None):
+    """Une étape de réparation (root). -> texte de ce qui a été fait."""
+    interface = interface or device_state()[0] or "wlan0"
+    if step == "radio":
+        nmcli("radio", "wifi", "off", check=False, timeout=15)
+        time.sleep(2)
+        nmcli("radio", "wifi", "on", check=False, timeout=15)
+    elif step == "interface":
+        _run(["ip", "link", "set", "dev", interface, "down"], timeout=10)
+        time.sleep(1)
+        _run(["ip", "link", "set", "dev", interface, "up"], timeout=10)
+        nmcli("device", "set", interface, "managed", "yes", check=False, timeout=15)
+    elif step == "module":
+        sdio_host()                         # retenu tant que la puce est encore sur le bus
+        _run(["modprobe", "-r", "brcmfmac_wcc"], timeout=20)
+        _run(["modprobe", "-r", "brcmfmac"], timeout=20)
+        time.sleep(2)
+        _run(["modprobe", "brcmfmac"], timeout=20)
+    elif step == "sdio":
+        host = sdio_host()
+        if host is None:
+            raise WifiError("hôte SDIO de la puce Wi-Fi introuvable", cause=CAUSE_UNAVAILABLE,
+                            detail="aucun périphérique SDIO Broadcom (0x02d0) dans /sys/bus/sdio")
+        driver, device = host
+        try:
+            _write(os.path.join(driver, "unbind"), device)
+        except OSError:
+            pass                            # déjà détaché
+        time.sleep(2)
+        _write(os.path.join(driver, "bind"), device)
+    else:
+        raise WifiError(f"étape inconnue : {step}")
+    return STEP_TEXT[step]
+
+
+def wait_wifi(seconds=25.0):
+    """Après une étape : le Wi-Fi revit-il ? -> (état num-wifi, vivant)."""
+    end = time.monotonic() + seconds
+    state = {}
+    while True:
+        state = status()
+        if state["mode"] in ("client", "point d'accès"):
+            return state, True
+        if time.monotonic() >= end:
+            break
+        time.sleep(3)
+    report = health()
+    return state, not hardware_problem(report) and report.get("etat") is not None
+
+
+def restart_wifi(steps=RECOVERY_STEPS):
+    """Labo > Sans-fil > Redémarrer le Wi-Fi du Pi (et num-wifi
+    redemarrer-wifi) : chaque étape jusqu'à ce que le Wi-Fi revive."""
+    touch_action_stamp()
+    done = []
+    for step in steps:
+        try:
+            done.append(recovery_step(step))
+        except (WifiError, OSError, subprocess.TimeoutExpired) as error:
+            done.append(f"{STEP_TEXT.get(step, step)} : impossible ({error})")
+            continue
+        state, alive = wait_wifi()
+        if alive:
+            write_guard_state({"etat": "ok", "reparation": STEP_TEXT[step], "quand": time.time()})
+            result = dict(state)
+            result["etape"] = STEP_TEXT[step]
+            result["etapes"] = done
+            return result
+        touch_action_stamp()
+    write_guard_state({"etat": "bloque", "conseil": "redemarrer-pi", "quand": time.time()})
+    raise WifiError("Wi-Fi du Pi toujours bloqué : redémarrez le Pi (Labo > Sans-fil > Redémarrer le Pi)",
+                    cause=CAUSE_UNAVAILABLE, detail=" ; ".join(done))
+
+
+def power(action):
+    """redemarrer-pi, eteindre : systemd s'en charge (--no-block : la
+    réponse part avant ; num-link envoie son BYE en s'arrêtant)."""
+    verb = {"redemarrer-pi": "reboot", "eteindre": "poweroff"}[action]
+    result = _run(["systemctl", "--no-block", verb], timeout=15)
+    if result.returncode != 0:
+        raise WifiError("arrêt refusé par systemd", detail=_last_line(result))
+    return {"action": action}
+
+
+# --- Gardien ---
+
+class WifiGuard:
+    """Décide d'une étape de réparation d'après health() (pur, testé).
+
+    decide(santé, mode) -> étape à lancer (RECOVERY_STEPS) ou None.
+    mode : celui de status() (client, point d'accès, aucun). Bloqué =
+    erreurs du pilote ou interface inutilisable (30 s), ou réseau connu
+    visible mais jamais rejoint (2 min), ou plus aucun réseau vu alors que
+    des réseaux sont connus (2 min). Une étape par minute, de la plus douce
+    à la plus forte ; ensuite redémarrage du Pi conseillé, et le pilote est
+    rechargé toutes les 10 min."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self.started = clock()
+        self.bad_since = None
+        self.cause = ""
+        self.step = 0
+        self.last_action = None
+        self.advise_reboot = False
+
+    def reset(self):
+        self.bad_since = None
+        self.cause = ""
+        self.step = 0
+        self.last_action = None
+        self.advise_reboot = False
+
+    def problem(self, report, mode):
+        """(cause, délai avant d'agir) ou None si tout va bien (ou si l'on
+        ne peut rien en dire)."""
+        if mode in ("client", "point d'accès"):
+            return None
+        hardware = hardware_problem(report)
+        if hardware:
+            return hardware, HARDWARE_AFTER_S
+        if report.get("radio") is False:
+            return None
+        if report.get("connus_visibles"):
+            return "réseau connu visible, mais jamais rejoint", KNOWN_FAIL_AFTER_S
+        return None
+
+    def decide(self, report, mode, user_busy=False):
+        now = self._clock()
+        if now - self.started < GUARD_GRACE_S:
+            return None
+        found = self.problem(report, mode)
+        if found is None:
+            self.reset()
+            return None
+        cause, delay = found
+        if self.bad_since is None:
+            self.bad_since = now
+        self.cause = cause
+        if user_busy or now - self.bad_since < delay:
+            return None
+        wait = MODULE_RETRY_S if self.advise_reboot else STEP_WAIT_S
+        if self.last_action is not None and now - self.last_action < wait:
+            return None
+        self.last_action = now
+        if self.step >= len(RECOVERY_STEPS):
+            self.advise_reboot = True
+            return "module"
+        step = RECOVERY_STEPS[self.step]
+        self.step += 1
+        return step
+
+    def state(self):
+        if self.bad_since is None:
+            return {"etat": "ok"}
+        result = {"etat": "bloque" if self.last_action is not None else "probleme", "cause": self.cause}
+        if self.advise_reboot:
+            result["conseil"] = "redemarrer-pi"
+        return result
+
+
+def write_guard_state(state):
+    state = dict(state)
+    state.setdefault("quand", time.time())
+    try:
+        os.makedirs(GUARD_DIR, exist_ok=True)
+        temporary = GUARD_STATE + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, GUARD_STATE)
+    except OSError:
+        pass
+
+
+def guard_state(max_age=300.0):
+    """Dernier état écrit par le gardien, s'il est récent ; {} sinon."""
+    try:
+        with open(GUARD_STATE, encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(state, dict) or time.time() - float(state.get("quand", 0)) > max_age:
+        return {}
+    return state
+
+
+def watch(period=GUARD_PERIOD_S, guard=None, rounds=None):
+    """Service num-wifi-garde : surveille et répare (root)."""
+    guard = guard or WifiGuard()
+    count = 0
+    while rounds is None or count < rounds:
+        count += 1
+        try:
+            mode = status()["mode"]
+            report = health() if mode not in ("client", "point d'accès") else {}
+            step = guard.decide(report, mode, user_busy=recent_action())
+            if step is not None:
+                print(f"num-wifi garde : Wi-Fi bloqué ({guard.cause}) : {STEP_TEXT[step]}…", flush=True)
+                for line in report.get("erreurs", [])[-3:]:
+                    print(f"  noyau : {line}", flush=True)
+                try:
+                    recovery_step(step)
+                except (WifiError, OSError, subprocess.TimeoutExpired) as error:
+                    print(f"num-wifi garde : {STEP_TEXT[step]} impossible ({error})", flush=True)
+                if guard.advise_reboot:
+                    print("num-wifi garde : toujours bloqué ; redémarrer le Pi est conseillé "
+                          "(Labo > Sans-fil > Redémarrer le Pi)", flush=True)
+            write_guard_state(guard.state())
+        except WifiError as error:
+            print(f"num-wifi garde : {error} ({error.detail or ''})", flush=True)
+        time.sleep(period)
+
+
 # --- Commandes ---
 
 def wifi_connections():
@@ -392,6 +818,7 @@ def connect(ssid, password):
     if not ssid or len(ssid.encode("utf-8")) > 32:
         raise WifiError("nom de réseau : 1 à 32 octets")
     check_password(password, open_network=True)
+    touch_action_stamp()
     saved = [profile for profile in wifi_profiles() if profile["ssid"] == ssid]
     if not password and saved:
         details = []
@@ -402,14 +829,22 @@ def connect(ssid, password):
                 result["profil"] = "enregistré"
                 return result
             details.append(detail)
-        raise PasswordNeeded(f"« {ssid} » : le mot de passe enregistré sur le Pi ne marche plus"
-                             + (f" ({details[-1]})" if details[-1] else "") + ", le retaper")
+        cause, text = classify_failure(details[-1], ssid)
+        if cause != CAUSE_PASSWORD:
+            # Puce bloquée ou réseau absent : redemander le mot de passe
+            # serait faux (incident des AirPods : « mot de passe » affiché)
+            raise WifiError(text, cause=cause, detail=details[-1])
+        raise PasswordNeeded(f"« {ssid} » : le mot de passe enregistré sur le Pi est refusé, le retaper",
+                             detail=details[-1])
     if not password:
         security = visible_security(ssid)
         if security:
             raise PasswordNeeded(f"« {ssid} » : mot de passe demandé")
         if security is None:
-            raise WifiError(f"« {ssid} » n'est pas visible (hors de portée ?)")
+            report = health()
+            if hardware_problem(report):
+                raise WifiError(UNAVAILABLE_TEXT, cause=CAUSE_UNAVAILABLE, detail=hardware_problem(report))
+            raise WifiError(f"Réseau « {ssid} » introuvable (hors de portée ?)", cause=CAUSE_NOT_FOUND)
     ident = str(uuid.uuid4())
     path = keyfile_path(f"{ssid}-{ident[:8]}")
     write_secret_file(path, client_keyfile(ssid, password, ident=ident))
@@ -423,8 +858,8 @@ def connect(ssid, password):
             os.unlink(path)
         except OSError:
             pass
-        raise WifiError("connexion impossible" + (f" ({detail})" if detail else "")
-                        + " : mot de passe, ou réseau hors de portée")
+        cause, text = classify_failure(detail, ssid)
+        raise WifiError(text, cause=cause, detail=detail)
     for profile in saved:                   # remplacés par celui qui vient de marcher
         nmcli("connection", "delete", "uuid", profile["uuid"], check=False)
     result = status()
@@ -471,6 +906,7 @@ def create(keep=False):
     (avahi) y répond : le Mac (pisim pair) et un autre Pi trouvent le Pi
     sans réglage. Le profil garde son UUID d'une création à l'autre et ses
     réglages sont toujours réécrits ici."""
+    touch_action_stamp()
     interface = wifi_interface()
     name = unique_name()
     password = ap_password(keep=keep)
@@ -542,6 +978,7 @@ def diagnostic():
 
 
 def stop():
+    touch_action_stamp()
     active = [name for name, _, device in wifi_connections() if name == AP_CONNECTION and device]
     if active:
         nmcli("connection", "down", "id", AP_CONNECTION, check=False)
@@ -569,6 +1006,14 @@ def ap_clients(interface):
 
 
 def status():
+    result = _status()
+    guard = guard_state()
+    if guard.get("etat") in ("probleme", "bloque") and result["mode"] not in ("client", "point d'accès"):
+        result["garde"] = guard
+    return result
+
+
+def _status():
     name = unique_name()
     try:
         interface = wifi_interface()
@@ -654,6 +1099,25 @@ def show(command, result):
         print(f"« {result['oublie']} » oublié")
     elif command == "nom":
         print(result["nom"])
+    elif command == "sante":
+        print(f"interface : {result.get('interface') or 'aucune'} ({result.get('etat') or '?'}), radio "
+              + {True: "allumée", False: "coupée", None: "?"}[result.get("radio")])
+        print(f"réseaux vus : {'?' if result.get('reseaux') is None else result['reseaux']}, "
+              f"connus : {result.get('connus', 0)}"
+              + (f" (visibles : {', '.join(result['connus_visibles'])})" if result.get("connus_visibles") else ""))
+        for line in result.get("erreurs") or []:
+            print(f"pilote : {line}")
+        problem = hardware_problem(result)
+        print("Wi-Fi : " + (f"en panne ({problem}) : sudo num-wifi redemarrer-wifi" if problem else "matériel OK"))
+        guard = result.get("garde") or {}
+        if guard:
+            print(f"gardien : {guard.get('etat')}" + (f", {guard['cause']}" if guard.get("cause") else "")
+                  + (", redémarrage du Pi conseillé" if guard.get("conseil") else ""))
+    elif command == "redemarrer-wifi":
+        print(f"Wi-Fi revenu après : {result['etape']}")
+        show("etat", result)
+    elif command in ("redemarrer-pi", "eteindre"):
+        print("le Pi redémarre" if command == "redemarrer-pi" else "le Pi s'éteint")
     elif command == "diagnostic":
         print(f"pays : {result['pays'] or '?'} (voulu {result['pays_voulu']})")
         profile = result["profil"]
@@ -699,6 +1163,12 @@ def build_parser():
     sub.add_parser("connus", help="réseaux mémorisés")
     sub.add_parser("nom", help="nom unique du Pi")
     sub.add_parser("diagnostic", help="point d'accès : pays, canal, sécurité, journal")
+    sub.add_parser("sante", help="interface, radio, erreurs du pilote, réseaux vus")
+    sub.add_parser("redemarrer-wifi", help="Wi-Fi bloqué : radio, interface, pilote, bus SDIO")
+    watching = sub.add_parser("surveiller", help="gardien : répare seul un Wi-Fi bloqué (service num-wifi-garde)")
+    watching.add_argument("--periode", type=float, default=GUARD_PERIOD_S)
+    sub.add_parser("redemarrer-pi", help="redémarre le Pi")
+    sub.add_parser("eteindre", help="éteint le Pi")
     starting = sub.add_parser("auto", help="au démarrage : point d'accès si aucun réseau connu")
     starting.add_argument("--attente", type=float, default=float(os.environ.get("ATTENTE", "45")))
     return parser
@@ -707,7 +1177,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in ("nom", "etat", "scan", "connus") and os.geteuid() != 0:
+        if args.command not in ("nom", "etat", "scan", "connus", "sante") and os.geteuid() != 0:
             raise WifiError("à lancer avec sudo (sudo num-wifi " + args.command + " …)")
         if args.command == "scan":
             result = scan()
@@ -736,6 +1206,16 @@ def main(argv=None):
             result = known()
         elif args.command == "diagnostic":
             result = diagnostic()
+        elif args.command == "sante":
+            result = health()
+            result["garde"] = guard_state()
+        elif args.command == "redemarrer-wifi":
+            result = restart_wifi()
+        elif args.command == "surveiller":
+            watch(args.periode)
+            return 0
+        elif args.command in ("redemarrer-pi", "eteindre"):
+            result = power(args.command)
         else:
             result = auto(args.attente)
     except WifiError as error:
@@ -743,9 +1223,13 @@ def main(argv=None):
             answer = {"erreur": str(error)}
             if isinstance(error, PasswordNeeded):
                 answer["mot_de_passe_requis"] = True
+            if error.cause:
+                answer["cause"] = error.cause
+            if error.detail:
+                answer["detail"] = error.detail       # journal de pi-sim, jamais l'écran
             print(json.dumps(answer, ensure_ascii=False))
         else:
-            print(f"num-wifi : {error}", file=sys.stderr)
+            print(f"num-wifi : {error}" + (f" ({error.detail})" if error.detail else ""), file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(result, ensure_ascii=False))

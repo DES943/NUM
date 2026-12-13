@@ -46,6 +46,18 @@ def test_hotspot_files_installed():
     assert "ExecStart=/usr/local/sbin/num-wifi-secours auto" in unit
 
 
+def test_wifi_guard_and_sound_on_demand():
+    script = _read("install-pi.sh")
+    assert "num-wifi-garde.service" in script and "systemctl enable num-wifi-garde.service" in script
+    unit = _read("num-wifi-garde.service")
+    assert "ExecStart=/usr/local/sbin/num-wifi surveiller" in unit and "Restart=always" in unit
+    assert "RuntimeDirectory=num-wifi" in unit and "RuntimeDirectoryMode=0755" in unit
+    # bluealsa (1,1 s au démarrage) : retiré du démarrage, lancé par num son marche
+    assert 'systemctl disable "$unit"' in script and "bluealsa.service" in script
+    num = _read("num.sh")
+    assert "num son" in num and "systemctl \"$verb\" \"$unit\"" in num
+
+
 def test_install_sets_up_the_pi_once_and_for_all():
     script = _read("install-pi.sh")
     # P4 : avahi en IPv4 seulement ; P5 : journal persistant

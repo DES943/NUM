@@ -238,6 +238,9 @@ def nm(tmp_path, monkeypatch):
     monkeypatch.setattr(num_wifi, "CHANNEL_FILE", str(tmp_path / "canal"))
     monkeypatch.setattr(num_wifi, "unique_name", lambda root="/": "NUM-5B12")
     monkeypatch.setattr(num_wifi.time, "sleep", lambda s: None)
+    monkeypatch.setattr(num_wifi, "GUARD_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(num_wifi, "GUARD_STATE", str(tmp_path / "run/garde.json"))
+    monkeypatch.setattr(num_wifi, "ACTION_STAMP", str(tmp_path / "run/action"))
     monkeypatch.setattr(num_wifi, "keyfile_path",
                         lambda ident, directory=None: str(fake.dir / ("num-" + "".join(
                             c if c.isalnum() else "_" for c in ident) + ".nmconnection")))
@@ -320,10 +323,12 @@ def test_changed_password_asked_again_and_old_profile_replaced_only_on_success(n
     nm.visible = {"Box-maison": "WPA2"}
     nm.passwords = {"Box-maison": "nouveau-secret"}
     old = nm.add("preconfigured", "Box-maison", psk="ancien-secret")
-    with pytest.raises(num_wifi.PasswordNeeded, match="ne marche plus"):
+    with pytest.raises(num_wifi.PasswordNeeded, match="est refusé"):
         num_wifi.connect("Box-maison", "")
-    with pytest.raises(num_wifi.WifiError, match="connexion impossible"):
+    with pytest.raises(num_wifi.WifiError, match="Mot de passe refusé") as refused:
         num_wifi.connect("Box-maison", "mauvais-secret")
+    assert refused.value.cause == num_wifi.CAUSE_PASSWORD
+    assert "Secrets" not in str(refused.value) and "Secrets" in refused.value.detail
     assert list(nm.profiles) == [old]                         # l'ancien reste si le nouveau échoue
     result = num_wifi.connect("Box-maison", "nouveau-secret")
     assert result["profil"] == "nouveau"
@@ -341,3 +346,145 @@ def test_json_error_flags_password_needed(nm, monkeypatch, capsys):
     import json
     answer = json.loads(capsys.readouterr().out)
     assert answer["mot_de_passe_requis"] is True
+
+
+def test_failures_never_show_nmcli_text_and_name_the_cause(nm, monkeypatch, capsys):
+    """Incident des AirPods : puce bloquée, mot de passe enregistré bon,
+    mais la calculatrice affichait « connexion impossible (Hint: use
+    journalctl -xe NM_CONNECTION=…) : mot de passe… »."""
+    nm.visible = {"Livebox": "WPA2"}
+    nm.passwords = {"Livebox": "bon-secret"}
+    nm.add("preconfigured", "Livebox", psk="bon-secret")
+    real = nm.run
+
+    def stuck(argv, timeout=40):
+        if argv[:3] == ["nmcli", "connection", "up"] or argv[1:4] == ["--wait", "30", "connection"]:
+            return subprocess.CompletedProcess(argv, 4, "", "Error: Connection activation failed: Secrets were "
+                                               "required, but not provided\nHint: use 'journalctl -xe "
+                                               "NM_CONNECTION=abc + NM_DEVICE=wlan0' to get more details.\n")
+        if argv[:2] == ["journalctl", "-k"]:
+            return subprocess.CompletedProcess(argv, 0, "brcmfmac: brcmf_sdio_hostmail: mailbox indicates "
+                                               "firmware halted\nbrcmfmac: brcmf_sdio_bus_rxctl: resumed on timeout\n", "")
+        return real(argv, timeout)
+    monkeypatch.setattr(num_wifi, "_run", stuck)
+    with pytest.raises(num_wifi.WifiError) as error:
+        num_wifi.connect("Livebox", "")
+    assert not isinstance(error.value, num_wifi.PasswordNeeded)     # pas de mot de passe redemandé
+    assert error.value.cause == num_wifi.CAUSE_UNAVAILABLE
+    assert "Redémarrer le Wi-Fi du Pi" in str(error.value) and "Hint" not in str(error.value)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("\n"))
+    assert num_wifi.main(["--json", "connecter", "Livebox"]) == 1
+    import json
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["cause"] == "indisponible" and "Hint" not in answer["erreur"] and "Hint" in answer["detail"]
+
+
+def test_classify_failure_three_causes():
+    healthy = {"interface": "wlan0", "etat": "disconnected", "radio": True, "erreurs": [], "reseaux": 5,
+               "connus": 1, "connus_visibles": ["Livebox"]}
+    secrets = "Error: Connection activation failed: Secrets were required, but not provided"
+    assert num_wifi.classify_failure(secrets, "Livebox", healthy, visible=True)[0] == num_wifi.CAUSE_PASSWORD
+    assert num_wifi.classify_failure("Error: No network with SSID 'X' found.", "X", healthy)[0] == \
+        num_wifi.CAUSE_NOT_FOUND
+    assert num_wifi.classify_failure(secrets, "Livebox", healthy, visible=False)[0] == num_wifi.CAUSE_NOT_FOUND
+    for broken in ({"etat": "unavailable"}, {"erreurs": ["brcmfmac: firmware has halted"]},
+                   {"reseaux": 0, "etat": "disconnected"}):
+        report = dict(healthy, **broken)
+        cause, text = num_wifi.classify_failure(secrets, "Livebox", report, visible=True)
+        assert cause == num_wifi.CAUSE_UNAVAILABLE and "Wi-Fi du Pi indisponible" in text
+    assert num_wifi.KERNEL_ERRORS.search("brcmfmac: brcmf_set_channel: set chanspec 0x100e fail, reason -52") is None
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_guard_escalates_then_advises_reboot_and_resets():
+    clock = _Clock()
+    guard = num_wifi.WifiGuard(clock)
+    stuck = {"etat": "unavailable", "radio": True, "erreurs": [], "reseaux": None, "connus_visibles": None}
+    assert guard.decide(stuck, "aucun") is None                     # démarrage : on laisse faire
+    clock.now += num_wifi.GUARD_GRACE_S
+    assert guard.decide(stuck, "aucun") is None                     # bloqué depuis 0 s
+    clock.now += num_wifi.HARDWARE_AFTER_S
+    steps = []
+    for _ in range(4):
+        step = guard.decide(stuck, "aucun")
+        steps.append(step)
+        assert guard.decide(stuck, "aucun") is None                 # une étape par minute
+        clock.now += num_wifi.STEP_WAIT_S
+    assert steps == list(num_wifi.RECOVERY_STEPS)
+    assert guard.decide(stuck, "aucun") == "module" and guard.state()["conseil"] == "redemarrer-pi"
+    clock.now += num_wifi.STEP_WAIT_S
+    assert guard.decide(stuck, "aucun") is None                     # ensuite toutes les 10 min
+    clock.now += num_wifi.MODULE_RETRY_S
+    assert guard.decide(stuck, "aucun") == "module"
+    assert guard.decide({}, "client") is None and guard.state() == {"etat": "ok"}
+
+
+def test_guard_waits_for_known_network_and_user():
+    clock = _Clock()
+    guard = num_wifi.WifiGuard(clock)
+    clock.now += num_wifi.GUARD_GRACE_S
+    failing = {"etat": "disconnected", "radio": True, "erreurs": [], "reseaux": 6, "connus_visibles": ["Livebox"]}
+    away = dict(failing, connus_visibles=[])
+    assert guard.decide(away, "aucun") is None                      # aucun réseau connu ici : normal
+    clock.now += 600
+    assert guard.decide(away, "aucun") is None
+    assert guard.decide(failing, "aucun") is None
+    clock.now += num_wifi.KNOWN_FAIL_AFTER_S
+    assert guard.decide(failing, "aucun", user_busy=True) is None   # l'utilisateur se connecte
+    assert guard.decide(failing, "aucun") == "radio"
+    off = dict(failing, radio=False)
+    assert guard.decide(off, "aucun") is None and guard.state() == {"etat": "ok"}   # radio coupée exprès
+    assert guard.decide(failing, "point d'accès") is None
+
+
+def test_restart_wifi_steps_until_alive(nm, monkeypatch):
+    done = []
+    alive_after = {"module"}
+    monkeypatch.setattr(num_wifi, "recovery_step", lambda step, interface=None: done.append(step) or step)
+    monkeypatch.setattr(num_wifi, "wait_wifi", lambda seconds=25.0: ({"mode": "client", "reseau": "Livebox",
+                                                                        "nom": "NUM-5B12"}, done[-1] in alive_after))
+    result = num_wifi.restart_wifi()
+    assert done == ["radio", "interface", "module"] and result["etape"] == num_wifi.STEP_TEXT["module"]
+    done.clear()
+    alive_after.clear()
+    with pytest.raises(num_wifi.WifiError, match="redémarrez le Pi"):
+        num_wifi.restart_wifi()
+    assert done == list(num_wifi.RECOVERY_STEPS)
+    assert num_wifi.guard_state()["conseil"] == "redemarrer-pi"
+
+
+def test_sdio_host_found_and_remembered(tmp_path, monkeypatch):
+    monkeypatch.setattr(num_wifi, "SDIO_HOST_FILE", "/run/num-wifi/hote-sdio")
+    monkeypatch.setattr(num_wifi, "GUARD_DIR", "/run/num-wifi")
+    sys_dir = tmp_path / "sys"
+    host = sys_dir / "devices/platform/soc/3f300000.mmcnr"
+    card = host / "mmc_host/mmc1/mmc1:0001/mmc1:0001:1"
+    card.mkdir(parents=True)
+    (card / "vendor").write_text("0x02d0\n")
+    drivers = sys_dir / "bus/platform/drivers/mmc-bcm2835"
+    drivers.mkdir(parents=True)
+    (host / "driver").symlink_to(drivers)
+    bus = sys_dir / "bus/sdio/devices"
+    bus.mkdir(parents=True)
+    (bus / "mmc1:0001:1").symlink_to(card)
+    found = num_wifi.sdio_host(str(tmp_path))
+    assert found == (os.path.realpath(drivers), "3f300000.mmcnr")
+    (bus / "mmc1:0001:1").unlink()                                   # la puce a quitté le bus
+    assert num_wifi.sdio_host(str(tmp_path)) == found
+
+
+def test_power_uses_systemd_without_blocking(monkeypatch):
+    calls = []
+    monkeypatch.setattr(num_wifi, "_run", lambda argv, timeout=40: calls.append(argv) or
+                        subprocess.CompletedProcess(argv, 0, "", ""))
+    assert num_wifi.power("eteindre") == {"action": "eteindre"}
+    assert num_wifi.power("redemarrer-pi") == {"action": "redemarrer-pi"}
+    assert calls == [["systemctl", "--no-block", "poweroff"], ["systemctl", "--no-block", "reboot"]]

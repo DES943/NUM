@@ -15,6 +15,7 @@
 #   num banc       banc vidéo sur les échantillons (calculatrice branchée,
 #                  service arrêté le temps du banc)
 #   num bluetooth [marche|arret]   Bluetooth (BLE) allumé ou éteint, tout de suite et au démarrage
+#   num son [marche|arret]   son Bluetooth (bluealsa), lancé seulement quand il sert
 #   num demarrage  temps de démarrage (systemd-analyze, pi-sim prêt à …)
 #   num lecture-seule   système en lecture seule ou non (étude : docs/pi.md)
 #   num reglages   ouvre /etc/default/num-link, puis redémarre le service
@@ -52,6 +53,8 @@ Wi-Fi (le mot de passe est toujours demandé, jamais tapé dans la commande)
   sudo num wifi arreter         revient aux réseaux mémorisés
   num wifi etat                 mode (client, point d'accès, aucun), adresse
   sudo num wifi diagnostic      réseau du Pi refusé par un Mac ou un iPhone : pays, canal, sécurité, journal
+  num wifi sante                interface, radio, erreurs du pilote, gardien
+  sudo num wifi redemarrer-wifi Wi-Fi bloqué : radio, interface, pilote, puce (le gardien le fait seul)
   Sans réseau connu au démarrage, le Pi crée seul son réseau $name (45 s).
 
 Appairage (Mac, autre Pi)
@@ -62,6 +65,7 @@ Appairage (Mac, autre Pi)
 Bluetooth (BLE ; aussi : Labo > Sans-fil > Bluetooth, jusqu'au redémarrage)
   num bluetooth         état
   sudo num bluetooth marche | arret   allume ou éteint tout de suite, et au démarrage
+  num son               son Bluetooth (bluealsa) : état ; sudo num son marche | arret
 
 Vérifications
   num selftest          vérification complète (ok / !! / --)
@@ -234,6 +238,24 @@ bluetooth() {
     esac
 }
 
+son() {
+    case "${1:-etat}" in
+        etat)
+            for unit in bluealsa bluealsa-aplay; do
+                printf '%s : %s, au démarrage : %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)" \
+                    "$(systemctl is-enabled "$unit" 2>/dev/null || echo absent)"
+            done ;;
+        marche|arret)
+            [ "$(id -u)" -eq 0 ] || { echo "sudo num son $1" >&2; exit 1; }
+            verb=start; [ "$1" = arret ] && verb=stop
+            for unit in bluealsa bluealsa-aplay; do
+                systemctl "$verb" "$unit" 2>/dev/null || true
+            done
+            son etat ;;
+        *) echo "num son [etat|marche|arret]" >&2; exit 2 ;;
+    esac
+}
+
 command=${1:-aide}
 [ $# -gt 0 ] && shift
 case "$command" in
@@ -243,12 +265,13 @@ case "$command" in
     appairage|pairs) appairage ;;
     oublier) [ $# -eq 1 ] || { echo "num oublier NOM_OU_ID" >&2; exit 2; }
              oublier "$1" && sudo systemctl restart num-link ;;
-    journal|log) exec journalctl -u num-link -u num-wifi-secours -f -n 50 ;;
+    journal|log) exec journalctl -u num-link -u num-wifi-secours -u num-wifi-garde -f -n 50 ;;
     erreurs) journalctl -b -p warning --no-pager -n 40 || true
              echo "--- démarrage précédent ---"
              journalctl -b -1 -p warning --no-pager -n 40 2>/dev/null || echo "(pas de journal du démarrage précédent)" ;;
     redemarrer|restart) sudo systemctl restart num-link && systemctl is-active num-link ;;
     bluetooth|ble) bluetooth "$@" ;;
+    son|audio) son "$@" ;;
     selftest) pisim selftest "$@" ;;
     demarrage|démarrage|boot) demarrage ;;
     lecture-seule) lecture_seule ;;

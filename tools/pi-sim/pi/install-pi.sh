@@ -142,6 +142,21 @@ else
     echo "tous présents"
 fi
 
+say "Son Bluetooth (bluez-alsa)"
+# bluealsa coûte ~1,1 s au démarrage et occupe la radio : lancé seulement
+# quand le son sert (num son marche ; plus tard l'app qui joue du son)
+SOUND_UNITS=""
+for unit in bluealsa.service bluealsa-aplay.service; do
+    if systemctl list-unit-files "$unit" 2>/dev/null | grep -q "^$unit"; then
+        SOUND_UNITS="$SOUND_UNITS $unit"
+        if systemctl is-enabled "$unit" >/dev/null 2>&1; then
+            systemctl disable "$unit" >/dev/null 2>&1 || true
+            note "son Bluetooth : $unit retiré du démarrage (num son marche le lance)"
+        fi
+    fi
+done
+[ -n "$SOUND_UNITS" ] && echo "bluez-alsa présent, lancé à la demande :$SOUND_UNITS" || echo "bluez-alsa absent"
+
 say "Ancienne installation"
 # Avant NUM/tools/pi-sim, pi-sim était copié dans ~/pi-sim : ses vidéos
 # rejoignent le dossier de vidéos, le reste est retiré
@@ -356,8 +371,13 @@ if [ -d /etc/NetworkManager/conf.d ]; then
     iw reg set "$COUNTRY" 2>/dev/null || true
     echo "pays du Wi-Fi : $(iw reg get 2>/dev/null | sed -n 's/^country \([0-9A-Z]*\).*/\1/p' | head -1) (voulu $COUNTRY)"
     install -m 644 "$DIR/pi/num-wifi-secours.service" /etc/systemd/system/num-wifi-secours.service
+    # Gardien : redémarre seul un Wi-Fi bloqué (puce CYW43436 partagée avec
+    # le Bluetooth ; docs/sans-fil.md §5.1), puis conseille de redémarrer le Pi
+    install -m 644 "$DIR/pi/num-wifi-garde.service" /etc/systemd/system/num-wifi-garde.service
     systemctl daemon-reload
     systemctl enable num-wifi-secours.service
+    systemctl enable num-wifi-garde.service >/dev/null 2>&1 || true
+    systemctl restart num-wifi-garde.service 2>/dev/null || true
     echo "Wi-Fi : $(/usr/local/sbin/num-wifi etat 2>/dev/null | head -1 || true)"
     echo "mot de passe du réseau $NAME : sudo cat /etc/num-link/point-acces"
 else
