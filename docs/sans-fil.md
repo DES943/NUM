@@ -404,6 +404,48 @@ bloquée (erreurs du pilote, interface inutilisable, aucun réseau vu) donne
 toujours la troisième, même si nmcli parle de mot de passe, et le mot de
 passe enregistré n'est alors plus redemandé.
 
+### 5.2 Protocole d'essai radio (casque Bluetooth classique), avant le point 10
+
+À suivre avant de réessayer les AirPods. Il protège le Pi sans rien coder :
+pi-sim ne touche plus la radio pendant l'essai, un redémarrage de secours
+est armé et le gardien répare le Wi-Fi s'il se bloque. Tout se fait en SSH
+**sur le Wi-Fi du Pi** ; si le SSH tombe, le Pi revient seul.
+
+1. **État de départ** (noter les résultats) :
+   `num wifi sante`, `num etat`, `num son`. Attendu : interface
+   « connected », aucune erreur brcmfmac, gardien « ok ».
+2. **Redémarrage de secours armé** (annulé à la fin si tout va bien) :
+   `sudo systemd-run --on-active=15min --unit=num-essai-secours systemctl reboot`.
+   Quoi qu'il arrive, le Pi redémarre dans 15 min et revient sur la Livebox
+   avec le profil enregistré.
+3. **pi-sim arrêté** : `sudo systemctl stop num-link`. Plus d'annonce BLE ni
+   de reconstruction du serveur pendant l'essai, ce qui écarte la première
+   cause soupçonnée. Le gardien (`num-wifi-garde`) reste actif : vérifier
+   avec `systemctl is-active num-wifi-garde`.
+4. **Son lancé à la main** : `sudo num son marche` (bluealsa et
+   bluealsa-aplay).
+5. **Appairage** dans `bluetoothctl` : `scan bredr`, `pair`, `trust`,
+   `connect` ; répondre « yes » aux « Authorize service » (110d A2DP, 110e
+   AVRCP). Dans un **second SSH**, laisser tourner
+   `journalctl -f -u num-wifi-garde -k | grep -iE 'brcm|wlan|garde'`.
+6. **Écoute** : `aplay -D bluealsa /usr/share/sounds/alsa/Front_Center.wav`,
+   puis 2 min de son en continu, en vérifiant que le SSH répond
+   (`ping -c 20` depuis le Mac dans un troisième terminal).
+7. **Si le Wi-Fi se bloque** : ne rien toucher. Le gardien enchaîne radio →
+   interface → pilote → puce (une étape par minute, voir 5.1) ; sinon, le
+   redémarrage de secours de l'étape 2 ramène le Pi. Après son retour :
+   `num erreurs` et `cat /run/num-wifi/garde.json`, à me transmettre.
+8. **Fin de l'essai** : `bluetoothctl disconnect`, `sudo num son arret`,
+   `sudo systemctl start num-link`, puis
+   `sudo systemctl stop num-essai-secours.timer` (annule le redémarrage) et
+   `num wifi sante`.
+9. **Étape suivante, seulement si 6 a tenu** : refaire 4 à 8 avec num-link
+   **lancé** (étape 3 sautée) et le Bluetooth BLE de pi-sim actif, pour voir
+   si l'annonce BLE et le casque cohabitent.
+
+Rien n'empêche la puce CYW43436 de se bloquer (voir 5.1) : le protocole
+limite la durée de la coupure, il ne la rend pas impossible.
+
 ## 6. Pi à Pi : deux calculatrices reliées
 
 ```
