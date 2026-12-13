@@ -1078,7 +1078,8 @@ void VideoView::ProgressView::drawRect(KDContext * ctx, KDRect rect) const {
     KDCoordinate top = k_markerCenter - k_markerHalf[c];
     KDCoordinate bottom = k_markerCenter + k_markerHalf[c] + 1;
     ctx->fillRect(KDRect(x, 0, 1, top), KDColorBlack);
-    ctx->fillRect(KDRect(x, top, 1, bottom - top), k_played);
+    // ←/→ tenue : le repère (au point visé) passe en couleur d'accent
+    ctx->fillRect(KDRect(x, top, 1, bottom - top), s.scrubbing ? k_accent : k_played);
     ctx->fillRect(KDRect(x, bottom, 1, height - bottom), KDColorBlack);
   }
   paintTrack(ctx, marker + 4, barEnd, layout.barX);

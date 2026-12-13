@@ -60,6 +60,8 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Wi-Fi** (7) — fait, à mesurer : MTU 2036 de bout en bout, banc sans boucle à vide, petites trames du canal 3 devant la file USB, centiles. Pics sans transfert : essayer `power_save off` et `num bluetooth arret`.
 - [x] **Démarrage** (8) — fait, à mesurer : USB ouvert avant tout, reste en arrière-plan, `Type=notify`, NetworkManager après num-link avec `--demarrage-rapide`, étapes dans `num demarrage`. Avant : USB à 24,5 s ; objectif < 10 s.
 - [x] **deploy-pi.sh** (9) — fait : ligne « bilan selftest », fichiers non commités listés.
+- [x] **Avance rapide** — fait, à reflasher : ←/→ bref = 5 s, tenu = curseur sur la barre qui accélère (10 s de vidéo par seconde, doublé chaque seconde, 160 au plus), saut au relâchement.
+- [x] **Nom dans le bootloader** — fait, à reflasher : l'en-tête du slot A porte « NUMPY 1.0.0 » ; le mot « Upsilon » devant est écrit dans le bootloader lui-même (non modifié).
 - [ ] **Son des vidéos en Bluetooth** (10) — étude de faisabilité faite (voir le compte rendu), code pas commencé : à décider.
 
 ### P10 — À faire plus tard (retours de tests de 688549e57)

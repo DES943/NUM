@@ -68,7 +68,58 @@ ProgressLayout LayoutProgress(KDCoordinate width, bool hours) {
 bool ProgressState::operator==(const ProgressState & other) const {
   return known == other.known && hours == other.hours && elapsedS == other.elapsedS
     && remainingS == other.remainingS && totalS == other.totalS && played == other.played
-    && buffered == other.buffered;
+    && buffered == other.buffered && scrubbing == other.scrubbing;
+}
+
+uint32_t ScrubButton::RateAfter(uint32_t heldMs) {
+  if (heldMs <= k_holdMs) {
+    return k_startRate;
+  }
+  uint32_t doublings = (heldMs - k_holdMs) / k_doubleMs;
+  uint32_t rate = k_startRate;
+  while (doublings-- > 0 && rate < k_maxRate) {
+    rate *= 2;
+  }
+  return rate < k_maxRate ? rate : k_maxRate;
+}
+
+ScrubButton::Action ScrubButton::update(uint64_t now, bool down) {
+  if (!m_down) {
+    return Action::None;
+  }
+  if (!down) {
+    m_down = false;
+    if (m_scrubbing) {
+      m_scrubbing = false;
+      return Action::ScrubEnd;
+    }
+    return Action::Jump;
+  }
+  uint64_t held = now - m_downAt;
+  bool starting = false;
+  if (!m_scrubbing) {
+    if (held < k_holdMs) {
+      return Action::None;
+    }
+    m_scrubbing = starting = true;
+    m_lastAt = m_downAt + k_holdMs;
+  }
+  // Le curseur avance de vitesse × temps depuis l'image précédente
+  uint64_t step = now > m_lastAt ? now - m_lastAt : 0;
+  m_offsetMs += static_cast<int64_t>(RateAfter(static_cast<uint32_t>(held)) * step);
+  m_lastAt = now;
+  return starting ? Action::ScrubStart : Action::ScrubMove;
+}
+
+uint32_t ScrubTarget(uint32_t baseMs, int64_t offsetMs, uint32_t durationMs) {
+  int64_t target = static_cast<int64_t>(baseMs) + offsetMs;
+  if (target < 0) {
+    target = 0;
+  }
+  if (durationMs > 0 && durationMs != k_unknownMs && target > durationMs) {
+    target = durationMs;
+  }
+  return static_cast<uint32_t>(target);
 }
 
 static KDCoordinate pixelsAt(uint32_t ms, uint32_t durationMs, KDCoordinate width) {

@@ -71,6 +71,8 @@ private:
   void setPreparing(bool preparing, uint64_t now);
   void updateProgress(uint64_t now);
   uint32_t estimatedPosition(uint64_t now) const;
+  uint32_t scrubTarget() const;
+  void finishScrub(uint64_t now);
   bool handleStreamingEvent(Ion::Events::Event event);
   void togglePause(uint64_t now);
   void setFast(bool fast);
@@ -99,6 +101,9 @@ private:
   HoldButton m_okHold;         // OK (ou EXE) : pause, ou 2x s'il est tenu
   Ion::Keyboard::Key m_okKey;
   SeekBatch m_seekBatch;
+  ScrubButton m_scrub;         // ←/→ : saut bref, ou curseur qui accélère s'il est tenu
+  Ion::Keyboard::Key m_scrubKey;
+  uint32_t m_scrubBaseMs;      // position au moment de l'appui
   uint64_t m_spinnerAt;        // dernière image du cercle de chargement
   alignas(4) uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée (alignée : RGB565 part tel quel)
 };

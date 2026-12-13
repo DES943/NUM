@@ -31,6 +31,9 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_okHold(),
   m_okKey(Ion::Keyboard::Key::OK),
   m_seekBatch(),
+  m_scrub(),
+  m_scrubKey(Ion::Keyboard::Key::Right),
+  m_scrubBaseMs(0),
   m_spinnerAt(0)
 {
   m_status.mode = Mode::Waiting;
@@ -180,8 +183,15 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     return true;
   }
   if (event == Ion::Events::Left || event == Ion::Events::Right) {
-    m_seekBatch.add(event == Ion::Events::Left ? -k_seekSeconds : k_seekSeconds);
-    flushSeek(now);
+    /* Bref : saut de k_seekSeconds au relâchement ; tenu : curseur sur la
+     * barre (streamingFrame). Les répétitions de la touche tenue sont
+     * ignorées : c'est l'état de la touche qui compte. */
+    if (!m_scrub.held()) {
+      bool left = event == Ion::Events::Left;
+      m_scrubKey = left ? Ion::Keyboard::Key::Left : Ion::Keyboard::Key::Right;
+      m_scrubBaseMs = estimatedPosition(now);
+      m_scrub.press(now, left ? -1 : 1);
+    }
     m_progressVisibility.show(now);             // reste tant qu'on avance ou recule
     updateProgress(now);
     return true;
@@ -260,6 +270,24 @@ void VideoController::streamingFrame(uint64_t now) {
       break;
     case HoldButton::Action::FastEnd:
       setFast(false);
+      break;
+    default:
+      break;
+  }
+  // ←/→ : saut bref au relâchement, ou curseur qui accélère tant qu'on tient
+  bool arrowDown = m_scrub.held() && Ion::Keyboard::scan().keyDown(m_scrubKey);
+  switch (m_scrub.update(now, arrowDown)) {
+    case ScrubButton::Action::Jump:
+      m_seekBatch.add(m_scrub.direction() * k_seekSeconds);
+      m_progressVisibility.show(now);
+      break;
+    case ScrubButton::Action::ScrubStart:
+    case ScrubButton::Action::ScrubMove:
+      m_progressVisibility.show(now);
+      updateProgress(now);
+      break;
+    case ScrubButton::Action::ScrubEnd:
+      finishScrub(now);
       break;
     default:
       break;
@@ -443,6 +471,28 @@ uint32_t VideoController::estimatedPosition(uint64_t now) const {
                           m_status.fast ? 200 : 100);
 }
 
+uint32_t VideoController::scrubTarget() const {
+  uint32_t duration = m_status.hasPosition ? m_status.position.durationMs : 0;
+  return ScrubTarget(m_scrubBaseMs, m_scrub.offsetMs(), duration);
+}
+
+void VideoController::finishScrub(uint64_t now) {
+  /* Un seul AVANCE vers le point visé (le décalage du curseur reste lisible
+   * après le relâchement), compté depuis là où la vidéo en est */
+  uint32_t target = scrubTarget();
+  int64_t delta = static_cast<int64_t>(target) - static_cast<int64_t>(estimatedPosition(now));
+  int64_t seconds = (delta + (delta >= 0 ? 500 : -500)) / 1000;
+  if (seconds != 0) {
+    m_seekBatch.add(static_cast<int16_t>(seconds > 32767 ? 32767 : (seconds < -32768 ? -32768 : seconds)));
+    // La barre reste au point visé jusqu'à la POSITION suivante
+    m_status.position.positionMs = target;
+    m_positionAt = now;
+  }
+  m_scrub.cancel();
+  m_progressVisibility.show(now);
+  updateProgress(now);
+}
+
 void VideoController::updateProgress(uint64_t now) {
   if (m_status.mode != Mode::Streaming) {
     return;
@@ -462,7 +512,10 @@ void VideoController::updateProgress(uint64_t now) {
     return;
   }
   uint32_t duration = m_status.hasPosition ? m_status.position.durationMs : 0;
-  ProgressState state = ComputeProgress(estimatedPosition(now), duration, m_bufferedMs, Ion::Display::Width);
+  bool scrubbing = m_scrub.scrubbing();
+  ProgressState state = ComputeProgress(scrubbing ? scrubTarget() : estimatedPosition(now), duration, m_bufferedMs,
+                                        Ion::Display::Width);
+  state.scrubbing = scrubbing;
   if (state != m_status.progress) {
     m_status.progress = state;
     m_view.reloadProgress();
@@ -642,6 +695,7 @@ void VideoController::startStream(uint64_t now) {
   m_bufferedMs = k_unknownMs;
   m_status.fast = false;
   m_okHold.cancel();
+  m_scrub.cancel();
   m_seekBatch.reset();
   m_status.waitingImage = true;        // cercle de chargement jusqu'à la première tuile
   m_status.spinnerMs = static_cast<uint32_t>(now);
@@ -658,6 +712,7 @@ void VideoController::endStream(EndReason reason, uint64_t now) {
   m_status.fast = false;
   m_status.waitingImage = false;
   m_okHold.cancel();
+  m_scrub.cancel();
   m_seekBatch.reset();
   m_stats.finish(now);
   uint32_t perMicro = Ion::Timing::cyclesPerMicrosecond();

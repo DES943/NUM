@@ -36,6 +36,7 @@ struct ProgressState {
   uint32_t totalS;
   KDCoordinate played;      // pixels lus, depuis le début de la barre
   KDCoordinate buffered;    // pixels déjà convertis (≥ played)
+  bool scrubbing;           // ←/→ tenue : position = point visé, repère en couleur
   bool operator==(const ProgressState & other) const;
   bool operator!=(const ProgressState & other) const { return !(*this == other); }
 };
@@ -84,6 +85,49 @@ private:
   bool m_down;
   bool m_fast;
 };
+
+/* ←/→ pendant la lecture : un appui bref saute de quelques secondes au
+ * relâchement ; tenue k_holdMs, un curseur parcourt la barre de plus en plus
+ * vite (k_startRate secondes de vidéo par seconde, doublé toutes les
+ * k_doubleMs, au plus k_maxRate) et la vidéo saute au point visé quand on
+ * relâche (un seul AVANCE : le Pi ne recommence pas sa conversion en route). */
+class ScrubButton {
+public:
+  static constexpr uint32_t k_holdMs = 400;
+  static constexpr uint32_t k_startRate = 10;
+  static constexpr uint32_t k_maxRate = 160;
+  static constexpr uint32_t k_doubleMs = 1000;
+  enum class Action : uint8_t { None, Jump, ScrubStart, ScrubMove, ScrubEnd };
+  ScrubButton() : m_downAt(0), m_lastAt(0), m_offsetMs(0), m_direction(0), m_down(false), m_scrubbing(false) {}
+  void press(uint64_t now, int8_t direction) {
+    m_downAt = m_lastAt = now;
+    m_offsetMs = 0;
+    m_direction = direction < 0 ? -1 : 1;
+    m_down = true;
+    m_scrubbing = false;
+  }
+  // Appelée à chaque image avec l'état de la touche
+  Action update(uint64_t now, bool down);
+  // Vitesse du curseur (secondes de vidéo par seconde) après held ms d'appui
+  static uint32_t RateAfter(uint32_t heldMs);
+  void cancel() { m_down = m_scrubbing = false; m_offsetMs = 0; }
+  bool held() const { return m_down; }
+  bool scrubbing() const { return m_scrubbing; }
+  int8_t direction() const { return m_direction; }
+  // Décalage du curseur depuis l'appui, signé (ms de vidéo)
+  int64_t offsetMs() const { return m_direction * m_offsetMs; }
+private:
+  uint64_t m_downAt;
+  uint64_t m_lastAt;
+  int64_t m_offsetMs;
+  int8_t m_direction;
+  bool m_down;
+  bool m_scrubbing;
+};
+
+/* Point visé par le curseur : base + décalage, entre 0 et la durée (si elle
+ * est connue) */
+uint32_t ScrubTarget(uint32_t baseMs, int64_t offsetMs, uint32_t durationMs);
 
 /* ←/→ tenues se répètent toutes les 50 ms : les sauts sont additionnés et
  * partent au plus toutes les k_intervalMs (le Pi ne recommence pas sa

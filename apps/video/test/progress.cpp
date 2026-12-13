@@ -102,6 +102,45 @@ QUIZ_CASE(video_progress_hold_button) {
   quiz_assert(b.update(7000, false) == HoldButton::Action::None);
 }
 
+QUIZ_CASE(video_progress_scrub_button) {
+  ScrubButton b;
+  quiz_assert(b.update(0, false) == ScrubButton::Action::None);
+  // Appui bref : saut au relâchement, dans le sens de la touche
+  b.press(1000, -1);
+  quiz_assert(b.update(1200, true) == ScrubButton::Action::None && !b.scrubbing());
+  quiz_assert(b.update(1300, false) == ScrubButton::Action::Jump && b.direction() == -1 && !b.held());
+  quiz_assert(b.update(1400, false) == ScrubButton::Action::None);
+  // Tenu : le curseur part à 0,4 s, à 10 s/s, puis accélère
+  b.press(2000, 1);
+  quiz_assert(b.update(2399, true) == ScrubButton::Action::None);
+  quiz_assert(b.update(2400, true) == ScrubButton::Action::ScrubStart && b.scrubbing() && b.offsetMs() == 0);
+  quiz_assert(b.update(2500, true) == ScrubButton::Action::ScrubMove && b.offsetMs() == 1000);   // 0,1 s × 10
+  quiz_assert(b.update(3400, true) == ScrubButton::Action::ScrubMove && b.offsetMs() == 19000);  // + 0,9 s × 20
+  quiz_assert(b.update(3400, false) == ScrubButton::Action::ScrubEnd && !b.scrubbing());
+  quiz_assert(b.offsetMs() == 19000);           // lisible après le relâchement
+  // Vers la gauche : décalage négatif
+  b.press(5000, -1);
+  b.update(5400, true);
+  b.update(5900, true);
+  quiz_assert(b.offsetMs() == -5000);
+  b.cancel();
+  quiz_assert(b.update(6000, false) == ScrubButton::Action::None && b.offsetMs() == 0);
+  // Vitesse : doublée chaque seconde, plafonnée
+  quiz_assert(ScrubButton::RateAfter(0) == 10 && ScrubButton::RateAfter(1399) == 10);
+  quiz_assert(ScrubButton::RateAfter(1400) == 20 && ScrubButton::RateAfter(3400) == 80);
+  quiz_assert(ScrubButton::RateAfter(60000) == ScrubButton::k_maxRate);
+  // Point visé : entre 0 et la durée
+  quiz_assert(ScrubTarget(10000, -15000, 60000) == 0);
+  quiz_assert(ScrubTarget(10000, 70000, 60000) == 60000);
+  quiz_assert(ScrubTarget(10000, 5000, 60000) == 15000);
+  quiz_assert(ScrubTarget(10000, 90000, k_unknownMs) == 100000);
+  // L'état de la barre change quand on entre dans le curseur
+  ProgressState a = ComputeProgress(15000, 60000, k_unknownMs, 320);
+  ProgressState c = a;
+  c.scrubbing = true;
+  quiz_assert(a != c);
+}
+
 QUIZ_CASE(video_progress_seek_batch) {
   SeekBatch s;
   quiz_assert(s.take(0) == 0);
