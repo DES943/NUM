@@ -26,8 +26,8 @@ Le bootloader n'est pas modifié ; détails et vérifications dans [docs/resets.
 | reset (bouton au dos, avec un trombone) | menu du bootloader |
 | menu → **1** | démarre **NUM** (slot A) |
 | menu → **3** | démarre **Epsilon** (slot B, examens) |
-| menu → **4**, puis **1** | « Flash Slots » : mode flash, pour installer NUM quand NUM ne démarre plus (voir §5) |
-| NUM : **Labo > Outils > Flash** | mode mise à jour (DFU) de NUM, la façon habituelle d'installer une nouvelle version (voir §5) |
+| menu → **4**, puis **1** | « Flash Slots » pour installer ou mettre à jour le slot A (voir §5) |
+| NUM : **Labo > Outils > Flash** | ouvre le mode DFU depuis NUM |
 | **6** tenu + reset | **mode de secours** : écran noir, la calculatrice apparaît comme « STM32 BOOTLOADER » ; marche même si les deux slots sont effacés. On réinstalle ensuite avec la récupération de TI-Planet (webDFU) |
 
 Tenir 1, 3 ou 4 pendant le reset ne fait rien de spécial : passer par le menu. **Ne jamais choisir 4 → 2 (« Flash Bootloader »)** : le mode de secours dépend du bootloader, un bootloader abîmé ne se répare qu'en ouvrant la calculatrice.
@@ -390,9 +390,9 @@ Le script (bibliothèque standard seulement, pas de PowerShell) télécharge le 
 Cette procédure suppose que le **bootloader Upsilon** est déjà installé sur la **NumWorks N0110**. Le firmware du projet se place dans le **slot A**. Garde le bootloader et le slot B en place. [Menus et récupération Upsilon](docs/resets.md)
 
 1. Prends [`builds/device/slotA/epsilon.A.bin`](builds/device/slotA/epsilon.A.bin) dans le dépôt. Pour compiler tes modifications avant le flash, exécute `./scripts/build-device.sh` depuis le dossier `NUM`.
-2. Sur NUM, ouvre **Labo > Outils > Flash**. Pour installer NUM pour la première fois ou si le slot A ne démarre plus, fais un reset et choisis **4** (Installer Mode), puis **1** (Flash Slots) dans le menu Upsilon. Si Epsilon tourne, passe par ce menu pour déverrouiller le slot A.
-3. Branche la calculatrice directement au Mac avec un câble USB de données. Ferme les autres onglets WebUSB, dont `my.numworks.com`, et ouvre l'outil dans **Chrome ou Edge**. [WebDFU de TI-Planet](https://ti-planet.github.io/webdfu_numworks/)
-4. Choisis la famille **N0110/N0115/N0120** dans WebDFU, sélectionne `epsilon.A.bin` et flashe **uniquement le slot A**. Garde le câble branché jusqu'à la fin du flash.
+2. Fais un reset, puis choisis **4** (Installer Mode) et **1** (Flash Slots) dans le menu Upsilon.
+3. Branche la calculatrice directement au Mac avec un câble USB de données. Sur Mac, l’onglet **NumWorks** de NUMΠ peut **Vérifier l’USB**, **Installer dans le slot A** et **Ouvrir WebDFU…**. [NUMΠ-UI](https://github.com/phidkill/NUM--UI)
+4. Avec WebDFU, ferme les autres onglets qui accèdent à la calculatrice. Dans Chrome, Chromium, Brave ou Edge, connecte la calculatrice, sélectionne `epsilon.A.bin` et clique sur **Flash Slot A (0x90000000)**. Garde le câble branché jusqu’à la fin du flash. [WebDFU de TI-Planet pour N0110](https://ti-planet.github.io/webdfu_numworks/n0110/)
 5. Fais un reset, puis choisis **1** dans le menu du bootloader pour démarrer NUM. [Active le Labo](#le-labo-apps-num) si nécessaire.
 
 Si le menu du bootloader devient inaccessible, garde **6** enfoncée pendant le reset, puis utilise la fonction de récupération de WebDFU. [Procédure de secours](docs/resets.md)

@@ -4,12 +4,11 @@ ifdef GIT
   PATCH_LEVEL = $(shell git rev-parse HEAD | head -c 7)
 endif
 
-# NUM : fichier témoin réécrit seulement quand la version de NUM ou le hash
-# change ; platform_info et l'écran À propos en dépendent, donc une
-# compilation incrémentale n'affiche jamais un hash périmé.
+# Rafraîchit les informations embarquées quand la version, le hash ou le nom change.
 NUM_VERSION_STAMP := $(BUILD_DIR)/num_version.stamp
-NUM_VERSION_STAMP_TEXT := $(NUM_VERSION) $(PATCH_LEVEL)
-$(shell mkdir -p $(BUILD_DIR) && (echo '$(NUM_VERSION_STAMP_TEXT)' | cmp -s - $(NUM_VERSION_STAMP) || echo '$(NUM_VERSION_STAMP_TEXT)' > $(NUM_VERSION_STAMP)))
+NUM_VERSION_STAMP_TEXT := $(NUM_VERSION) $(PATCH_LEVEL) $(OMEGA_USERNAME)
+NUM_VERSION_STAMP_QUOTED := '$(subst ','"'"',$(NUM_VERSION_STAMP_TEXT))'
+$(shell mkdir -p "$(BUILD_DIR)" && (printf '%s\n' $(NUM_VERSION_STAMP_QUOTED) | cmp -s - "$(NUM_VERSION_STAMP)" || printf '%s\n' $(NUM_VERSION_STAMP_QUOTED) > "$(NUM_VERSION_STAMP)"))
 
 SFLAGS += -Iion/include -DKD_CONFIG_H=1
 
