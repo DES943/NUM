@@ -46,6 +46,10 @@ REC_PING = 1
 REC_CALC_UP = 2             # calculatrice présente (le pair envoie son HELLO)
 REC_CALC_DOWN = 3           # calculatrice absente
 REC_BYE = 4
+# Contrôle de flux du canal 3 à travers le relais (P2). Un pair d'avant
+# ignore ces enregistrements : sans REC_FLOW, le Mac envoie comme avant.
+REC_FLOW = 5                # Pi -> pair : crédits actifs, fenêtre u16 (trames du canal 3)
+REC_CREDIT = 6              # Pi -> pair : u16 trames du canal 3 parties vers l'USB (ou jetées)
 
 MAX_RECORD = 16384
 TAG_SIZE = 16

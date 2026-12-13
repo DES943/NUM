@@ -40,6 +40,13 @@ EVENT_QUEUE = 64
 EVENTS_PER_POLL = 32
 SEND_TIMEOUT_S = 5.0
 FAST_WAITING = 4            # canal 3 : trames au plus en attente de l'USB (sinon jetée)
+# Contrôle de flux du canal 3 de bout en bout (P2) : le pair n'a jamais plus
+# de FAST_WINDOW trames en route ; le Pi les garde jusqu'à ce que l'USB les
+# prenne et rend un crédit par trame partie. Avant, il jetait ce que l'USB ne
+# prenait pas (39 % de pertes au banc Pi -> calculatrice en Wi-Fi).
+FAST_WINDOW = 48            # 24 Ko en route : ~1 Mo/s possible avec 20 ms d'aller-retour
+CREDIT_BATCH = 4            # crédits rendus par paquets (ou toutes les CREDIT_DELAY s)
+CREDIT_DELAY = 0.005
 PAIRING_HISTORY = 16        # demandes gardées en mémoire tant que Discussion est fermée
 PAIRING_TIMEOUT = 60.0      # temps pour ouvrir Discussion et saisir le code
 PAIRING_RETRY = 1.0         # délai de renvoi en l'absence de réponse de Discussion
@@ -447,6 +454,10 @@ class RelayLink:
         self._notice = None
         self._fast_ready = lambda: True
         self.dropped_fast = 0
+        self._fast_hold = deque()           # trames du canal 3 du pair, en attente de l'USB
+        self._credits = 0                   # trames du canal 3 parties, pas encore rendues au pair
+        self._credit_at = 0.0
+        self.relayed_fast = 0
         self.extra = []                     # à fermer avec le relais (ble.BlePeripheral)
 
     # --- Côté liaison enveloppée (elle croit parler à une session) ---
@@ -485,6 +496,7 @@ class RelayLink:
     def _forget_calculator(self) -> None:
         self.calc_up = False
         self._relaying = False
+        self._drop_fast_hold()
         self._calc_hello = None
         self._notice = None
         for request in self._pairings:
@@ -562,15 +574,49 @@ class RelayLink:
                         # Le pair peut fermer sa session sans fermer le port USB.
                         # Seul le Pi envoie les notifications d'appairage.
                         continue
-                    if frame.channel == Channel.FAST and not self._fast_ready():
-                        self.dropped_fast += 1
+                    if frame.channel == Channel.FAST:
+                        self._hold_fast(frame)
                         continue
                     self.inner.send(encode(frame))
             elif kind in (secure.REC_BYE, None):
                 self._detach(f"« {peer.name} » parti" if kind == secure.REC_BYE else f"« {peer.name} » : {data}")
                 return
+        self._push_fast()
+        self._return_credits()
         if not peer.tick():
             self._detach(f"« {peer.name} » : {peer.reason}")
+
+    # --- Canal 3 du pair : gardé jusqu'à ce que l'USB le prenne (P2) ---
+
+    def _hold_fast(self, frame) -> None:
+        self._fast_hold.append(frame)
+        # Un pair d'avant (sans crédits) peut en envoyer plus : on garde les
+        # plus récentes, comme la file courte du canal 3
+        while len(self._fast_hold) > FAST_WINDOW + FAST_WAITING:
+            self._fast_hold.popleft()
+            self.dropped_fast += 1
+            self._credits += 1
+        self._push_fast()
+
+    def _push_fast(self) -> None:
+        while self._fast_hold and self._fast_ready():
+            self.inner.send(encode(self._fast_hold.popleft()))
+            self.relayed_fast += 1
+            self._credits += 1
+
+    def _return_credits(self, force=False) -> None:
+        if not self._credits or self.peer is None:
+            return
+        now = time.monotonic()
+        if force or self._credits >= CREDIT_BATCH or now - self._credit_at >= CREDIT_DELAY:
+            self.peer.send(secure.REC_CREDIT, min(self._credits, 0xFFFF).to_bytes(2, "little"))
+            self._credits -= min(self._credits, 0xFFFF)
+            self._credit_at = now
+
+    def _drop_fast_hold(self) -> None:
+        self._credits += len(self._fast_hold)
+        self.dropped_fast += len(self._fast_hold)
+        self._fast_hold.clear()
 
     def _collect_pairings(self) -> None:
         while True:
@@ -637,6 +683,10 @@ class RelayLink:
             self.peer.close("remplacé par un autre pair", bye=True)
             self.log(f"sans fil : « {self.peer.name} » remplacé par « {connection.name} »")
         self.peer = connection
+        self._fast_hold.clear()
+        self._credits = 0
+        # Ce pair n'envoie pas plus de FAST_WINDOW trames du canal 3 d'avance
+        connection.send(secure.REC_FLOW, FAST_WINDOW.to_bytes(2, "little"))
         if connection.transport == "Wi-Fi" and connection.address:
             self.server.store.note(connection.ident, adresse=connection.address[0])
         self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})")
@@ -682,15 +732,30 @@ class WifiClientLink:
         self._stop = threading.Event()
         self._reopen_at = None
         self.always_active = False
-        self.queued_frames = 0
         self.timeouts = 0
         self.peer_name = None
+        # Canal 3 : trames envoyées dont le Pi n'a pas encore rendu le crédit
+        # (None : Pi d'avant, sans contrôle de flux)
+        self.flow_window = None
+        self.fast_outstanding = 0
+        session.fast_ready = self.fast_ready
         threading.Thread(target=self._connect_loop, daemon=True, name="sans-fil : connexion").start()
 
     # Interface de liaison
     def send(self, data: bytes) -> None:
         if self.conn is not None and self.calc_up:
+            if self.flow_window is not None and data[:2] == b"NM" and len(data) > 3 and data[3] == Channel.FAST:
+                self.fast_outstanding += 1
             self.conn.send(secure.REC_DATA, bytes(data))
+
+    def fast_ready(self) -> bool:
+        """Une trame du canal 3 peut partir : moins de flow_window en route."""
+        return self.flow_window is None or self.fast_outstanding < self.flow_window
+
+    @property
+    def queued_frames(self) -> int:
+        """Trames du canal 3 en route vers l'USB du Pi (banc : limite l'envoi)."""
+        return self.fast_outstanding
 
     def drop_queued(self) -> None:
         pass
@@ -722,6 +787,8 @@ class WifiClientLink:
             self.conn = connection
             self.peer_name = connection.name
             self.connections += 1
+            self.flow_window = None
+            self.fast_outstanding = 0
             where = "" if self.transport == "ble" else f" ({connection.address[0]}:{connection.address[1]})"
             self._log(f"{self.label} : connecté à « {connection.name} »{where}")
         connection = self.conn
@@ -737,6 +804,10 @@ class WifiClientLink:
                 self.session.link_opened()
             elif kind == secure.REC_CALC_DOWN:
                 self._calc_gone("fin de la liaison avec l'application de la calculatrice")
+            elif kind == secure.REC_FLOW and len(data) >= 2:
+                self.flow_window = max(1, int.from_bytes(data[:2], "little"))
+            elif kind == secure.REC_CREDIT and len(data) >= 2:
+                self.fast_outstanding = max(0, self.fast_outstanding - int.from_bytes(data[:2], "little"))
             elif kind in (secure.REC_BYE, None):
                 self._lost("le Pi a fermé la liaison" if kind == secure.REC_BYE else str(data))
                 return

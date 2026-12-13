@@ -293,3 +293,49 @@ def test_calculator_unplugged_while_peer_connected(setup):
     setup.calc.connect()                                        # rebranchée
     setup.until(lambda: setup.mac_session.connected and setup.calc.session.connected)
     assert setup.calc.peers[-1] == "Mac-test (Wi-Fi)"
+
+
+def test_fast_channel_is_flow_controlled_end_to_end(setup):
+    """P2 : à travers le relais, le Mac n'a jamais plus de FAST_WINDOW
+    trames du canal 3 en route, et le Pi n'en jette aucune quand l'USB est
+    lente : il les garde et rend un crédit par trame partie."""
+    _pair(setup)
+    received = []
+    setup.calc.session.on_fast = lambda frame: received.append(frame.seq)
+    setup.until(lambda: setup.mac_link.flow_window == wireless.FAST_WINDOW)
+    usb_open = [False]
+    setup.relay.fast_ready = lambda: usb_open[0]           # l'USB ne prend rien pour l'instant
+    sent = 0
+    for _ in range(200):
+        while setup.mac_link.queued_frames < 64 and setup.mac_link.fast_ready():
+            assert setup.mac_session.send_fast(4, bytes(100))
+            sent += 1
+        setup.pump()
+    # Bloqué à la fenêtre, rien de perdu
+    assert sent == wireless.FAST_WINDOW and setup.mac_link.queued_frames == wireless.FAST_WINDOW
+    assert setup.relay.dropped_fast == 0 and not received
+    usb_open[0] = True                                     # l'USB reprend
+    total = sent + 300
+    end = time.monotonic() + 10
+    while (sent < total or len(received) < total) and time.monotonic() < end:
+        while sent < total and setup.mac_link.fast_ready():
+            assert setup.mac_session.send_fast(4, bytes(100))
+            sent += 1
+        setup.pump()
+        time.sleep(0.001)
+    assert len(received) == total and setup.relay.dropped_fast == 0
+    assert received == [n & 0xFF for n in range(received[0], received[0] + total)]   # sans trou
+    setup.until(lambda: setup.mac_link.queued_frames == 0)
+
+
+def test_old_peer_without_credits_keeps_latest_fast_frames(setup):
+    """Un Mac d'avant ignore REC_FLOW : le Pi garde les plus récentes
+    (FAST_WINDOW + FAST_WAITING au plus) et jette les plus anciennes."""
+    _pair(setup)
+    setup.until(lambda: setup.mac_link.flow_window is not None)
+    setup.mac_link.flow_window = None                      # comme avant P2 : pas de limite
+    setup.relay.fast_ready = lambda: False
+    for n in range(wireless.FAST_WINDOW + wireless.FAST_WAITING + 10):
+        assert setup.mac_session.send_fast(4, bytes([n]))
+    setup.until(lambda: setup.relay.dropped_fast == 10)
+    assert len(setup.relay._fast_hold) == wireless.FAST_WINDOW + wireless.FAST_WAITING

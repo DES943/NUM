@@ -41,7 +41,7 @@ from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
 from . import bench, convert, fastconv, library, meter, numv, pong, video
 from .files import FileClient, FileError, script_name_ok, to_crlf
-from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, Hello, Session
+from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW, Hello, Session
 
 
 def _log(message: str) -> None:
@@ -75,7 +75,7 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     relay_enabled = args is not None and getattr(args, "sans_fil", False)
     if kind in ("wifi", "ble"):
         from . import wireless
-        hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32])
+        hello = Hello(name=f"{wireless.client_name()} (Wi-Fi)"[:32], window=WIRELESS_WINDOW)
     elif relay_enabled or _is_local_pi():
         hello = Hello(capabilities=CAP_CHAT | CAP_FILES | CAP_RELAY)
     session = Session(send_bytes=lambda data: link.send(data),

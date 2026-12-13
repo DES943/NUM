@@ -76,7 +76,13 @@ public:
   static constexpr uint64_t k_normalRtoMs = 1000;
   static constexpr int k_normalMaxRetries = 3;
   // Canal 1 (§5.2)
-  static constexpr int k_reliableWindow = 4;
+  /* Fenêtre du canal 1 annoncée dans HELLO ; chacun prend le minimum des
+   * deux. pi-sim annonce 4 en USB et en TCP (aller-retour de 1 à 2 ms) et 24
+   * à travers le relais sans fil (20 ms : 4 trames de 512 octets plafonnaient
+   * vers 100 Ko/s, P3). 24 × 516 octets dans Session : sans effet sur la RAM,
+   * les apps à liaison (Vidéo : 47 Ko) restent loin de Python et de
+   * l'Accueil (110 Ko), qui fixent la taille de l'union des apps. */
+  static constexpr int k_reliableWindow = 24;
   static constexpr uint64_t k_reliableRtoMs = 500;
   static constexpr uint64_t k_reliableMaxRtoMs = 4000;
   static constexpr int k_reliableMaxRetries = 8;

@@ -46,6 +46,14 @@ ERROR_VERSION = 1
 ERROR_UNKNOWN_PORT = 2
 
 
+# Fenêtre du canal 1 (§5.2) : 4 trames en USB et en TCP local, plus à travers
+# le relais sans fil (24 ; aller-retour de ~20 ms en Wi-Fi : 4 trames de 512
+# octets plafonnaient vers 100 Ko/s, P3). La calculatrice d'avant annonce 4 :
+# le minimum des deux s'applique.
+DIRECT_WINDOW = 4
+WIRELESS_WINDOW = 24
+
+
 @dataclass
 class Hello:
     version: int = PROTOCOL_VERSION

@@ -638,11 +638,14 @@ QUIZ_CASE(link_reliable_reset_after_retries) {
   Bench bench(false);
   CHECK(bench.runUntil([&]() { return bench.session().isConnected(); }));
   bench.m_dropToPi = true;
+  // Fenêtre négociée : le minimum des deux HELLO (le faux Pi annonce 4)
+  const int window = bench.session().reliableFreeSlots();
+  CHECK(window >= 1 && window <= Session::k_reliableWindow);
   uint8_t message[k_mtu];
   bench.send(message, nameMessage(message, FileService::k_delete, "absent.py"));
-  CHECK(bench.runUntil([&]() { return bench.session().reliableFreeSlots() < Session::k_reliableWindow; }));
+  CHECK(bench.runUntil([&]() { return bench.session().reliableFreeSlots() < window; }));
   CHECK(Bench::s_peer.m_resets == 0);
   CHECK(bench.runUntil([&]() { return Bench::s_peer.m_resets > 0; }, 4000));
-  CHECK(bench.session().reliableFreeSlots() == Session::k_reliableWindow);
+  CHECK(bench.session().reliableFreeSlots() == window);
   CHECK(bench.session().isConnected());
 }
