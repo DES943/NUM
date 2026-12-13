@@ -417,7 +417,11 @@ def run_library(link, session, log, library: Library, delta=False, fps=30, cache
             video.wait_connected(link, session, log, timeout=None)
             if not server.serve():
                 break
-            log("calculatrice partie ; en attente (Ctrl+C pour finir)")
+            lent = getattr(link, "lent_to", None)
+            if lent:
+                log(f"calculatrice prêtée à « {lent} » (sans fil), liaison USB gardée ; elle reviendra ici")
+            else:
+                log("calculatrice partie ; en attente (Ctrl+C pour finir)")
     except KeyboardInterrupt:
         pass
     if precalc is not None:

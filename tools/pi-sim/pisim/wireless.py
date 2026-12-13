@@ -618,6 +618,10 @@ class RelayLink:
         self.peer = None
         self.calc_up = False
         self._relaying = False    # le pair possède la session NUM Link de l'app ouverte
+        # Calculatrice proposée au pair (REC_CALC_UP) : la session locale la
+        # garde tant que le pair n'envoie rien (appairage, pair inactif) ;
+        # elle ne la cède qu'à ses premières données (son HELLO)
+        self._offered = False
         self._decoder = Decoder(LARGE_MTU)
         self._calc_decoder = Decoder(LARGE_MTU)
         self._up_decoder = Decoder(LARGE_MTU)   # calculatrice -> pair : trames, pour router le canal 3 en UDP
@@ -678,6 +682,7 @@ class RelayLink:
         self.calc_up = True
         self._calc_decoder = Decoder(LARGE_MTU)
         self._calc_hello = None
+        self._withdraw_offer()
         # Le HELLO local identifie l'application avant tout transfert au pair.
         self.local.link_opened()
 
@@ -685,12 +690,20 @@ class RelayLink:
         if self._relaying:
             self.peer.send(secure.REC_CALC_DOWN)
         else:
+            self._withdraw_offer()
             self.local.link_closed()
         self._forget_calculator()
+
+    def _withdraw_offer(self) -> None:
+        """La calculatrice proposée au pair n'est plus là (fermée, autre app)."""
+        if self._offered and not self._relaying and self.peer is not None:
+            self.peer.send(secure.REC_CALC_DOWN)
+        self._offered = False
 
     def _forget_calculator(self) -> None:
         self.calc_up = False
         self._relaying = False
+        self._offered = False
         self._drop_fast_hold()
         self._calc_hello = None
         self._notice = None
@@ -705,6 +718,7 @@ class RelayLink:
 
     def close_client(self) -> None:
         if not self._relaying:
+            self._withdraw_offer()
             self.inner.close_client()
             # La session locale est déjà fermée. Le transport ferme le port
             # sans nous rappeler, mais il faudra reproposer le code à la réouverture.
@@ -740,6 +754,12 @@ class RelayLink:
         text = inner() if inner is not None else "liaison"
         return text + (f", relayée vers « {self.peer.name} »" if self._relaying else "")
 
+    @property
+    def lent_to(self):
+        """Nom du pair qui a la session de la calculatrice (la liaison USB
+        reste ouverte), ou None."""
+        return self.peer.name if self._relaying and self.peer is not None else None
+
     # --- Boucle ---
 
     def poll(self) -> None:
@@ -756,16 +776,17 @@ class RelayLink:
         peer = self.peer
         if peer is None:
             return
-        if (not self._relaying and self.local.connected and self._calc_hello is not None
+        if (not self._relaying and not self._offered and self.local.connected and self._calc_hello is not None
                 and self._calc_hello.name in RELAYED_APPS):
-            # Le pair ouvrira sa propre session avec HELLO, en gardant l'USB.
-            self.local.link_closed()
-            self._relaying = True
+            # Proposée au pair : il ouvrira sa session (HELLO) s'il en veut
+            self._offered = True
             self._offer_calculator()
         for kind, data in peer.events():
+            if kind in (secure.REC_DATA, KIND_DATAGRAM) and not self._relaying:
+                if not self._offered or not self.calc_up:
+                    continue                # rien à relayer : la calculatrice n'est pas proposée
+                self._take_over()
             if kind == secure.REC_DATA:
-                if not self._relaying:
-                    continue
                 for frame in self._decoder.feed(data):
                     if frame.channel == Channel.CONTROL and frame.type in (
                         Type.BYE, Type.PAIRING_NOTICE, Type.PAIRING_NOTICE_ACK, Type.MODULE
@@ -900,18 +921,32 @@ class RelayLink:
             self.server.store.note(connection.ident, adresse=connection.address[0])
         self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})")
         if self._relaying:
+            self._offered = True
             self._offer_calculator()
+        else:
+            self._offered = False           # proposée au nouveau pair par _service si l'app s'y prête
 
     def _offer_calculator(self) -> None:
         self._decoder = Decoder(LARGE_MTU)
         self._up_decoder = Decoder(LARGE_MTU)
         self.peer.send(secure.REC_CALC_UP)
 
+    def _take_over(self) -> None:
+        """Le pair parle à la calculatrice : la session locale lui cède la
+        place ; la liaison USB (ou TCP) reste ouverte."""
+        self._relaying = True
+        self._up_decoder = Decoder(LARGE_MTU)
+        try:
+            self.local.link_closed(reason=f"cédée à « {self.peer.name} » ({self.peer.transport}), liaison gardée")
+        except TypeError:                   # session sans raison (tests, ponts)
+            self.local.link_closed()
+
     def _detach(self, reason: str) -> None:
         peer, self.peer = self.peer, None
         if peer is not None:
             peer.close(reason)
         self.log(f"sans fil : {reason}")
+        self._offered = False
         if self._relaying:
             self._relaying = False
             self.local.link_opened()        # HELLO de la session locale

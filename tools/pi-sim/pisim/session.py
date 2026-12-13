@@ -224,12 +224,12 @@ class Session:
             self._send(Frame(Channel.CONTROL, Type.HELLO,
                              payload=self.local_hello.encode()))
 
-    def link_closed(self) -> None:
+    def link_closed(self, reason: str = None) -> None:
         was_connected = self.connected
         self._reset_state()
         self.link_open = False
         if was_connected:
-            self._log("session fermée")
+            self._log(f"session {reason}" if reason else "session fermée")
 
     def close(self) -> None:
         """Fermeture volontaire : BYE, puis on coupe la liaison."""

@@ -405,3 +405,60 @@ def test_old_peer_without_credits_keeps_latest_fast_frames(setup):
         assert setup.mac_session.send_fast(4, bytes([n]))
     setup.until(lambda: setup.relay.dropped_fast == 10)
     assert len(setup.relay._fast_hold) == wireless.FAST_WINDOW + wireless.FAST_WAITING
+
+
+def test_idle_peer_leaves_the_calculator_to_the_pi(setup):
+    """Un pair connecté qui n'ouvre pas de session (appairage, console
+    inactive) ne coupe pas la session de la calculatrice avec le Pi ; elle
+    n'est cédée qu'à son premier HELLO, sans fermer la liaison."""
+    _pair(setup)
+    setup.mac_link.close()
+    setup.mac_link = None
+    setup.until(lambda: setup.relay.peer is None and setup.pi_session.connected)
+
+    class IdleSession:
+        fast_ready = None
+
+        def __init__(self):
+            self.offered = 0
+
+        def feed(self, data):
+            pass
+
+        def feed_datagram(self, data):
+            pass
+
+        def link_opened(self):
+            self.offered += 1
+
+        def link_closed(self):
+            pass
+
+    idle = IdleSession()
+    mark = len(setup.log)
+    link = wireless.WifiClientLink(idle, setup.mac_store, log=setup.log.append,
+                                   target=("127.0.0.1", setup.server.port), retry_s=0.2)
+    try:
+        def pump():
+            setup.pump()
+            link.poll()
+        end = time.monotonic() + 10
+        while not idle.offered:
+            assert time.monotonic() < end
+            pump()
+            time.sleep(0.002)
+        assert setup.calc.peers[-1] == "pi-sim"
+        later = time.monotonic() + 0.5
+        while time.monotonic() < later:
+            pump()
+            time.sleep(0.002)
+        assert setup.pi_session.connected and setup.relay.lent_to is None
+        assert not any("session cédée" in str(line) for line in setup.log[mark:])
+    finally:
+        link.close()
+
+    # Le Mac revient avec une vraie session : la calculatrice lui est cédée
+    setup.open_mac()
+    setup.until(lambda: setup.mac_session.connected)
+    assert setup.relay.lent_to == "Mac-test"
+    assert any("session cédée à « Mac-test »" in str(line) for line in setup.log[mark:])

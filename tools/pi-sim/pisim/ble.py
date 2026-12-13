@@ -47,6 +47,7 @@ READVERTISE_IDLE_S = 60.0   # sans connexion : relance de précaution (BlueZ peu
 READVERTISE_RETRY_S = (2.0, 30.0)   # échec : nouvel essai, délai doublé jusqu'au maximum
 DEFAULT_NOTIFY = 182        # MTU 185 de macOS, si le Mac n'en dit rien
 NOTIFY_TIMEOUT_S = 5.0
+NOTIFY_QUEUE = 64           # paquets confiés à la boucle Bluetooth, pas encore notifiés (~11 Ko)
 BLUETOOTH_SILENT = ("le Bluetooth du Mac ne répond pas : allumé ? Réglages Système > Confidentialité et "
                     "sécurité > Bluetooth : autoriser le Terminal (ou l'app qui lance pisim)")
 
@@ -340,6 +341,7 @@ class BlePeripheral:
         self._hub = PeripheralHub(self._notify, lambda pipe: accept(pipe, ("Bluetooth", 0)),
                                   on_idle=self._relaunch_soon)
         self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(NOTIFY_QUEUE)
         self._last_error = None
 
         async def start():
@@ -449,15 +451,28 @@ class BlePeripheral:
             self._hub.on_write(bytes(value))
 
     def _notify(self, packet: bytes) -> None:
+        """Confie le paquet à la boucle Bluetooth sans attendre qu'il parte :
+        la boucle principale (USB de la calculatrice) ne s'arrête jamais
+        pour la radio. Au plus NOTIFY_QUEUE paquets en attente ; au-delà on
+        attend une place (NOTIFY_TIMEOUT_S au plus : liaison perdue)."""
         async def send():
-            characteristic = self._server.get_characteristic(TX_UUID)
-            characteristic.value = bytearray(packet)
-            self._server.update_value(SERVICE_UUID, TX_UUID)
-            # BlueZ envoie chaque notification depuis la boucle D-Bus : on lui
-            # laisse la main entre deux paquets
-            await asyncio.sleep(0)
-        with self._lock:
-            self._runner.run(send(), timeout=NOTIFY_TIMEOUT_S)
+            try:
+                characteristic = self._server.get_characteristic(TX_UUID)
+                characteristic.value = bytearray(packet)
+                self._server.update_value(SERVICE_UUID, TX_UUID)
+                # BlueZ envoie chaque notification depuis la boucle D-Bus : on
+                # lui laisse la main entre deux paquets
+                await asyncio.sleep(0)
+            finally:
+                self._slots.release()
+        if not self._slots.acquire(timeout=NOTIFY_TIMEOUT_S):
+            raise ConnectionError("Bluetooth : la radio n'envoie plus rien")
+        with self._lock:                    # l'ordre d'appel est l'ordre d'envoi
+            try:
+                asyncio.run_coroutine_threadsafe(send(), self._runner.loop)
+            except RuntimeError:
+                self._slots.release()
+                raise ConnectionError("Bluetooth arrêté") from None
 
     def close(self):
         self._stopping = True

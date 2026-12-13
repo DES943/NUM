@@ -280,8 +280,12 @@ def test_peripheral_readvertises_after_each_link(monkeypatch):
             server.app.advertisements.clear()         # BlueZ coupe l'annonce pendant la connexion
             server.write_request_func(rx, bytearray([ble.PKT_OPEN]) + struct.pack("<H", 100))
             wait(lambda: len(links) == round_ + 1)
-            links[-1].sendall(b"bonjour")
-            assert server.notified[-1] == bytes([ble.PKT_DATA]) + b"bonjour"
+            links[-1].sendall(b"bonjour")             # confié à la radio sans attendre
+            wait(lambda: server.notified and server.notified[-1] == bytes([ble.PKT_DATA]) + b"bonjour")
+            big = bytes(random.Random(round_).randrange(256) for _ in range(3000))
+            server.notified.clear()
+            links[-1].sendall(big)                    # 31 paquets, dans l'ordre
+            wait(lambda: b"".join(p[1:] for p in server.notified) == big)
             links[-1].close()                         # le Mac part (ou se tait 5 s)
             wait(lambda: server.app.starts > starts and server.app.advertisements)
         assert "Bluetooth : annonce relancée" in logs
