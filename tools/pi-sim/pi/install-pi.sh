@@ -382,7 +382,20 @@ if [ "$FAST_BOOT" = 1 ]; then
     # premier démarrage seulement, puis plusieurs secondes à chaque boot
     if [ -d /etc/cloud ] && [ -f /var/lib/cloud/instance/boot-finished ]; then
         touch /etc/cloud/cloud-init.disabled
+        for unit in cloud-init-local.service cloud-init-main.service cloud-init-network.service \
+                    cloud-init.service cloud-config.service cloud-final.service; do
+            systemctl disable "$unit" 2>/dev/null || true
+        done
     fi
+    # NetworkManager (20 s de CPU au boot) et le réseau de secours démarrent
+    # quand pi-sim a ouvert l'USB (num-link est Type=notify : 2 à 5 s), pas
+    # avant : la calculatrice d'abord, le Wi-Fi juste après
+    install -d -m 755 /etc/systemd/system/NetworkManager.service.d
+    printf '%s\n' "# NUM (--demarrage-rapide) : après pi-sim prêt (USB ouvert)" "[Unit]" \
+        "After=num-link.service" > /etc/systemd/system/NetworkManager.service.d/num-apres-pisim.conf
+    # Taille du fichier d'échange recalculée à chaque boot (2,7 s) : inutile
+    # tant que la mémoire ne change pas
+    systemctl disable rpi-resize-swap-file.service 2>/dev/null || true
     # Inutile sur un module sans clavier ni modem ; les mises à jour apt
     # automatiques prennent le CPU pendant une lecture (mise à jour : num maj)
     for unit in triggerhappy.service triggerhappy.socket ModemManager.service keyboard-setup.service \

@@ -3,7 +3,7 @@
 # Installé par install-pi.sh. Désactiver : sudo systemctl disable num-wifi-secours
 [Unit]
 Description=NUM : point d'accès Wi-Fi de secours
-After=NetworkManager.service
+After=NetworkManager.service num-link.service
 Wants=NetworkManager.service
 
 [Service]

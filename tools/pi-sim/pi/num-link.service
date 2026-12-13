@@ -4,11 +4,22 @@
 # Réglages : /etc/default/num-link (PISIM_ARGS).
 [Unit]
 Description=NUM Link : pi-sim (bibliothèque vidéo pour la calculatrice)
-After=local-fs.target
-# Pas de network-online.target : le Pi parle à la calculatrice en USB
+# Au plus tôt : sans basic.target ni réseau (le Pi parle à la calculatrice en
+# USB ; le sans-fil et le Bluetooth se mettent en place ensuite, seuls).
+# Disques montés, journal et udev (règle de la calculatrice) suffisent.
+DefaultDependencies=no
+After=local-fs.target systemd-journald.socket systemd-udevd.service systemd-tmpfiles-setup.service
+Wants=systemd-udevd.service
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Service]
-Type=simple
+# notify : pi-sim dit « prêt » (sd_notify) dès que l'USB est ouvert ; avec
+# --demarrage-rapide, NetworkManager et le réseau de secours attendent ce
+# moment pour ne pas lui prendre le CPU (install-pi.sh)
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60
 User=@UTILISATEUR@
 Group=plugdev
 WorkingDirectory=@DOSSIER@

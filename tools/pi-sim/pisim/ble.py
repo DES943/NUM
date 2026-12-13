@@ -581,14 +581,16 @@ class BluetoothSwitch:
         self._make = make
         self._log = log
         self._peripheral = None
+        self._lock = threading.Lock()
 
     @property
     def active(self) -> bool:
         return self._peripheral is not None
 
     def start(self) -> None:
-        if self._peripheral is None:
-            self._peripheral = self._make()
+        with self._lock:                    # Labo et fil de démarrage en même temps
+            if self._peripheral is None:
+                self._peripheral = self._make()
 
     def stop(self) -> None:
         peripheral, self._peripheral = self._peripheral, None

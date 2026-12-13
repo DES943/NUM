@@ -34,6 +34,7 @@ DEFAULT_PORT = 5560
 KEEPALIVE_S = 1.0           # PING chiffré après 1 s sans rien envoyer
 LOST_S = 5.0                # 5 s sans rien reçu : liaison perdue
 RETRY_S = 2.0               # Mac : nouvel essai de connexion
+ADVERTISE_RETRY_S = 5.0     # Pi : avahi-publish arrêté, relancé
 # Contre-pression : au-delà de EVENT_QUEUE enregistrements reçus et pas encore
 # traités, le fil de lecture attend, ne lit plus la socket, et TCP freine
 # l'émetteur ; un envoi bloqué plus de SEND_TIMEOUT_S compte comme une coupure
@@ -176,6 +177,20 @@ class Advertiser:
             self.log(f"mDNS : annonce impossible ({error}) ; le Mac devra donner l'adresse (--pi)")
             self.stop()
             return False
+
+    def check(self) -> None:
+        """avahi-publish arrêté (avahi-daemon pas encore prêt au démarrage,
+        ou redémarré) : relancé, au plus toutes les ADVERTISE_RETRY_S."""
+        process = self._process
+        if process is None or process.poll() is None:
+            return
+        now = time.monotonic()
+        if now < getattr(self, "_retry_at", 0.0):
+            return
+        self._retry_at = now + ADVERTISE_RETRY_S
+        self._process = None
+        if self.start():
+            self.log("mDNS : annonce relancée (avahi)")
 
     def stop(self) -> None:
         if self._process is not None:
@@ -564,6 +579,10 @@ class PeerServer:
             self.log(f"sans fil : « {channel.peer_name} » appairé")
         self.ready.put(PeerConnection(pipe, channel, address))
 
+    def tick(self) -> None:
+        if self._advertiser is not None:
+            self._advertiser.check()
+
     def take_ready(self):
         try:
             return self.ready.get_nowait()
@@ -778,6 +797,9 @@ class RelayLink:
             service.poll()
 
     def _service(self) -> None:
+        tick = getattr(self.server, "tick", None)
+        if tick is not None:
+            tick()
         while (connection := self.server.take_ready()) is not None:
             self._attach(connection)
         self._collect_pairings()

@@ -29,6 +29,9 @@ messages reçus s'affichent. Commandes : /ls [ext], /send FICHIER [NOM],
 /get NOM [DESTINATION] [--crlf], /rm NOM, /quit.
 """
 
+import time as _time
+_IMPORTED = _time.monotonic()       # avant les imports de pi-sim (démarrage mesuré)
+
 import argparse
 import os
 import queue
@@ -47,6 +50,43 @@ from .session import CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW,
 
 def _log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+
+def process_age(now=None) -> float:
+    """Secondes depuis le lancement du processus (Linux : /proc, démarrage
+    de Python compris), sinon depuis l'import de ce module."""
+    now = time.monotonic() if now is None else now
+    try:
+        with open("/proc/self/stat", encoding="ascii") as f:
+            start_ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+        with open("/proc/uptime", encoding="ascii") as f:
+            uptime = float(f.read().split()[0])
+        return max(0.0, uptime - start_ticks / os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError, AttributeError):
+        return now - _IMPORTED
+
+
+def notify_ready() -> bool:
+    """systemd (Type=notify) : pi-sim est prêt. Sans systemd : rien."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return False
+    import socket
+    if address.startswith("@"):
+        address = "\0" + address[1:]       # socket abstraite
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(address)
+            sock.sendall(b"READY=1\nSTATUS=USB ouvert")
+        return True
+    except OSError:
+        return False
+
+
+def _stage(label: str) -> None:
+    """Étape du démarrage, avec le temps depuis le lancement du processus
+    (num demarrage les lit dans le journal)."""
+    _log(f"démarrage : {label} ({process_age():.1f} s après le lancement de pi-sim)")
 
 
 def _read_stdin(lines: "queue.Queue") -> None:
@@ -70,6 +110,10 @@ def _is_local_pi() -> bool:
             return model.read(128).startswith(b"Raspberry Pi")
     except OSError:
         return False
+
+
+BLUETOOTH_START_TRIES = 6
+BLUETOOTH_RETRY_S = 5.0
 
 
 def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
@@ -119,10 +163,20 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         bluetooth = ble.BluetoothSwitch(lambda: ble.BlePeripheral(store.name, server.accept_pipe, log=_log), log=_log)
         relay.extra.append(bluetooth)
         if getattr(args, "bluetooth", False):
-            try:
-                bluetooth.start()
-            except Exception as error:                  # pas de BlueZ, pas de bless, pas de droits
-                _log(f"Bluetooth : indisponible ({error}) ; Wi-Fi seulement")
+            def start_bluetooth():
+                # Dans un fil : bless et BlueZ (D-Bus) prennent plusieurs
+                # secondes au boot, l'USB n'attend pas
+                for attempt in range(BLUETOOTH_START_TRIES):
+                    try:
+                        bluetooth.start()
+                        _stage("Bluetooth annoncé")
+                        return
+                    except Exception as error:          # pas de BlueZ, pas de bless, pas de droits
+                        if attempt == BLUETOOTH_START_TRIES - 1 or "bless absent" in str(error):
+                            _log(f"Bluetooth : indisponible ({error}) ; Wi-Fi seulement")
+                            return
+                        time.sleep(BLUETOOTH_RETRY_S)   # bluetoothd pas encore prêt au démarrage
+            threading.Thread(target=start_bluetooth, daemon=True, name="Bluetooth : démarrage").start()
         service = WirelessService(session, relay, store, wifi=default_wifi(store.name), log=_log,
                                   bluetooth=bluetooth)
         relay.services.append(service)
@@ -366,45 +420,87 @@ def _delta(args, default: bool) -> bool:
     return default if args.delta is None else args.delta
 
 
+PRECALC_DELAY_S = 30.0      # précalcul lancé après le démarrage (le CPU va d'abord au boot)
+
+
 def run_library(args) -> int:
-    folders = args.folders or library.DEFAULT_FOLDERS
-    books = library.Library(folders, args.format, _log, probe_cache=library.probe_cache_path())
-    books.dither = args.dither
-    # Fichiers vérifiés avant de chercher la calculatrice
-    if library.check_library(books, _log) != 0:
-        return 1
-    cache = convert.Cache(args.cache_mo, args.limiter_cpu, _log, workers=args.workers,
-                          tolerance=args.tolerance, smooth=args.lisser, hc=args.lz4 == "hc")
-    cache.start_workers()
-    _log(f"conversion à la demande : {cache.describe()}, {cache.workers} processus de conversion"
-         + (f", processeur {args.limiter_cpu:g} fois plus lent (--limiter-cpu)" if args.limiter_cpu > 1 else ""))
-    _log(f"  tolérance {args.tolerance:g}, lissage {args.lisser}, LZ4 {args.lz4}")
+    """Service num-link : l'USB (et le relais sans fil) d'abord, pour que la
+    calculatrice ait une réponse au plus tôt ; la bibliothèque, les
+    processus de conversion et le précalcul se préparent ensuite dans un
+    fil, pendant que la boucle sert déjà la liaison (Discussion, Fichiers,
+    HELLO de la Vidéo ; LISTE attend la bibliothèque)."""
+    _stage("début")
+    link, session = _open(args.link, args.host, args.port, args)
+    _stage("liaison ouverte, pi-sim prêt")
+    notify_ready()
+    ready = {}
+
+    def prepare():
+        try:
+            from . import native
+            folders = args.folders or library.DEFAULT_FOLDERS
+            books = library.Library(folders, args.format, _log, probe_cache=library.probe_cache_path())
+            books.dither = args.dither
+            ready["checked"] = library.check_library(books, _log)
+            _stage("bibliothèque lue")
+            if ready["checked"] != 0:
+                return
+            cache = convert.Cache(args.cache_mo, args.limiter_cpu, _log, workers=args.workers,
+                                  tolerance=args.tolerance, smooth=args.lisser, hc=args.lz4 == "hc")
+            ready["cache"] = cache
+            cache.start_workers()
+            _log(native.describe())
+            _log(f"conversion à la demande : {cache.describe()}, {cache.workers} processus de conversion"
+                 + (f", processeur {args.limiter_cpu:g} fois plus lent (--limiter-cpu)" if args.limiter_cpu > 1 else ""))
+            _log(f"  tolérance {args.tolerance:g}, lissage {args.lisser}, LZ4 {args.lz4}")
+            ready["books"] = books
+            _stage("conversion prête")
+        except Exception as error:          # le service redémarre ; la cause est dans le journal
+            ready["error"] = error
+
+    preparing = threading.Thread(target=prepare, daemon=True, name="démarrage : bibliothèque")
+    preparing.start()
     precalc = None
-    if args.precalc and not args.bench:
-        # Avant d'attendre la calculatrice : le précalcul avance déjà
-        from . import precalc as precalc_module
-        precalc = precalc_module.Precalc(books, cache, library.PlaySettings(), _log)
-        precalc.start()
+    cache = None
     try:
-        link, session = _open(args.link, args.host, args.port, args)
-    except BaseException:
-        if precalc is not None:
-            precalc.stop()
-        cache.close()
-        raise
-    try:
+        while preparing.is_alive():
+            link.poll()
+            session.tick()
+            time.sleep(0.002)
+        cache = ready.get("cache")
+        if "error" in ready:
+            _log(f"démarrage impossible : {ready['error']!r}")
+            return 1
+        if ready.get("checked", 1) != 0:
+            return 1
+        books = ready["books"]
+        if args.precalc and not args.bench:
+            from . import precalc as precalc_module
+            precalc = precalc_module.Precalc(books, cache, library.PlaySettings(), _log)
+            delay = max(0.0, PRECALC_DELAY_S - process_age())
+            if delay:
+                # Pas pendant le démarrage du système : le CPU va d'abord au boot
+                timer = threading.Timer(delay, lambda: None if precalc._stop.is_set() else precalc.start())
+                timer.daemon = True
+                timer.start()
+                _log(f"précalcul dans {delay:.0f} s")
+            else:
+                precalc.start()
         if args.bench:
             return library.run_bench(link, session, _log, books, args.bench_seconds,
                                      delta=_delta(args, True), fps=args.fps, formats=args.bench_formats,
                                      cache=cache)
         return library.run_library(link, session, _log, books, delta=_delta(args, True), fps=args.fps,
                                    cache=cache, precalc=precalc)
+    except KeyboardInterrupt:
+        return 130
     finally:
         if precalc is not None:
             precalc.stop()
         session.close()
         link.close()
-        cache.close()           # processus de conversion arrêtés ici (Ctrl+C compris)
+        if cache is not None:
+            cache.close()       # processus de conversion arrêtés ici (Ctrl+C compris)
 
 
 def run_prepare(args) -> int:
@@ -804,8 +900,8 @@ def _apply_engine(args) -> None:
         os.environ["PISIM_MATERIEL"] = args.materiel
         if args.materiel == "oui" and not hardware_available():
             raise SystemExit("--materiel oui : décodeur h264_v4l2m2m absent de ce ffmpeg (PyAV)")
-    if hasattr(args, "natif"):
-        _log(native.describe())
+    if hasattr(args, "natif") and getattr(args, "command", None) != "library":
+        _log(native.describe())         # library : après l'ouverture de l'USB (charge le module natif)
 
 
 def hardware_available() -> bool:

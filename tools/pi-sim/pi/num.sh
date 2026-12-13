@@ -83,10 +83,19 @@ demarrage() {
     systemd-analyze blame --no-pager 2>/dev/null | head -12
     echo
     systemd-analyze critical-chain num-link.service --no-pager 2>/dev/null | head -15
-    # Première ligne de pi-sim prêt (USB ouvert), en secondes depuis le noyau
-    ready=$(journalctl -b -u num-link -o short-monotonic --no-pager 2>/dev/null \
-        | grep -m1 -E 'cherche la calculatrice|écoute sur' | sed -E 's/^\[ *([0-9]+)\.([0-9]).*/\1,\2/')
+    # pi-sim prêt (USB ouvert), en secondes depuis le noyau ; les anciennes
+    # versions n'écrivent pas « démarrage : liaison ouverte »
+    journal=$(journalctl -b -u num-link -o short-monotonic --no-pager 2>/dev/null)
+    ready=$(printf '%s\n' "$journal" \
+        | grep -m1 -E 'démarrage : liaison ouverte|cherche la calculatrice|écoute sur' \
+        | sed -E 's/^\[ *([0-9]+)\.([0-9]).*/\1,\2/')
+    started=$(printf '%s\n' "$journal" | grep -m1 -E 'Start(ing|ed) ' \
+        | sed -E 's/^\[ *([0-9]+)\.([0-9]).*/\1,\2/')
     echo
+    [ -n "$started" ] && echo "num-link lancé par systemd : $started s après le noyau"
+    echo "Étapes de pi-sim :"
+    printf '%s\n' "$journal" | grep -E 'démarrage : ' | sed -E 's/^\[ *([0-9]+\.[0-9]).*démarrage : /  \1 s  /' \
+        || echo "  (pas de ligne « démarrage : » : pi-sim antérieur)"
     if [ -n "$ready" ]; then
         echo "pi-sim prêt (USB ouvert) : $ready s après le démarrage du noyau, objectif moins de 10 s"
         echo "(ajouter 2 à 3 s de micrologiciel avant le noyau)"

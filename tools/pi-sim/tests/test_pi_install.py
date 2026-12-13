@@ -73,3 +73,30 @@ def test_num_command_lists_useful_commands():
     assert out.returncode == 0
     shim = _read("num-wifi-secours.sh")
     assert "/usr/local/sbin/num-wifi auto" in shim
+
+
+def test_service_notify_et_tot():
+    text = _read("num-link.service")
+    assert "Type=notify" in text
+    assert "DefaultDependencies=no" in text
+    assert "network" not in text.split("[Service]")[0].replace("réseau", "")
+
+
+def test_notify_ready(monkeypatch):
+    import socket
+    import tempfile
+    from pisim.__main__ import notify_ready
+    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
+    assert notify_ready() is False
+    folder = tempfile.mkdtemp(dir="/tmp")    # chemin AF_UNIX court (macOS)
+    path = os.path.join(folder, "n.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    server.bind(path)
+    try:
+        monkeypatch.setenv("NOTIFY_SOCKET", str(path))
+        assert notify_ready() is True
+        assert server.recv(100).startswith(b"READY=1")
+    finally:
+        server.close()
+        os.unlink(path)
+        os.rmdir(folder)
