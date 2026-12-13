@@ -2,7 +2,7 @@
 """num-wifi : le Wi-Fi du Pi NUM, en ligne de commande et pour la calculatrice.
 
     num-wifi scan                      réseaux visibles
-    num-wifi connecter "RÉSEAU"        mot de passe demandé (jamais en argument)
+    num-wifi connecter "RÉSEAU"        profil enregistré s'il y en a un, sinon mot de passe demandé (jamais en argument)
     num-wifi oublier "RÉSEAU"          retire un réseau mémorisé
     num-wifi creer [--garder]          le Pi crée son réseau NUM-xxxx (mot de passe tiré au hasard)
     num-wifi arreter                   coupe ce réseau, revient aux réseaux connus
@@ -60,6 +60,11 @@ PMF_DISABLE = 1                         # 802-11-wireless-security.pmf : 0 défa
 
 class WifiError(Exception):
     pass
+
+
+class PasswordNeeded(WifiError):
+    """Réseau protégé sans profil utilisable : la calculatrice demande le
+    mot de passe (et seulement alors)."""
 
 
 # --- Nom unique ---
@@ -327,6 +332,38 @@ def wifi_connections():
             if kind == "802-11-wireless"]
 
 
+def wifi_profiles():
+    """Profils Wi-Fi client enregistrés (mode infrastructure), avec leur
+    SSID : le nom d'un profil n'est pas toujours celui du réseau (Raspberry
+    Pi Imager crée « preconfigured »). [{nom, uuid, interface, ssid}]"""
+    profiles = []
+    for name, ident, device in wifi_connections():
+        if name == AP_CONNECTION:
+            continue
+        details = nmcli_result("-t", "-f", "802-11-wireless.ssid,802-11-wireless.mode", "connection", "show",
+                               "uuid", ident, timeout=10)
+        values = {}
+        for line in details.stdout.splitlines():
+            fields = split_terse(line)
+            if len(fields) >= 2:
+                values[fields[0]] = ":".join(fields[1:])
+        if values.get("802-11-wireless.mode", "infrastructure") in ("ap", "mesh"):
+            continue
+        profiles.append({"nom": name, "uuid": ident, "interface": device,
+                         "ssid": values.get("802-11-wireless.ssid") or name})
+    return profiles
+
+
+def visible_security(ssid):
+    """Sécurité annoncée par le réseau ssid au dernier scan ("" : ouvert),
+    ou None s'il n'est pas visible."""
+    for network in parse_scan(nmcli("-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                                    "--rescan", "no", check=False)):
+        if network["ssid"] == ssid:
+            return network["securite"]
+    return None
+
+
 def scan():
     try:
         nmcli("device", "wifi", "rescan", check=False, timeout=15)
@@ -334,49 +371,80 @@ def scan():
     except WifiError:
         pass
     networks = parse_scan(nmcli("-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"))
-    known = {name for name, _, _ in wifi_connections()}
+    known_ssids = {profile["ssid"] for profile in wifi_profiles()}
     for network in networks:
-        network["connu"] = network["ssid"] in known
+        network["connu"] = network["ssid"] in known_ssids
     return networks
 
 
+def _up(ident):
+    """Active un profil ; (réussi, détail de l'erreur)."""
+    result = nmcli_result("--wait", str(UP_TIMEOUT), "connection", "up", "uuid", ident, timeout=UP_TIMEOUT + 10)
+    detail = (result.stderr or result.stdout).strip().splitlines()
+    return result.returncode == 0, (detail[-1] if detail else "")
+
+
 def connect(ssid, password):
+    """Rejoint ssid. Sans mot de passe : profil enregistré s'il y en a un
+    (aucune question), réseau ouvert sinon ; PasswordNeeded si le réseau est
+    protégé et qu'aucun profil enregistré ne marche. Avec un mot de passe :
+    nouveau profil, qui remplace les anciens seulement s'il marche."""
     if not ssid or len(ssid.encode("utf-8")) > 32:
         raise WifiError("nom de réseau : 1 à 32 octets")
-    if ssid == unique_name():
-        pass                            # le réseau d'un autre Pi NUM : autorisé (point d'accès d'un pair)
     check_password(password, open_network=True)
-    # Une connexion de ce nom existe déjà : remplacée (nouveau mot de passe)
-    for name, ident, _ in wifi_connections():
-        if name == ssid and name != AP_CONNECTION:
-            nmcli("connection", "delete", "uuid", ident, check=False)
-    path = keyfile_path(ssid)
-    write_secret_file(path, client_keyfile(ssid, password))
+    saved = [profile for profile in wifi_profiles() if profile["ssid"] == ssid]
+    if not password and saved:
+        details = []
+        for profile in saved:
+            ok, detail = _up(profile["uuid"])
+            if ok:
+                result = status()
+                result["profil"] = "enregistré"
+                return result
+            details.append(detail)
+        raise PasswordNeeded(f"« {ssid} » : le mot de passe enregistré sur le Pi ne marche plus"
+                             + (f" ({details[-1]})" if details[-1] else "") + ", le retaper")
+    if not password:
+        security = visible_security(ssid)
+        if security:
+            raise PasswordNeeded(f"« {ssid} » : mot de passe demandé")
+        if security is None:
+            raise WifiError(f"« {ssid} » n'est pas visible (hors de portée ?)")
+    ident = str(uuid.uuid4())
+    path = keyfile_path(f"{ssid}-{ident[:8]}")
+    write_secret_file(path, client_keyfile(ssid, password, ident=ident))
     nmcli("connection", "load", path)
-    result = subprocess.run(["nmcli", "--wait", str(UP_TIMEOUT), "connection", "up", "id", ssid],
-                            capture_output=True, text=True)
-    if result.returncode != 0:
-        # Mot de passe refusé, réseau hors de portée : on ne le garde pas
-        nmcli("connection", "delete", "id", ssid, check=False)
+    ok, detail = _up(ident)
+    if not ok:
+        # Mot de passe refusé, réseau hors de portée : ce profil n'est pas
+        # gardé, les anciens restent
+        nmcli("connection", "delete", "uuid", ident, check=False)
         try:
             os.unlink(path)
         except OSError:
             pass
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        raise WifiError("connexion impossible" + (f" ({detail[-1]})" if detail else "")
+        raise WifiError("connexion impossible" + (f" ({detail})" if detail else "")
                         + " : mot de passe, ou réseau hors de portée")
-    return status()
+    for profile in saved:                   # remplacés par celui qui vient de marcher
+        nmcli("connection", "delete", "uuid", profile["uuid"], check=False)
+    result = status()
+    result["profil"] = "nouveau"
+    return result
 
 
 def known():
-    return [{"ssid": name, "actif": bool(device)} for name, _, device in wifi_connections() if name != AP_CONNECTION]
+    found = {}
+    for profile in wifi_profiles():
+        entry = found.setdefault(profile["ssid"], {"ssid": profile["ssid"], "actif": False})
+        entry["actif"] = entry["actif"] or bool(profile["interface"])
+    return list(found.values())
 
 
 def forget(ssid):
     gone = 0
-    for name, ident, _ in wifi_connections():
-        if name == ssid and name != AP_CONNECTION:
-            nmcli("connection", "delete", "uuid", ident)
+    for profile in wifi_profiles():
+        if profile["ssid"] == ssid or profile["nom"] == ssid:
+            nmcli("connection", "delete", "uuid", profile["uuid"])
             gone += 1
     if not gone:
         raise WifiError(f"« {ssid} » n'est pas mémorisé")
@@ -511,6 +579,12 @@ def status():
         return {"mode": "aucun", "nom": name, "interface": interface}
     connection = active[0][0]
     ips = addresses(interface)
+    if connection != AP_CONNECTION:
+        # Le nom du réseau (SSID), pas celui du profil (« preconfigured »…)
+        for profile in wifi_profiles():
+            if profile["interface"] == interface:
+                connection = profile["ssid"]
+                break
     if connection == AP_CONNECTION:
         return {"mode": "point d'accès", "nom": name, "reseau": name, "adresse": ips[0] if ips else AP_ADDRESS,
                 "clients": ap_clients(interface), "interface": interface}
@@ -547,6 +621,8 @@ def show(command, result):
             marks = ("  (connecté)" if n["actif"] else "") + ("  (mémorisé)" if n.get("connu") else "")
             print(f"{n['signal']:3d} %  {n['ssid']}  [{n['securite'] or 'ouvert'}]{marks}")
     elif command in ("etat", "connecter"):
+        if result.get("profil") == "enregistré":
+            print("profil enregistré utilisé (aucun mot de passe demandé)")
         if result["mode"] == "client":
             print(f"client du réseau « {result['reseau']} », adresse {result.get('adresse') or '?'}"
                   + (f", signal {result['signal']} %" if result.get("signal") is not None else ""))
@@ -636,7 +712,16 @@ def main(argv=None):
         if args.command == "scan":
             result = scan()
         elif args.command == "connecter":
-            result = connect(args.ssid, read_password(args.stdin or args.json))
+            if args.stdin or args.json:
+                result = connect(args.ssid, read_password(True))
+            else:
+                # Réseau déjà enregistré (ou ouvert) : aucune question ; sinon
+                # le mot de passe est demandé
+                try:
+                    result = connect(args.ssid, "")
+                except PasswordNeeded as needed:
+                    print(f"num-wifi : {needed}", file=sys.stderr)
+                    result = connect(args.ssid, read_password(False))
         elif args.command == "oublier":
             result = forget(args.ssid)
         elif args.command == "creer":
@@ -655,7 +740,10 @@ def main(argv=None):
             result = auto(args.attente)
     except WifiError as error:
         if args.json:
-            print(json.dumps({"erreur": str(error)}, ensure_ascii=False))
+            answer = {"erreur": str(error)}
+            if isinstance(error, PasswordNeeded):
+                answer["mot_de_passe_requis"] = True
+            print(json.dumps(answer, ensure_ascii=False))
         else:
             print(f"num-wifi : {error}", file=sys.stderr)
         return 1

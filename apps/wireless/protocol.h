@@ -38,7 +38,9 @@ constexpr uint8_t k_repPiState = 0x86;
 
 enum class WifiMode : uint8_t { None = 0, Client = 1, AccessPoint = 2, Unavailable = 3 };
 enum class ListKind : uint8_t { Networks = 0, Known = 1, Modules = 2 };
-enum class ResultStatus : uint8_t { Ok = 0, Error = 1, Pending = 2, CodeNeeded = 3 };
+// PasswordNeeded : réseau protégé sans profil utilisable sur le Pi (inconnu,
+// ou mot de passe enregistré refusé) : la saisie du mot de passe s'ouvre
+enum class ResultStatus : uint8_t { Ok = 0, Error = 1, Pending = 2, CodeNeeded = 3, PasswordNeeded = 4 };
 
 constexpr uint8_t k_entrySecured = 1;
 constexpr uint8_t k_entryActive = 2;
@@ -153,7 +155,7 @@ inline bool ParseResult(const uint8_t * data, size_t length, uint8_t * request, 
     return false;
   }
   *request = data[1];
-  *status = data[2] <= 3 ? static_cast<ResultStatus>(data[2]) : ResultStatus::Error;
+  *status = data[2] <= 4 ? static_cast<ResultStatus>(data[2]) : ResultStatus::Error;
   size_t offset = 3;
   ReadString(data, length, &offset, text, textSize);
   return true;

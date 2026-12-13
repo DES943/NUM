@@ -56,6 +56,7 @@ LIST_NETWORKS, LIST_KNOWN, LIST_MODULES = 0, 1, 2
 ENTRY_SECURED, ENTRY_ACTIVE, ENTRY_KNOWN, ENTRY_BLUETOOTH = 1, 2, 4, 8
 STATUS_FLAG_WIFI_CONTROL, STATUS_FLAG_BLUETOOTH, STATUS_FLAG_LINKED, STATUS_FLAG_PEER = 1, 2, 4, 8
 RESULT_OK, RESULT_ERROR, RESULT_PENDING, RESULT_CODE = 0, 1, 2, 3
+RESULT_PASSWORD = 4      # CONNECTER : réseau protégé sans profil utilisable, demander le mot de passe
 
 MAX_ENTRIES = 24
 TEXT_MAX = 200
@@ -106,7 +107,9 @@ def encode_created(name, password, address) -> bytes:
 # --- Wi-Fi : le vrai (num-wifi) ou simulé ---
 
 class WifiError(Exception):
-    pass
+    def __init__(self, message="", need_password=False):
+        super().__init__(message)
+        self.need_password = need_password
 
 
 class SystemWifi:
@@ -132,7 +135,7 @@ class SystemWifi:
         except ValueError:
             raise WifiError((out.stderr or out.stdout or "num-wifi : réponse illisible").strip()[-TEXT_MAX:])
         if isinstance(result, dict) and result.get("erreur"):
-            raise WifiError(result["erreur"])
+            raise WifiError(result["erreur"], need_password=bool(result.get("mot_de_passe_requis")))
         if out.returncode != 0:
             raise WifiError((out.stderr or "num-wifi : erreur").strip()[-TEXT_MAX:])
         return result
@@ -168,6 +171,7 @@ class SimulatedWifi:
         self.mode = "client"
         self.network = "Box-maison"
         self.known_networks = ["Box-maison"]
+        self.changed = set()        # réseaux dont le mot de passe a changé depuis (essais)
         self.password = None
         self.delay = 0.3
 
@@ -191,8 +195,17 @@ class SimulatedWifi:
 
     def connect(self, ssid, password):
         time.sleep(self.delay)
-        if password and (len(password) < 8 or password.startswith("faux")):
+        secured = {"Café du coin": False}.get(ssid, True)
+        if not password and secured:
+            if ssid not in self.known_networks:
+                raise WifiError(f"« {ssid} » : mot de passe demandé", need_password=True)
+            if ssid in self.changed:
+                raise WifiError(f"« {ssid} » : le mot de passe enregistré sur le Pi ne marche plus, le retaper",
+                                need_password=True)
+        elif password and (len(password) < 8 or password.startswith("faux")):
             raise WifiError("connexion impossible : mot de passe, ou réseau hors de portée")
+        if password:
+            self.changed.discard(ssid)      # nouveau profil (le simulé ne garde pas le mot de passe)
         self.mode, self.network = "client", ssid
         if ssid not in self.known_networks:
             self.known_networks.append(ssid)
@@ -321,6 +334,8 @@ class WirelessService:
             kind = {REQ_SCAN: LIST_NETWORKS, REQ_KNOWN: LIST_KNOWN, REQ_MODULES: LIST_MODULES}.get(request)
             if kind is not None:
                 self._reply(encode_end(kind, 0, str(error)))
+            elif request == REQ_CONNECT and getattr(error, "need_password", False):
+                self._reply(encode_result(request, RESULT_PASSWORD, str(error)))
             else:
                 self._reply(encode_result(request, RESULT_ERROR, str(error)))
         except Exception as error:          # jamais de fil mort sans réponse
@@ -403,12 +418,13 @@ class WirelessService:
     def _connect(self, body):
         ssid, password = split_strings(body, 2)
         ssid = self._real(ssid)
+        typed = bool(password)
         try:
             self._reply(encode_result(REQ_CONNECT, RESULT_PENDING, f"connexion à « {ssid} »…"))
             self._need_wifi().connect(ssid, password)
         finally:
             password = None                 # ni gardé ni écrit dans le journal
-        self._log(f"sans-fil : Wi-Fi « {ssid} » rejoint")
+        self._log(f"sans-fil : Wi-Fi « {ssid} » rejoint" + (" (profil enregistré)" if not typed else ""))
         self._reply(encode_result(REQ_CONNECT, RESULT_OK, f"connecté à « {ssid} »"))
         self._reply(self.status_payload())
 

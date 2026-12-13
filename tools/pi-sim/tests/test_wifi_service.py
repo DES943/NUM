@@ -3,6 +3,8 @@ Bluetooth (docs/protocole.md §8.8)."""
 
 import time
 
+import pytest
+
 from pisim import secure, wifi_service as ws
 from pisim.wireless import Found
 
@@ -210,3 +212,35 @@ def test_bluetooth_modules_are_listed_and_linked_over_ble(tmp_path):
     bridge = service.bridge
     assert bridge.args[3] == "ble" and bridge.ble_name == "NUM-0BEE" and bridge.args[0] is None
     assert bridge.pair_code is not None          # jamais appairé : code demandé
+
+
+def test_known_network_joined_without_password_asked_only_when_needed(tmp_path):
+    session, service, _ = _service(tmp_path)
+    service.wifi.mode = "aucun"
+    # Réseau mémorisé : CONNECTER sans mot de passe suffit
+    out = _ask(session, service, bytes([ws.REQ_CONNECT]) + b"Box-maison\0\0", lambda m: m[0] == ws.REP_STATUS)
+    assert any(m[0] == ws.REP_RESULT and m[2] == ws.RESULT_OK for m in out)
+    # Réseau protégé inconnu : RESULT_PASSWORD (la calculatrice ouvre la saisie)
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_CONNECT]) + b"Voisin 5G\0\0",
+               lambda m: m[0] == ws.REP_RESULT and m[2] not in (ws.RESULT_PENDING,))
+    assert out[-1][2] == ws.RESULT_PASSWORD and b"mot de passe" in out[-1]
+    # Mot de passe changé depuis : redemandé
+    service.wifi.changed.add("Box-maison")
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_CONNECT]) + b"Box-maison\0\0",
+               lambda m: m[0] == ws.REP_RESULT and m[2] not in (ws.RESULT_PENDING,))
+    assert out[-1][2] == ws.RESULT_PASSWORD and "ne marche plus".encode() in out[-1]
+
+
+def test_system_wifi_maps_password_needed(monkeypatch):
+    import json
+    import subprocess as sp
+
+    def fake_run(argv, input=None, capture_output=True, text=True, timeout=60):
+        return sp.CompletedProcess(argv, 1, json.dumps({"erreur": "« X » : mot de passe demandé",
+                                                        "mot_de_passe_requis": True}), "")
+    monkeypatch.setattr(ws.subprocess, "run", fake_run)
+    with pytest.raises(ws.WifiError) as caught:
+        ws.SystemWifi("/bin/true").connect("X", "")
+    assert caught.value.need_password

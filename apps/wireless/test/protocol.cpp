@@ -28,6 +28,18 @@ QUIZ_CASE(wireless_status_and_entries) {
   quiz_assert(ParseEnd(end, sizeof(end), &kind, error, sizeof(error)) && strcmp(error, "oups") == 0);
   const uint8_t endOk[] = {k_repEnd, 0, 3, 0, 0};
   quiz_assert(ParseEnd(endOk, sizeof(endOk), &kind, error, sizeof(error)) && error[0] == 0);
+
+  // CONNECTER : mot de passe demandé (réseau inconnu, ou enregistré refusé) ;
+  // un statut inconnu reste une erreur
+  const uint8_t password[] = {k_repResult, k_reqConnect, 4, 'm', 'd', 'p', 0};
+  uint8_t request;
+  ResultStatus result;
+  char text[16];
+  quiz_assert(ParseResult(password, sizeof(password), &request, &result, text, sizeof(text)));
+  quiz_assert(request == k_reqConnect && result == ResultStatus::PasswordNeeded && strcmp(text, "mdp") == 0);
+  const uint8_t future[] = {k_repResult, k_reqConnect, 9, 0};
+  quiz_assert(ParseResult(future, sizeof(future), &request, &result, text, sizeof(text)));
+  quiz_assert(result == ResultStatus::Error);
 }
 
 QUIZ_CASE(wireless_strings_never_split_characters) {

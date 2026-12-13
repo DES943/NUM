@@ -293,3 +293,51 @@ def test_access_point_diagnostic_lists_problems(nm, monkeypatch):
     report = num_wifi.diagnostic()
     text = "\n".join(report["problemes"])
     assert "pays 00" in text and "canal 0" in text and "PMF 0" in text
+
+
+def test_known_network_uses_saved_profile_without_password(nm):
+    """Réseau enregistré par Raspberry Pi Imager (profil « preconfigured ») :
+    vu comme connu, rejoint sans mot de passe, et son profil reste."""
+    nm.visible = {"Box-maison": "WPA2", "Voisin": "WPA2", "Café": ""}
+    nm.passwords = {"Box-maison": "secret-box", "Voisin": "secret-voisin"}
+    saved = nm.add("preconfigured", "Box-maison", psk="secret-box")
+    networks = {n["ssid"]: n for n in num_wifi.scan()}
+    assert networks["Box-maison"]["connu"] and not networks["Voisin"]["connu"]
+    assert num_wifi.known() == [{"ssid": "Box-maison", "actif": False}]
+    result = num_wifi.connect("Box-maison", "")
+    assert result["mode"] == "client" and result["reseau"] == "Box-maison" and result["profil"] == "enregistré"
+    assert list(nm.profiles) == [saved]                       # rien de recréé, rien d'effacé
+    assert num_wifi.status()["reseau"] == "Box-maison"       # le SSID, pas « preconfigured »
+    # Réseau protégé inconnu : le mot de passe est demandé, rien n'est écrit
+    with pytest.raises(num_wifi.PasswordNeeded):
+        num_wifi.connect("Voisin", "")
+    assert list(nm.profiles) == [saved]
+    # Réseau ouvert : sans mot de passe
+    assert num_wifi.connect("Café", "")["reseau"] == "Café"
+
+
+def test_changed_password_asked_again_and_old_profile_replaced_only_on_success(nm):
+    nm.visible = {"Box-maison": "WPA2"}
+    nm.passwords = {"Box-maison": "nouveau-secret"}
+    old = nm.add("preconfigured", "Box-maison", psk="ancien-secret")
+    with pytest.raises(num_wifi.PasswordNeeded, match="ne marche plus"):
+        num_wifi.connect("Box-maison", "")
+    with pytest.raises(num_wifi.WifiError, match="connexion impossible"):
+        num_wifi.connect("Box-maison", "mauvais-secret")
+    assert list(nm.profiles) == [old]                         # l'ancien reste si le nouveau échoue
+    result = num_wifi.connect("Box-maison", "nouveau-secret")
+    assert result["profil"] == "nouveau"
+    (profile,) = nm.profiles.values()
+    assert profile["psk"] == "nouveau-secret" and old not in nm.profiles
+    num_wifi.forget("Box-maison")
+    assert not nm.profiles
+
+
+def test_json_error_flags_password_needed(nm, monkeypatch, capsys):
+    nm.visible = {"Voisin": "WPA2"}
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("\n"))
+    assert num_wifi.main(["--json", "connecter", "Voisin"]) == 1
+    import json
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["mot_de_passe_requis"] is True

@@ -1656,7 +1656,7 @@ renvoie. Messages ≤ 255 octets.
 | ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
 | ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth), nom |
 | FIN DE LISTE | `0x83` | genre u8, nombre u8, erreur u8 (0 ou 1), texte de l'erreur |
-| RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu), texte |
+| RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu, 4 mot de passe demandé), texte |
 | RÉSEAU CRÉÉ | `0x85` | nom, mot de passe, adresse du Pi |
 | ÉTAT DU PI | `0x86` | température i16 (dixièmes de °C, `0x7FFF` inconnue), CPU u8 (%, 255 inconnu), mémoire totale u16, disponible u16, de pi-sim u16 (Mo, `0xFFFF` inconnue), throttling u32 (`vcgencmd get_throttled` : bit 0 sous-tension, 1–3 ralenti ; +16 depuis le démarrage ; `0xFFFFFFFF` inconnu), allumé depuis u32 (s), charge u16 (centièmes), puis version de pi-sim, modèle, nom (chaînes) |
 
@@ -1665,6 +1665,14 @@ renvoie. Messages ≤ 255 octets.
   --json connecter RÉSEAU` sur l'entrée standard, jamais en argument ni
   dans le journal. `num-wifi` l'écrit dans un fichier de connexion
   NetworkManager en mode 600.
+- CONNECTER sans mot de passe vers un réseau protégé : le Pi essaie le
+  profil NetworkManager qu'il a déjà pour ce SSID (quel que soit le nom
+  du profil, « preconfigured » d'Imager compris) ; il ne répond RÉSULTAT
+  « mot de passe demandé » (état 4) que si le réseau est inconnu ou si le
+  mot de passe enregistré est refusé, et la calculatrice ouvre alors la
+  saisie avec ce texte. Un nouveau mot de passe ne remplace l'ancien
+  profil que s'il marche. ENTRÉE bit 2 (mémorisé) vient du SSID des
+  profils, pas de leur nom.
 - RELIER vers un module pas encore appairé : le Pi hôte tire un code et
   l'affiche sur sa calculatrice ; le Pi invité répond RÉSULTAT « code
   attendu », la calculatrice demande le code et l'envoie (CODE). Le

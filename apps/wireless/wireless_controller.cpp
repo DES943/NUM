@@ -324,11 +324,13 @@ void WirelessController::chooseEntry() {
     m_targetSecured = entry.flags & k_entrySecured;
     wipeInput();
     if (!m_targetSecured || (entry.flags & k_entryKnown)) {
-      // Ouvert, ou déjà mémorisé : pas de mot de passe à taper
+      // Ouvert, ou déjà mémorisé sur le Pi : il se connecte avec son profil,
+      // et ne demande le mot de passe (PasswordNeeded) que s'il est refusé
       size_t length = EncodeConnect(buffer, sizeof(buffer), m_target, "");
       if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
       return;
     }
+    m_message[0] = 0;
     setMode(Mode::Password);
   } else if (m_listKind == ListKind::Known) {
     size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqForget, m_target);
@@ -590,6 +592,15 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
         wipeInput();
         m_waitingFor = 0;
         setMode(Mode::Code);
+        break;
+      }
+      if (status == ResultStatus::PasswordNeeded && request == k_reqConnect) {
+        // Profil du Pi absent ou refusé : saisie, avec la raison du Pi
+        strlcpy(m_message, text, sizeof(m_message));
+        m_targetSecured = true;
+        wipeInput();
+        m_waitingFor = 0;
+        setMode(Mode::Password);
         break;
       }
       if (request == k_reqStatus || request == k_reqCode || request == k_reqPiState) {
@@ -886,10 +897,16 @@ void WirelessController::renderList() {
     if (entry.flags & k_entryBluetooth) {
       strlcat(text, I18n::translate(I18n::Message::WirelessBluetoothTag), k_size);
     }
-    if (entry.flags & k_entryActive) {
-      strlcat(text, " *", k_size);
-    } else if (entry.flags & k_entryKnown) {
-      strlcat(text, " +", k_size);
+    if (m_listKind == ListKind::Modules) {
+      if (entry.flags & k_entryActive) {
+        strlcat(text, " *", k_size);
+      } else if (entry.flags & k_entryKnown) {
+        strlcat(text, " +", k_size);
+      }
+    } else if (entry.flags & k_entryActive) {
+      strlcat(text, I18n::translate(I18n::Message::WirelessActiveTag), k_size);
+    } else if ((entry.flags & k_entryKnown) && m_listKind == ListKind::Networks) {
+      strlcat(text, I18n::translate(I18n::Message::WirelessKnownTag), k_size);
     }
     m_view.setLine(firstRow + i, text, index == m_selection ? LinesView::Style::Selected : LinesView::Style::Item);
   }
@@ -907,8 +924,15 @@ void WirelessController::renderInput() {
     strlcpy(line, I18n::translate(I18n::Message::WirelessPasswordFor), k_size);
     strlcat(line, m_target, k_size);
     m_view.setLine(1, line);
-    m_view.setLine(2, "");
-    next = 3;
+    if (m_message[0] != 0) {
+      // Le Pi redemande le mot de passe : pourquoi (enregistré refusé…)
+      next = wrap(m_message, 2, 3, LinesView::Style::Error);
+    } else {
+      next = 2;
+    }
+    while (next < 3) {
+      m_view.setLine(next++, "");
+    }
   } else {
     next = wrap(m_message[0] != 0 ? m_message : I18n::translate(I18n::Message::WirelessCodeHint), 1, 2,
                 LinesView::Style::Text);
