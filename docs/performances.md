@@ -708,3 +708,99 @@ tout ce qui suit pendant 100 ms), écho du canal 3 à 100 trames/s :
 
 Sans pertes ni gigue : 29,6 ms, max 39,7, 0 trame absente. Vrai Pi avant :
 22 ms en moyenne, 115 ms au maximum.
+
+## Essais réels de 48da59a et corrections (13 décembre 2026)
+
+### Mesuré (compte rendu, calculatrice en 48da59a, Pi NUM-5B12)
+
+| Mesure | Valeur |
+|---|---|
+| 320x240-16bits, calculatrice par image | 22,9 ms (décodage 1,6 au lieu de 3,1 ; écran 3,5 ; réception 9,1 ; USB 8,6), service USB 6 % du temps |
+| 320x240-16bits, débit | **7,1 à 7,2 i/s**, ~600 Ko/s, en trames de 2036 comme de 512 octets |
+| pi-sim sur le Pi pendant ce banc | « liaison » 105 ms par image, CPU 93 %, conversion 61,6 ms par image (2 processus) |
+| 160x120-16bits | 15 i/s, 0 image perdue |
+| Wi-Fi + UDP, `bench --link wifi` | latence 17,2 ms ; Pi → calculatrice 474 Ko/s (3 pertes sur 9447) ; calculatrice → Pi 1036 Ko/s ; fichiers 248 / 134 Ko/s ; canal 3 en UDP 18,4 ms (TCP 23,8), pics 104 ms seul, 238 ms pendant un fichier |
+| Wi-Fi, TCP seul | Pi → calculatrice 411 Ko/s, 0 perte ; fichiers 223 / 140 Ko/s |
+| Pong en Wi-Fi | 30 états/s, 27,6 ms (max 111), 0 perte |
+| Démarrage, avant `--demarrage-rapide` | 44,6 s au total, pi-sim prêt à 28,9 s |
+| Démarrage, après | 39,2 s ; num-link lancé à 8,8 s, USB ouvert à 24,5 s (~16 s dans pi-sim) ; NetworkManager 20,9 s, num-wifi-secours 4,1 s, rpi-resize-swap-file 2,7 s |
+
+### USB Pi → calculatrice (point 6)
+
+La calculatrice n'est pas le goulot (22,9 ms par image, soit ~43 i/s
+possibles ; USB occupé 6 % du temps). Le bus Full Speed porte ~1 Mo/s
+utile, donc ~12 i/s pour ~79 Ko par image. Le Pi passe 105 ms par image
+dans « liaison » alors que l'écriture elle-même ne prend que ~65 ms à
+600 Ko/s : il y a des trous entre les écritures. Cause trouvée dans le code
+(pas mesurable sans le Pi) : pendant une lecture, la boucle principale
+attendait de la place dans la file USB **en tournant à vide** ; elle gardait
+le GIL, et le fil d'écriture bulk, réveillé à la fin d'un transfert,
+attendait jusqu'à 5 ms (intervalle de bascule de Python) avant de lancer
+le suivant. Avec la conversion à 93 % de CPU, ces trous s'additionnent.
+
+Corrections (8af9ff985) :
+- attente sur un événement levé par le fil d'écriture (`Streamer.wait_link`,
+  `UsbHostLink.wait_space`), plus de boucle à vide ;
+- `sys.setswitchinterval(0.001)` quand l'USB est ouvert ;
+- écritures bulk de 64 Ko au lieu de 16 : libusb les découpe en plusieurs
+  URB en vol, donc plusieurs trames par transfert et plusieurs transferts
+  en vol sans asynchrone écrit à la main ; 2 lots en file → pas de trou
+  entre deux écritures ; file vidéo de 128 Ko ;
+- mesure : ligne « USB côté pi-sim » (Ko/s écrits, taille des lots, libusb
+  occupé, trous entre écritures, temps sans rien à écrire) dans la Vidéo et
+  le banc ; `pisim bench --lots` compare 4, 16 et 64 Ko.
+
+La fenêtre de 4 trames ne concerne que le canal 1 (fichiers) : le canal 3
+de la vidéo n'a pas de fenêtre en USB. L'USB direct depuis le Mac et
+Windows passe par le même code (tests `test_link_usb.py` avec la fausse
+calculatrice).
+
+À lire sur le Pi : si « trous » reste haut, c'est le CPU (conversion) ;
+si « libusb occupé » est proche de 100 % à ~600 Ko/s, c'est le contrôleur
+dwc_otg du Pi Zero avec un appareil Full Speed (il traite les transferts
+par micro-trames en logiciel), et le levier devient le format (YUV, 2x
+moins d'octets) plutôt que pi-sim. Objectif : ≥ 12 i/s en précalculé ; en
+direct, la conversion (61,6 ms par image) plafonne à ~16 i/s même sans USB.
+
+### Wi-Fi (point 7)
+
+- **MTU** : le Mac annonçait 512 en Wi-Fi. Avec la fenêtre de 48 crédits
+  du Pi, 24 Ko seulement en route par aller-retour de ~50 ms : ~470 Ko/s,
+  le plafond mesuré. Le Mac annonce maintenant 2036 en Wi-Fi (512 en
+  Bluetooth) : 96 Ko en route. Relais local sur le Mac : 10,3 → 21,4 Mo/s.
+- **CPU du Mac à 100 %** : le banc tournait à vide en attendant les crédits
+  (et envoyait au-delà, d'où les 3 pertes). Il attend maintenant les
+  crédits.
+- **Pics du canal 3** : dans le Pi, une trame du canal 3 attendait derrière
+  les trames de fichier déjà en file USB (lots de 64 Ko, ~100 ms à
+  600 Ko/s), d'où les 238 ms pendant un transfert. Les trames du canal 3
+  ≤ 256 octets passent maintenant devant, les datagrammes UDP ont leur
+  propre file lue en premier, et l'USB écrit des lots de 4 Ko tant que ce
+  trafic passe. Les pics de 104 ms *sans* transfert ne viennent pas de là :
+  hypothèses à départager sur le Pi, l'économie d'énergie du Wi-Fi
+  (`iw wlan0 get power_save` ; `sudo iw wlan0 set power_save off`) et la
+  coexistence Wi-Fi / Bluetooth de la puce CYW43436 (refaire le banc après
+  `num bluetooth arret`). Le banc donne maintenant médiane, 95e et 99e
+  centiles et nombre de pics > 50 ms.
+
+### Démarrage (point 8)
+
+Sur Mac, `library --profil pi samples` : liaison ouverte 0,0 s après le
+lancement, bibliothèque lue à 0,2 s, conversion prête à 0,4 s. Sur le Pi,
+les ~16 s viennent d'un enchaînement séquentiel avant l'ouverture de l'USB
+(liste et sondage des vidéos, processus de conversion lancés, module natif
+décrit, Bluetooth par D-Bus) avec NetworkManager qui prend le CPU en même
+temps. Désormais :
+- pi-sim ouvre la liaison avant tout et écrit dans le journal des lignes
+  « démarrage : … (n s après le lancement de pi-sim) » : début, liaison
+  ouverte, Bluetooth annoncé, bibliothèque lue, conversion prête ;
+- bibliothèque, cache, processus de conversion et moteur natif se
+  préparent dans un fil ; le précalcul démarre 30 s après ; le Bluetooth
+  démarre dans un fil (6 essais, 5 s d'écart) ;
+- num-link est `Type=notify` (prêt = USB ouvert) et `DefaultDependencies=no`
+  (lancé juste après les disques et udev) ; avec `--demarrage-rapide`,
+  NetworkManager et num-wifi-secours démarrent *après* lui, cloud-init et
+  rpi-resize-swap-file sont coupés.
+
+`num demarrage` affiche maintenant chaque étape : à relever après un
+redémarrage, objectif « liaison ouverte » < 10 s après le noyau.

@@ -113,9 +113,19 @@ tension. Ce qui compte :
   (36 ms sur Mac, environ 10 fois plus sur le Pi), PyAV pour décrire les
   décodeurs, puis la liste des vidéos.
 
+Mesuré le 13 décembre : 44,6 s au total et pi-sim prêt à 28,9 s ; après
+`--demarrage-rapide`, 39,2 s, num-link lancé à 8,8 s mais USB ouvert à
+24,5 s (~16 s dans pi-sim, en partie à cause de NetworkManager, 20,9 s de
+CPU au même moment).
+
 Ce qui est fait :
-- le service n'attend pas le réseau (`After=local-fs.target`) et le module
-  natif est compilé à l'installation ;
+- **l'USB d'abord** : pi-sim ouvre la liaison avant tout, puis prépare la
+  bibliothèque, le cache, les processus de conversion et le moteur natif
+  dans un fil ; le précalcul démarre 30 s après, le Bluetooth dans un fil ;
+- le service est `Type=notify` (prêt = USB ouvert) et
+  `DefaultDependencies=no` : lancé juste après les disques, le journal et
+  udev, sans attendre le réseau ni `basic.target` ; le module natif est
+  compilé à l'installation ;
 - **sondages gardés** : chaque vidéo était sondée à chaque lancement, une
   image décodée comprise, avant d'ouvrir l'USB (0,1 à 1 s par vidéo sur le
   Pi). Le résultat est maintenant gardé dans `~/.cache/pisim/bibliotheque.json`
@@ -127,8 +137,13 @@ Ce qui est fait :
   - `disable_splash=1`, `boot_delay=0` dans `config.txt`, `quiet` dans
     `cmdline.txt` ;
   - plus d'attente du réseau (`NetworkManager-wait-online`) ;
+  - **NetworkManager et num-wifi-secours démarrent après num-link**
+    (`NetworkManager.service.d/num-apres-pisim.conf`) : le Wi-Fi arrive 2
+    à 5 s plus tard, sans rien casser (le sans-fil de pi-sim attend le
+    réseau et relance son annonce mDNS) ;
+  - `rpi-resize-swap-file` coupé (2,7 s à chaque démarrage) ;
   - **cloud-init coupé** après le premier démarrage
-    (`/etc/cloud/cloud-init.disabled`) : sur les Raspberry Pi OS récents,
+    (`/etc/cloud/cloud-init.disabled` et ses services désactivés) : sur les Raspberry Pi OS récents,
     il sert aux réglages d'Imager au premier démarrage, puis coûte plusieurs
     secondes à chaque boot ;
   - `triggerhappy`, `ModemManager`, `keyboard-setup`, `e2scrub_reap` et les
@@ -145,8 +160,9 @@ num demarrage
 ```
 
 Elle affiche `systemd-analyze`, les 12 services les plus lents, la chaîne
-critique de `num-link`, puis le moment où pi-sim a ouvert l'USB, en
-secondes depuis le démarrage du noyau. Ajouter les 2 à 3 s du
+critique de `num-link`, le moment où systemd a lancé num-link, chaque
+étape « démarrage : » de pi-sim, puis le moment où pi-sim a ouvert l'USB,
+en secondes depuis le démarrage du noyau. Ajouter les 2 à 3 s du
 micrologiciel ; à noter dans `docs/performances.md`.
 
 ## 5. À vérifier sur le vrai Pi
@@ -314,16 +330,20 @@ de l'installation.
 
 1. **Mise à jour** (Mac) : `./scripts/deploy-pi.sh num@num-pi.local`
    la première fois (ensuite `./scripts/deploy-pi.sh`). Lire le Résumé :
-   aucun « !! », nom `NUM-xxxx`.
+   aucun « !! », nom `NUM-xxxx`, « Selftest : N ok » avec N > 0. Si des
+   fichiers non commités partent, deploy-pi.sh les liste (« ATTENTION »)
+   et la version porte « +modifs ».
 2. **Wi-Fi client** (Pi) : `num-wifi scan`, `sudo num-wifi connecter
    "MaBox"`, `num-wifi etat`.
-3. **Point d'accès** (Pi) : `sudo num-wifi creer` (noter le mot de passe),
-   connecter le Mac au réseau `NUM-xxxx`, puis `$P -m pisim pair --pi
-   10.42.0.1` et `$P -m pisim bench --link wifi`. Revenir :
-   `sudo num-wifi arreter`.
+3. **Point d'accès** (Pi) : `sudo num-wifi creer` (noter le mot de passe ;
+   la sortie donne aussi canal et pays), connecter le Mac au réseau
+   `NUM-xxxx`, puis `$P -m pisim pair --pi 10.42.0.1` et `$P -m pisim
+   bench --link wifi`. Si macOS refuse : `sudo num-wifi diagnostic` et la
+   procédure de `docs/sans-fil.md` §5. Revenir : `sudo num-wifi arreter`.
 4. **Labo > Sans-fil** (calculatrice branchée au Pi) : état (réseau, IP,
-   mode, pairs), Se connecter à un réseau (mot de passe saisi sur la
-   calculatrice), Créer un réseau (nom et mot de passe affichés), Arrêter,
+   mode, pairs), Se connecter à un réseau (un réseau marqué « (connu) » est
+   rejoint sans mot de passe ; sinon, ou si le mot de passe enregistré est
+   refusé, la saisie s'ouvre avec la raison), Créer un réseau (nom et mot de passe affichés), Arrêter,
    Oublier.
 5. **Pi virtuel** (Mac, second module) : simulateur NUM ouvert, puis
    `PISIM_WIFI=simule $P -m pisim tcp --sans-fil --nom-module NUM-0F0F
@@ -339,8 +359,14 @@ de l'installation.
 7. **Bluetooth** : sur le Pi `num bluetooth marche` (ou Labo > Sans-fil >
    Bluetooth) ; sur le Mac `$P -m pip install bleak`, `$P -m pisim pair
    --bluetooth --nouveau`, `$P -m pisim bench --link ble`, `$P -m pisim
-   send essai.py --link ble`. Pi virtuel : ajouter `--par-bluetooth` à la
-   commande du point 5.
+   send essai.py --link ble`, puis de nouveau `$P -m pisim pair
+   --bluetooth --nouveau` : tout s'enchaîne sans redémarrer le service
+   (l'annonce revient 0,5 s après chaque départ du Mac ; `num journal`
+   montre « Bluetooth : annonce relancée »). La calculatrice reste en
+   session USB pendant tout ce temps (journal : « liaison USB gardée »).
+   Si le Bluetooth est bloqué, pi-sim le dit (« Bluetooth bloqué (rfkill
+   …) ») et `num bluetooth marche` le débloque durablement. Pi virtuel :
+   ajouter `--par-bluetooth` à la commande du point 5.
 8. **État du Pi** (calculatrice) : Labo > Sans-fil > État du Pi
    (température, CPU, mémoire, alimentation, version, heure) ; Paramètres
    > À propos > Module NUM affiche `NUM-xxxx` après une app du Labo ;

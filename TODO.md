@@ -50,6 +50,18 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [ ] **À mesurer en vrai** : `pisim library --bench` sur le Pi (320x240-16bits : 7,3 i/s et 579 Ko/s avant ; colonnes décodage et calc., ligne « réception » du bilan), `PISIM_MTU=512` pour comparer les trames ; `pisim bench --link wifi` (canal 3 : 22 ms et 115 ms au maximum avant ; `PISIM_UDP=0` pour comparer) ; Pong entre le Mac et la calculatrice en Wi-Fi.
 - [ ] **Ensuite, selon les mesures** : si le 320x240 reste loin de ~12 i/s avec une réception de quelques ms, regarder le bus (FIFO de réception de 512 octets, réarmement de l'endpoint) et `pyusb` côté Pi ; envoi à l'écran par DMA (piste 3) ; YUV : tables de conversion.
 
+### P14 — Retours des essais réels de 48da59a (13 décembre 2026)
+- [x] **Bluetooth : annonce relancée** (1) — fait : après chaque départ du Mac, après un échec (2 s, 4, 8… 30 s) et toutes les 60 s si elle a disparu ; pair, bench, send, pair enchaînés sur radio simulée. À refaire en radio.
+- [x] **Bluetooth bloqué à l'installation** (2) — fait : `rfkill unblock`, `AutoEnable=true`, `power on` (install-pi.sh, `num bluetooth marche`, à chaque lancement du service) ; pi-sim dit « Bluetooth bloqué (rfkill…) » et le selftest le signale.
+- [x] **Le sans-fil ne coupe plus l'USB** (3) — fait : la session est cédée au premier message du pair, pas à sa connexion.
+- [x] **Point d'accès refusé par macOS** (4) — fait : canal 6 fixe, PMF coupée, WPA2-PSK CCMP, pays FR avant le démarrage, UUID gardé ; `sudo num-wifi diagnostic` ; procédure dans `docs/sans-fil.md` §5. À essayer avec le Mac et un iPhone.
+- [x] **Réseau connu sans mot de passe** (5) — fait, à reflasher : profil enregistré d'abord, mot de passe demandé seulement si inconnu ou refusé (état 4), « (connu) » dans la liste.
+- [x] **USB Pi → calculatrice** (6) — fait, à mesurer : plus d'attente à vide (GIL), écritures de 64 Ko (plusieurs URB en vol), ligne « USB côté pi-sim », `bench --lots`. Avant : 7,1-7,2 i/s en 320x240-16bits ; objectif ≥ 12 i/s.
+- [x] **Wi-Fi** (7) — fait, à mesurer : MTU 2036 de bout en bout, banc sans boucle à vide, petites trames du canal 3 devant la file USB, centiles. Pics sans transfert : essayer `power_save off` et `num bluetooth arret`.
+- [x] **Démarrage** (8) — fait, à mesurer : USB ouvert avant tout, reste en arrière-plan, `Type=notify`, NetworkManager après num-link avec `--demarrage-rapide`, étapes dans `num demarrage`. Avant : USB à 24,5 s ; objectif < 10 s.
+- [x] **deploy-pi.sh** (9) — fait : ligne « bilan selftest », fichiers non commités listés.
+- [ ] **Son des vidéos en Bluetooth** (10) — étude de faisabilité faite (voir le compte rendu), code pas commencé : à décider.
+
 ### P10 — À faire plus tard (retours de tests de 688549e57)
 - [x] **YUV 320x240 sur la calculatrice** (3) — fait (13 décembre 2026, voir « Améliorations de performances » plus bas), à mesurer sur la calculatrice. Avant : décodage à ramener sous 15 ms par image (mesuré 17,4 à 26,5 ms ; 320x240-16bits : 3,0 ms).
   - Cause probable trouvée dans `epsilon.A.elf` : le Makefile compile en `-ffreestanding`, donc GCC n'écrit jamais `memcpy` en ligne, et le `memcpy` de liba copie octet par octet. `put2` (`apps/video/stream.cpp`) appelait donc `memcpy` pour chaque paire de pixels : 38 400 appels par image 320x240, plus des registres sauvés sur la pile. LZ4 (`ion/src/external/lz4/lz4.c`) l'appelait 11 fois dans sa boucle (copies de 8 octets), et le doublement des lignes ×2 copiait 640 octets octet par octet.

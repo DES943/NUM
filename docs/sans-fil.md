@@ -170,6 +170,22 @@ Réalisation (`pisim/ble.py`) :
 - Une seule liaison à la fois ; un OUVRE oublie la précédente. Une
   connexion radio perdue ferme le tuyau des deux côtés et le Mac se
   reconnecte comme en Wi-Fi.
+- **Annonce relancée** (`ble.AdvertisingKeeper`, pur et testé) : BlueZ
+  coupe l'annonce pendant une connexion et ne la relance pas ; pi-sim la
+  relance 0,5 s après une déconnexion ou une liaison fermée (poignée de
+  main ratée, pair muet 5 s), dès que BlueZ ne l'a plus, et toutes les 60 s
+  sans connexion ; après un échec, nouvel essai à 2 s, 4, 8… 30 s. Avant,
+  « aucun Pi NUM en Bluetooth » jusqu'au redémarrage du service.
+- **Adaptateur bloqué** : pi-sim lit `/sys/class/rfkill` avant d'annoncer et
+  dit « Bluetooth bloqué (rfkill : Soft blocked) : sudo rfkill unblock
+  bluetooth… » ; il allume l'adaptateur par D-Bus s'il est éteint.
+  install-pi.sh et `num bluetooth marche` font `rfkill unblock`,
+  `AutoEnable=true` dans `/etc/bluetooth/main.conf` et `power on` ; le
+  service redébloque à chaque lancement. L'erreur BlueZ 0x0b (« Rejected »)
+  est expliquée.
+- **La session USB reste ouverte** : un pair qui se connecte (Wi-Fi ou
+  Bluetooth, appairage compris) ne ferme plus la session du Pi avec la
+  calculatrice ; elle n'est cédée qu'au premier message du pair.
 
 ## 4. Sécurité
 
@@ -232,9 +248,26 @@ num-wifi etat                     # client, point d'accès ou aucun ; adresse
 num-wifi connus                   # réseaux mémorisés
 ```
 
+- **Réseaux connus** : `num-wifi` reconnaît un réseau par le SSID de chaque
+  profil NetworkManager (pas par le nom du profil : celui d'Imager
+  s'appelle « preconfigured »). `connecter` sur un réseau connu monte le
+  profil enregistré ; le mot de passe n'est demandé que pour un réseau
+  protégé inconnu ou si le mot de passe enregistré est refusé (RÉSULTAT
+  état 4, `docs/protocole.md` §8.8), et un nouveau mot de passe ne remplace
+  l'ancien profil que s'il marche. Labo > Sans-fil marque « (connu) » et
+  « (connecté) ».
 - **Réseau du Pi** (`creer`) : connexion NetworkManager `NUM-secours`,
-  SSID `NUM-xxxx`, WPA2 (CCMP), mode `shared` : le Pi est en 10.42.0.1 et
-  donne les adresses. Mot de passe dans `/etc/num-link/point-acces`
+  SSID `NUM-xxxx`, mode `shared` : le Pi est en 10.42.0.1 et
+  donne les adresses. Réglages réécrits à chaque `creer`, UUID gardé :
+  **canal 6** fixe (1, 6 ou 11 dans `/etc/num-link/canal`), bande bg,
+  **WPA2-PSK seul** (`proto=rsn`, CCMP, pas de TKIP ni WPA3), **PMF
+  coupée** (`pmf=1` ; la PMF facultative est mal gérée par brcmfmac et
+  faisait refuser macOS), **pays FR** appliqué (`iw reg set`) avant de
+  démarrer le point d'accès (`/etc/num-link/pays` pour un autre pays ;
+  install-pi.sh le rend durable : `cfg80211 ieee80211_regdom`,
+  raspi-config). Ces réglages sont ceux que macOS et iOS acceptent sans
+  avertissement (iOS signale seulement « sécurité faible » pour du WPA/TKIP
+  ou un réseau ouvert, pas pour WPA2-AES). Mot de passe dans `/etc/num-link/point-acces`
   (12 caractères sans l, i, o, 0, 1 ; root seulement) ; `creer` en tire un
   nouveau, `creer --garder` garde l'actuel. Le Mac ou un autre Pi
   rejoint `NUM-xxxx` ; mDNS y marche, et `pisim pair` essaie 10.42.0.1
@@ -244,6 +277,28 @@ num-wifi connus                   # réseaux mémorisés
   le réseau du Pi avec le mot de passe gardé. `num-wifi-secours
   marche|arret|etat` reste accepté.
 - **Depuis la calculatrice** : Labo > Sans-fil (§8).
+
+**Si macOS ou l'iPhone refuse encore le réseau du Pi :**
+
+1. Sur le Pi : `sudo num-wifi creer --garder`, puis `sudo num-wifi
+   diagnostic` : pays (doit être FR, pas 00/WORLD), canal, PMF, sécurité du
+   profil, mode de l'interface (`type AP`), et les dernières lignes
+   d'association. Il dit quoi corriger.
+2. Sur le Mac : Réglages > Wi-Fi > « … » à côté de `NUM-xxxx` > Oublier ce
+   réseau (un ancien profil mémorisé avec une autre sécurité fait échouer
+   sans message), puis rejoindre en tapant le mot de passe.
+3. Pendant la tentative, sur le Pi : `journalctl -f -u NetworkManager -u
+   wpa_supplicant`. Rien du tout → le Mac ne voit pas le bon réseau (canal
+   ou pays : `iw reg get`, `iw dev wlan0 info`) ; « 4-Way Handshake
+   failed » ou « WRONG_KEY » → mot de passe (`sudo cat
+   /etc/num-link/point-acces`) ; « deauthenticated … reason 2/15 » →
+   sécurité, essayer `echo 1 | sudo tee /etc/num-link/canal` puis `creer
+   --garder`.
+4. Sur le Mac, `sudo wdutil diagnose` ou le journal
+   (`log stream --predicate 'subsystem == "com.apple.wifi"'`) donne la
+   raison du refus côté Apple.
+5. Le message « nl80211 driver interface is not designed to be used with
+   ap_scan=2 » de wpa_supplicant est normal avec NetworkManager.
 
 ## 6. Pi à Pi : deux calculatrices reliées
 
@@ -328,7 +383,8 @@ Onglet Sans-fil du Labo : Wi-Fi du Pi, Modules NUM, Bluetooth.
 | `num-wifi` (scan, connecter, oublier, creer, arreter, etat) | écrit et testé sans NetworkManager ; à essayer sur le Pi |
 | Labo > Sans-fil (port 6) | fait, essayé avec le simulateur (Wi-Fi simulé) |
 | Deux modules reliés (Discussion, `/envoyer`, Pong) | fait, testé (`tests/test_bridge.py`) et essayé sur le Mac avec deux simulateurs et deux pi-sim |
-| Bluetooth (BLE) : Mac ↔ Pi, Pi ↔ Pi, activation depuis le Labo et `num bluetooth` | codé, testé avec une radio simulée ; jamais essayé en radio |
+| Bluetooth (BLE) : Mac ↔ Pi, Pi ↔ Pi, activation depuis le Labo et `num bluetooth` | essayé en radio (appairage, Discussion) ; annonce relancée et rfkill corrigés après les essais du 13 décembre, à refaire |
+| MTU 2036 de bout en bout en Wi-Fi, petites trames du canal 3 en priorité | fait, testé en local ; à mesurer sur le Pi |
 
 ## 10. Mesures
 
@@ -374,6 +430,20 @@ transferts ; fichiers 66,8 Ko/s en envoi, 52 Ko/s en lecture.
 À refaire sur le vrai Pi (docs/pi.md §8) : la cible est ≥ 300 Ko/s sans
 perte vers la calculatrice (l'USB plafonne vers 560–600 Ko/s) et
 > 150 Ko/s pour les fichiers.
+
+**Vrai Pi, essais de 48da59a** (13 décembre, avec UDP) : latence 17,2 ms ;
+Pi → calculatrice 474 Ko/s (3 pertes sur 9447 : le banc dépassait les
+crédits, corrigé) ; calculatrice → Pi 1036 Ko/s ; fichiers 248 / 134 Ko/s ;
+canal 3 18,4 ms en UDP (23,8 en TCP), pics 104 ms seul et 238 ms pendant
+un fichier. TCP seul : 411 Ko/s sans perte, fichiers 223 / 140 Ko/s. Pong :
+30 états/s, 27,6 ms (max 111), 0 perte. Le plafond vers 470 Ko/s venait
+du MTU de 512 annoncé par le Mac (48 crédits × 512 o par aller-retour) :
+le Mac annonce maintenant 2036 (relais local 10,3 → 21,4 Mo/s). Les pics
+pendant un fichier venaient de la file USB du Pi (trames de fichier
+devant) : les petites trames du canal 3 passent maintenant devant. Pour
+les pics sans transfert : comparer après `sudo iw wlan0 set power_save
+off`, puis après `num bluetooth arret` (coexistence Wi-Fi / Bluetooth de
+la CYW43436) ; le banc donne médiane, 95e, 99e centiles et pics > 50 ms.
 
 **Deux modules, Mac seul** : deux simulateurs, deux pi-sim, Pong :
 l'invitée reçoit 31 ÉTAT/s, aller-retour 19 ms (pont compris).

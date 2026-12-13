@@ -407,6 +407,8 @@ argument).
   de mesure fichier).
 - `--link usb|ep0|bulk|tcp|wifi` (usb) : `--link ep0` puis `--link bulk`
   pour comparer ; `--link wifi` mesure à travers le Pi.
+- `--lots` : en USB bulk, compare des écritures de 4, 16 et 64 Ko vers la
+  calculatrice (débit et temps de libusb pour chacune).
 
 ```
 pisim bench
