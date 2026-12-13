@@ -12,8 +12,9 @@ import time
 
 import pytest
 
-from pisim import secure, wireless
+from pisim import secure, video, wireless
 from pisim.files import FileClient
+from pisim.library import list_end_message
 from pisim.link_tcp import TcpServerLink
 from pisim.session import CAP_PAIRING_NOTICE, CAP_RELAY, Hello, Session
 
@@ -147,6 +148,48 @@ def test_pair_chat_file_and_reconnect(setup):
     setup.until(lambda: setup.pi_session.connected and setup.relay.peer is None)
     assert setup.calc.sock is calc_socket                       # le BYE ne ferme pas la liaison Pi
     assert setup.calc.session.remote_hello.capabilities & CAP_RELAY
+
+
+def test_video_stays_on_pi_while_other_apps_use_wireless(setup):
+    _pair(setup)
+    mac_connection = setup.mac_link.conn
+
+    def open_app(name):
+        setup.calc._drop()
+        setup.until(lambda: not setup.relay.calc_up and not setup.mac_session.link_open)
+        setup.calc.session.local_hello.name = name
+        setup.calc.connect()
+
+    open_app("NUM Vidéo")
+    setup.until(lambda: setup.pi_session.connected)
+    video_hello = setup.pi_session.remote_hello
+    assert video_hello.name == "NUM Vidéo"
+    assert setup.mac_link.conn is mac_connection
+    assert not setup.mac_session.link_open
+
+    # La demande de catalogue et sa réponse passent par la session du Pi.
+    request = bytes([video.LIST])
+    assert setup.calc.session.send_normal(video.PORT_CATALOG, request)
+    setup.until(lambda: bool(setup.pi_session.normal.rx))
+    assert setup.pi_session.receive_normal() == (video.PORT_CATALOG, request)
+    assert setup.pi_session.send_normal(video.PORT_CATALOG, list_end_message(0))
+    setup.until(lambda: setup.pi_session.normal.pending == 0)
+    assert setup.mac_session.receive_normal() is None
+
+    # Reconnecter le Mac pendant Vidéo laisse la session et ses canaux intacts.
+    setup.mac_link.close()
+    setup.until(lambda: setup.relay.peer is None)
+    assert setup.pi_session.remote_hello is video_hello
+    setup.open_mac()
+    setup.until(lambda: setup.mac_link.conn is not None)
+    assert setup.pi_session.remote_hello is video_hello
+    assert not setup.mac_session.link_open
+
+    for app in ("NUM Fichiers", "NUM Pong", "NUM"):
+        open_app(app)
+        setup.until(lambda: setup.mac_session.connected)
+        assert setup.mac_session.remote_hello.name == app
+        assert not setup.pi_session.connected
 
 
 def test_code_waits_for_discussion_and_survives_reopen(setup):

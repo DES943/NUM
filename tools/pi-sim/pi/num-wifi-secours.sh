@@ -72,6 +72,7 @@ arret() {
 }
 
 case "${1:-etat}" in
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     auto)
         i=0
         while [ "$i" -lt "$ATTENTE" ]; do

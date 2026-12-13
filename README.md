@@ -89,23 +89,27 @@ cd NUM
 
 Si tu as déjà le dépôt, ouvre son dossier dans le Terminal et lance `git pull`.
 
-### Lancer les scripts dans le Finder
+### Scripts du projet
 
-Ouvre le dossier `NUM/scripts` et double-clique sur le fichier correspondant à l'étape que tu veux faire. Le Finder ouvre une fenêtre de Terminal pour afficher la progression ou demander une saisie. Les mêmes scripts se lancent aussi depuis le Terminal.
+Lance ces scripts dans le Terminal, depuis le dossier `NUM`.
 
-| Lanceur | Usage |
+| Script | Usage |
 |---|---|
-| [`build-device.command`](scripts/build-device.command) | Compile `epsilon.A.bin` pour le slot A. Prépare l'environnement Python du build si nécessaire. |
-| [`deploy-pi.command`](scripts/deploy-pi.command) | Installe ou met à jour `pi-sim` sur le Pi choisi en SSH. |
-| [`pair-pi.command`](scripts/pair-pi.command) | Lance un nouvel appairage Wi-Fi et ouvre Discussion sur le Mac. Prépare l'environnement Python de `pi-sim` si nécessaire. |
+| [`build-device.sh`](scripts/build-device.sh) | Compile `epsilon.A.bin` pour le slot A de la calculatrice. |
+| [`build-simu.sh`](scripts/build-simu.sh) | Compile et archive le simulateur macOS. Avec `--run`, l'ouvre après compilation. |
+| [`deploy-pi.sh`](scripts/deploy-pi.sh) | Copie `pi-sim` sur le Pi choisi en SSH. Avec `--incremental --installer`, transfère les fichiers nouveaux ou modifiés et installe ou redémarre le service selon le besoin. |
+| [`make-videos.sh`](scripts/make-videos.sh) | Prépare quatre versions d'une vidéo de test pour l'app Vidéo avec FFmpeg. |
+| [`help.sh`](scripts/help.sh) | Liste les commandes du projet et de `pi-sim`. Ajoute un nom de commande, comme `./scripts/help.sh pong`, pour voir ses options. |
 
 Le dépôt contient déjà [un firmware compilé](builds/device/slotA/epsilon.A.bin). Pour installer cette version, [passe directement au flash du slot A](#5-installer-sur-la-calculatrice). Pour utiliser le Pi, [installe son service](#installer-pi-sim-sur-le-raspberry-pi), puis [lance l'appairage](#appairer-le-mac-et-tester-discussion).
+
+Les sorties complètes de `--help` se trouvent dans [la référence des commandes](#9-aide-complète-des-commandes).
 
 ### Prérequis selon l'usage
 
 Pour les commandes `brew` ci-dessous, installe Homebrew si besoin et applique les instructions qu'il affiche pour le rendre disponible dans le Terminal. [Installation de Homebrew](https://brew.sh/)
 
-- **Ouvrir Discussion via le Pi** demande Python 3.10 ou plus sur le Mac. Si besoin, installe Python avec `brew install python3`. Au premier lancement, `pair-pi.command` peut télécharger la dépendance de découverte du Pi.
+- **Ouvrir Discussion via le Pi** demande Python 3.10 ou plus sur le Mac. Si besoin, installe Python avec `brew install python3`, puis [prépare le venv de pi-sim](#tester-le-chat-avec-pi-sim-simulateur).
 - **Compiler NUM** demande aussi les outils ci-dessous.
 
 ```sh
@@ -122,7 +126,7 @@ brew install imagemagick                  # simulateur macOS
 
 1. Depuis le dossier `NUM`, lancer `git pull` pour récupérer le travail de l'autre. Ouvrir le dossier dans ton éditeur. Pour VS Code, `code .` ouvre le dossier courant si la commande est installée.
 2. Modifier le code et tester dans le simulateur avec `./scripts/build-simu.sh --run`. Voir la préparation du simulateur au premier lancement dans la section suivante.
-3. Si les changements concernent la calculatrice, ouvrir `scripts/build-device.command` et [flasher le slot A](#5-installer-sur-la-calculatrice). Si les changements concernent `tools/pi-sim`, ouvrir `scripts/deploy-pi.command` pour [mettre à jour le Pi](#installer-pi-sim-sur-le-raspberry-pi).
+3. Si les changements concernent la calculatrice, lancer `./scripts/build-device.sh` et [flasher le slot A](#5-installer-sur-la-calculatrice). Si les changements concernent `tools/pi-sim`, utiliser `deploy-pi.sh` pour [mettre à jour le Pi](#installer-pi-sim-sur-le-raspberry-pi).
 4. Après les essais, enregistrer le travail sur GitHub.
 
    ```bash
@@ -135,26 +139,26 @@ brew install imagemagick                  # simulateur macOS
 
 ## 4. Compiler
 
-### Firmware de la calculatrice
+### Préparer le venv de compilation
 
-Avec les outils de compilation de la section 2 installés, ouvre `scripts/build-device.command` dans le Finder ou exécute-le depuis le dossier `NUM`.
-
-```sh
-./scripts/build-device.command
-```
-
-Le lanceur crée `.venv` à la racine du dépôt si nécessaire, vérifie les dépendances de compilation et écrit `builds/device/slotA/epsilon.A.bin`. La fenêtre affiche `Terminé.` quand le fichier est prêt. [Installer le firmware sur la calculatrice](#5-installer-sur-la-calculatrice)
-
-Le nom affiché sur la calculatrice se règle avec `OMEGA_USERNAME` (15 caractères au plus). Le script prend `Martin` par défaut. Depuis le Terminal, utilise par exemple `OMEGA_USERNAME="Alex" ./scripts/build-device.command`.
-
-### Simulateur macOS
-
-Depuis le dossier `NUM`, prépare le venv de compilation au premier lancement si tu n'as pas déjà utilisé `build-device.command`.
+Avec les outils de la section 2 installés, crée le venv depuis le dossier `NUM`, une seule fois pour le firmware et le simulateur.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install lz4 pypng stringcase
 ```
+
+### Firmware de la calculatrice
+
+```sh
+./scripts/build-device.sh
+```
+
+Le script utilise le venv préparé et écrit `builds/device/slotA/epsilon.A.bin`. Le Terminal affiche `Terminé.` quand le fichier est prêt. [Installer le firmware sur la calculatrice](#5-installer-sur-la-calculatrice)
+
+Le nom affiché sur la calculatrice se règle avec `OMEGA_USERNAME` (15 caractères au plus). Le script prend `Martin` par défaut. Pour le changer, utilise par exemple `OMEGA_USERNAME="Alex" ./scripts/build-device.sh`.
+
+### Simulateur macOS
 
 Le simulateur se compile depuis le Terminal. `./scripts/build-simu.sh` produit le ZIP dans `builds/simulator/`. Ajoute `--run` pour ouvrir le simulateur à la fin.
 
@@ -185,7 +189,7 @@ La première compilation prend plusieurs minutes ; les suivantes ne recompilent 
 ### Tester le Chat avec pi-sim (simulateur)
 `tools/pi-sim/` est un programme Python qui joue le rôle du module Raspberry Pi. Il parle le protocole **NUM Link** (`docs/protocole.md`) avec l'app Chat du simulateur, en TCP sur `127.0.0.1:5555`.
 
-Pour les essais du simulateur, les commandes USB ou les outils vidéo, installe les dépendances de `pi-sim` dans son propre venv. Si `pair-pi.command` l'a déjà créé, passe directement à la ligne qui installe les dépendances.
+Pour l'appairage Wi-Fi, les essais du simulateur, les commandes USB et les outils vidéo, installe les dépendances de `pi-sim` dans son propre venv. S'il existe déjà, passe directement à la commande qui installe les dépendances.
 
 ```sh
 cd tools/pi-sim
@@ -244,12 +248,18 @@ Sans `--link tcp`, c'est l'USB (vraie calculatrice). Dans la console du chat : `
 - **Fins de ligne** : la calculatrice stocke les scripts en LF. Un script Windows (CRLF, ou avec un BOM UTF-8) est converti à la réception, donc l'éditeur Python n'affiche plus de caractère inconnu en fin de ligne. `get` rend le script en LF ; `get NOM DESTINATION --crlf` le rend avec des fins de ligne Windows.
 
 **Pong** (canal 3 rapide, `docs/protocole.md`, §5.4 et §8.4) : la calculatrice joue la raquette de gauche (orange, flèches haut/bas), pi-sim celle de droite (bleue).
+
+Ouvre **Labo > Jeux > Pong**. Depuis `tools/pi-sim`, lance la commande correspondant à ton branchement. Le Pi doit déjà être appairé pour jouer en Wi-Fi.
+
 ```bash
-cd tools/pi-sim
-.venv/bin/python -m pisim pong --link tcp          # flèches haut/bas (ou z/s) dans le terminal, q quitte
-.venv/bin/python -m pisim pong --link tcp --auto   # pi-sim joue seul
+.venv/bin/python -m pisim pong --link wifi  # via le Raspberry Pi
+.venv/bin/python -m pisim pong --link usb   # calculatrice directement reliée à l'ordinateur
+.venv/bin/python -m pisim pong --link tcp   # simulateur
 ```
-Dans le simulateur, ouvrir **Labo > Jeux > Pong**. La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La calculatrice calcule le jeu à cadence fixe (62 images/s) sans jamais attendre le Pi, lui envoie l'état 30 fois par seconde et rejoue la raquette du Pi selon l'heure du Pi, avec un petit retard qui s'adapte à la liaison (30 à 150 ms) : elle glisse sans à-coups même quand l'USB livre les messages par paquets. Côté pi-sim, la raquette glisse aussi (sous Windows, à vitesse constante tant que la touche est tenue). La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
+
+Dans le Terminal, utilise ↑/↓ ou Z/S pour jouer et Q pour quitter. Ajoute `--auto` pour laisser pi-sim jouer sa raquette. Pour les options, lance `./scripts/help.sh pong` depuis `NUM`.
+
+La balle part 1 s après la connexion ; OK ou EXE recommence la partie. La calculatrice calcule le jeu à cadence fixe (62 images/s) sans jamais attendre le Pi, lui envoie l'état 30 fois par seconde et rejoue la raquette du Pi selon l'heure du Pi, avec un petit retard qui s'adapte à la liaison (30 à 150 ms) : elle glisse sans à-coups même quand l'USB livre les messages par paquets. Côté pi-sim, la raquette glisse aussi (sous Windows, à vitesse constante tant que la touche est tenue). La barre du haut affiche les images/s, l'aller-retour mesuré, les messages reçus du Pi par seconde et les trames perdues ; pi-sim affiche le score, les états reçus par seconde et son propre aller-retour. Comme Discussion, Pong n'ouvre la liaison que tant qu'il est à l'écran.
 
 **Vidéo** (canal 3, `docs/protocole.md`, §8.6 et §8.7) : pi-sim sert une bibliothèque de vidéos, la calculatrice en choisit une et l'affiche en plein écran (images en tuiles).
 ```bash
@@ -295,7 +305,7 @@ make PLATFORM=simulator test.bin -j8 && ./output/release/simulator/macos/$(uname
 1. [Installer NUM dans le slot A](#5-installer-sur-la-calculatrice).
 2. Sur l'ordinateur, installer Python 3.10 ou plus et récupérer le dossier `tools/pi-sim` du dépôt. Sur macOS, suivre la préparation du venv décrite dans [le test avec le simulateur](#tester-le-chat-avec-pi-sim-simulateur). Sous Windows, suivre [l'installation Windows](#pi-sim-sous-windows).
 3. Brancher la calculatrice directement à l'ordinateur et ouvrir **Labo > Liaison > Discussion**. La calculatrice apparaît comme périphérique **NUM Link**. Windows installe WinUSB au premier branchement.
-4. Depuis `tools/pi-sim`, lancer `.venv/bin/python -m pisim usb` sur macOS ou `py -m pisim usb` sous Windows. Attendre `liaison USB ouverte`, puis `connecté à « NUM »`. Les options `--echo`, `--say`, `--no-input` et `--duration` sont aussi disponibles.
+4. Depuis `tools/pi-sim`, lancer `.venv/bin/python -m pisim usb` sur macOS ou `py -m pisim usb` sous Windows. Cette commande ouvre la console pour discuter et échanger des fichiers avec la calculatrice. Attendre `liaison USB ouverte`, puis `connecté à « NUM »`. Les options `--echo`, `--say`, `--no-input` et `--duration` sont aussi disponibles.
 
 En quittant Discussion, la calculatrice se déconnecte de l'USB (elle charge seulement ; pour webDFU : Labo > Outils > Flash) ; pi-sim l'attend et se reconnecte tout seul à la prochaine ouverture.
 
@@ -379,7 +389,7 @@ Le script (bibliothèque standard seulement, pas de PowerShell) télécharge le 
 
 Cette procédure suppose que le **bootloader Upsilon** est déjà installé sur la **NumWorks N0110**. Le firmware du projet se place dans le **slot A**. Garde le bootloader et le slot B en place. [Menus et récupération Upsilon](docs/resets.md)
 
-1. Prends [`builds/device/slotA/epsilon.A.bin`](builds/device/slotA/epsilon.A.bin) dans le dépôt. Pour compiler tes modifications avant le flash, ouvre [`build-device.command`](scripts/build-device.command).
+1. Prends [`builds/device/slotA/epsilon.A.bin`](builds/device/slotA/epsilon.A.bin) dans le dépôt. Pour compiler tes modifications avant le flash, exécute `./scripts/build-device.sh` depuis le dossier `NUM`.
 2. Sur NUM, ouvre **Labo > Outils > Flash**. Pour installer NUM pour la première fois ou si le slot A ne démarre plus, fais un reset et choisis **4** (Installer Mode), puis **1** (Flash Slots) dans le menu Upsilon. Si Epsilon tourne, passe par ce menu pour déverrouiller le slot A.
 3. Branche la calculatrice directement au Mac avec un câble USB de données. Ferme les autres onglets WebUSB, dont `my.numworks.com`, et ouvre l'outil dans **Chrome ou Edge**. [WebDFU de TI-Planet](https://ti-planet.github.io/webdfu_numworks/)
 4. Choisis la famille **N0110/N0115/N0120** dans WebDFU, sélectionne `epsilon.A.bin` et flashe **uniquement le slot A**. Garde le câble branché jusqu'à la fin du flash.
@@ -392,25 +402,35 @@ Pour retrouver l'ancien comportement d'Upsilon (brancher un PC ouvre « calculat
 ### Installer pi-sim sur le Raspberry Pi
 
 1. Si le Pi est déjà joignable en SSH, passe à l'étape 2. Pour une nouvelle microSD, choisis **Raspberry Pi OS Lite (64 bits)**, Bookworm ou plus récent, dans Raspberry Pi Imager. Choisis le nom du Pi et son compte, configure le Wi-Fi 2,4 GHz et active SSH. Démarre ensuite le Pi avec la microSD. [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html)
-2. Sur le Mac, ouvre [`scripts/deploy-pi.command`](scripts/deploy-pi.command) et saisis ton identifiant SSH, par exemple `num@num-pi.local`. Le compte choisi doit pouvoir utiliser `sudo` pour installer le service. Saisis les mots de passe SSH et sudo si le Terminal les demande. Depuis le Terminal, tu peux aussi donner directement ton identifiant.
+2. Sur le Mac, depuis le dossier `NUM`, utilise ton identifiant SSH à la place de `num@num-pi.local`. Le compte choisi doit pouvoir utiliser `sudo` pour installer le service.
 
    ```sh
-   ./scripts/deploy-pi.command num@num-pi.local
+   ./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
    ```
 
-3. Le lanceur installe `rsync` sur le Pi si nécessaire, copie `pi-sim` et active le service `num-link` au démarrage du Pi. Pour les mises à jour suivantes, relance le même fichier. Il compare le contenu et copie les fichiers nouveaux ou modifiés. Le code mis à jour entraîne un redémarrage du service. Un changement de l'installateur ou des dépendances relance l'installation. Tes vidéos, tes réglages et ton venv restent en place. [Guide détaillé du Pi](docs/pi.md)
+3. Le script installe `rsync` sur le Pi si nécessaire, copie `pi-sim` et active le service `num-link` au démarrage du Pi. Pour les mises à jour suivantes, relance la même commande. Elle compare le contenu et copie les fichiers nouveaux ou modifiés. Le code mis à jour entraîne un redémarrage du service. Un changement de l'installateur ou des dépendances relance l'installation. Tes vidéos, tes réglages et ton venv restent en place. [Guide détaillé du Pi](docs/pi.md)
 4. Branche l'alimentation du Pi sur **PWR IN**. Branche la calculatrice au port **USB** du Pi avec l'adaptateur OTG et un câble de données. Sur NUM, ouvre **Labo > Liaison > Discussion** et attends la pastille **orange** pour vérifier la liaison USB. [Ports du Raspberry Pi Zero 2 W](https://www.raspberrypi.com/documentation/computers/zero.html)
 
 ### Appairer le Mac et tester Discussion
 
-1. Mets le Mac et le Pi sur le même Wi-Fi. Double-clique sur [`scripts/pair-pi.command`](scripts/pair-pi.command) dans le Finder. Un nouvel appairage démarre à chaque ouverture.
-2. Sur la calcu, ouvre **Labo > Liaison > Discussion**. Le Pi garde la demande en mémoire si l'app est encore fermée. Le code à quatre chiffres apparaît dans le fil de Discussion tant que la demande est active. Saisis-le dans la fenêtre ouverte par le lanceur. Si la demande a expiré, relance le fichier.
+Le service `num-link` démarre avec le Pi. Il relaie **Discussion, Fichiers et Pong** vers le correspondant Wi-Fi ou Bluetooth. L'app **Vidéo** lit la bibliothèque du Pi, y compris lorsque le Mac reste connecté au relais. Les films du Pi se placent dans `~/videos` sur le Pi.
+
+1. Mets le Mac et le Pi sur le même Wi-Fi. Depuis le Mac, lance la commande Python d'appairage avec le [venv de pi-sim](#tester-le-chat-avec-pi-sim-simulateur) déjà préparé.
+
+   ```sh
+   cd tools/pi-sim
+   .venv/bin/python -m pisim pair
+   ```
+
+2. Sur la calcu, ouvre **Labo > Liaison > Discussion**. Le Pi garde la demande en mémoire si l'app est encore fermée. Le code à quatre chiffres apparaît dans le fil de Discussion tant que la demande est active. Saisis-le dans le Terminal. La même commande réutilise la clé si le Mac est déjà appairé. Ajoute `--nouveau` pour redemander un code.
 3. Quand la pastille devient **verte**, envoie un message depuis le Mac et réponds sur la calculatrice avec **EXE**. Pour fermer la session du Mac, utilise `/quit` ou Ctrl+C. Si le Pi répond toujours par USB, la pastille redevient **orange**. Une pastille **rouge** indique qu'aucune liaison NUM Link ne répond.
+
+Pour ouvrir la console avec un Mac déjà appairé, lance `.venv/bin/python -m pisim usb --link wifi` depuis `tools/pi-sim`. Tu peux discuter dans **Discussion**, ou utiliser `/ls py`, `/send` et `/get` dans **Discussion** ou **Fichiers**. Pour vérifier la bibliothèque locale, laisse la console du Mac ouverte et passe dans **Labo > Médias > Vidéo**.
 
 Si le Mac ne trouve pas le Pi automatiquement, précise son nom d'hôte ou son adresse IP depuis le Terminal.
 
 ```sh
-./scripts/pair-pi.command --pi num-pi.local
+.venv/bin/python -m pisim pair --pi num-pi.local
 ```
 
 Pour les autres commandes et les essais Bluetooth, voir [les essais sans fil](docs/pi.md#7-sans-fil--calculatrice--pi--mac).
@@ -486,21 +506,904 @@ Branche principale : `upsilon-dev`.
 
 | Problème | Solution |
 |---|---|
-| `No module named lz4` (ou pypng, stringcase) pendant la compilation | ouvrir `build-device.command` pour préparer le venv du build. Pour le simulateur, vérifier les [dépendances de compilation](#simulateur-macos) |
+| `./scripts/build-simu.sh` introuvable | se placer dans le dossier `NUM` qui contient `scripts/` et le `Makefile` |
+| `pkg-config: command not found` ou `ft2build.h` introuvable | installer `pkgconf` et FreeType avec `brew install pkgconf freetype` |
+| `magick: command not found` pendant la compilation du simulateur | installer ImageMagick avec `brew install imagemagick` |
+| `No module named lz4` (ou pypng, stringcase) pendant la compilation | [préparer le venv de compilation](#préparer-le-venv-de-compilation) à la racine du dépôt, puis relancer le script |
 | `arm-none-eabi-gcc: command not found` ou outils de compilation manquants | vérifier l'installation du compilateur ARM, de `pkgconf`, de FreeType et de libpng. Depuis le Terminal, vérifier que les outils Homebrew sont dans le `PATH`. Voir [les prérequis](#prérequis-selon-lusage) |
 | erreurs de compilation bizarres après un `git pull` ou une grosse modif | `make clean` (ou `make PLATFORM=simulator clean`) puis recompiler |
-| erreur Python après déplacement du dossier NUM | renommer le venv concerné, `.venv` à la racine pour le build ou `tools/pi-sim/.venv` pour la liaison, puis relancer son lanceur pour le recréer |
+| erreur Python après déplacement du dossier NUM | renommer le venv concerné, `.venv` à la racine pour le build ou `tools/pi-sim/.venv` pour la liaison, puis le recréer |
 | `error: externally-managed-environment` avec pip | installer les paquets **dans** le venv, pas avec le pip système |
 | `git push` rejeté | `git pull` puis `git push` |
 | sous-modules vides après un clone | `git submodule update --init --recursive` |
 | le flash échoue | fermer my.numworks.com et les autres onglets WebUSB, utiliser Chrome/Edge |
 | le flash du slot A échoue alors qu'Epsilon tourne | normal : le slot A est verrouillé ; reset, puis dans le menu **4** et **1** |
 | écran noir, plus de menu au reset | **6** + reset (mode de secours) puis récupération TI-Planet ; voir [docs/resets.md](docs/resets.md) |
-| `deploy-pi.command` ne trouve pas le Pi | vérifier que SSH est activé et que le Mac et le Pi sont sur le même réseau. Réessayer avec l'adresse IP du Pi et l'utilisateur choisi dans Imager |
+| `deploy-pi.sh` ne trouve pas le Pi | vérifier que SSH est activé et que le Mac et le Pi sont sur le même réseau. Réessayer avec l'adresse IP du Pi et l'utilisateur choisi dans Imager |
 | pastille rouge avec la calculatrice branchée au Pi | avec Discussion ouverte, vérifier dans `lsusb` sur le Pi la présence de `0483:c4a7`. Si le périphérique manque, rebrancher le câble de données sur le port **USB** avec l'adaptateur OTG |
 | le Mac annonce que le Wi-Fi est connecté au Pi, mais les messages ne partent pas | ouvrir Discussion sur la calculatrice et attendre que NUM Link établisse la liaison avec elle. Le terminal affiche alors aussi `connecté à « NUM »` |
-| le code d'appairage a expiré | attendre la pastille orange, puis rouvrir `pair-pi.command` pour obtenir un nouveau code |
+| le code d'appairage a expiré | attendre la pastille orange, puis relancer `.venv/bin/python -m pisim pair --nouveau` depuis `tools/pi-sim` |
 | `builds/` vide après une compilation réussie | vérifier où le build a été généré : `ls -R output/release \| head -50` |
+
+---
+
+## 9. Aide complète des commandes
+
+Les blocs ci-dessous reprennent la sortie complète de l'aide. Ouvre un bloc pour voir ses options.
+
+<details>
+<summary><code>./scripts/help.sh</code></summary>
+
+```text
+NUM — commandes utiles
+
+Depuis le dossier NUM
+  ./scripts/build-device.sh
+      Compile builds/device/slotA/epsilon.A.bin, à flasher dans le slot A.
+      OMEGA_USERNAME=Alex permet de choisir le nom affiché.
+  ./scripts/build-simu.sh [--run]
+      Compile et archive le simulateur. --run l'ouvre à la fin.
+      Les deux scripts de build acceptent --push pour publier le résultat.
+  ./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
+      Installe ou met à jour pi-sim sur le Pi choisi, via SSH.
+      Ajoute --essai DOSSIER pour vérifier le contenu de la copie en local.
+  ./scripts/make-videos.sh film.mp4 essai
+      Prépare quatre versions de la vidéo de test avec FFmpeg.
+
+Depuis tools/pi-sim, avec son venv
+  .venv/bin/python -m pisim pair
+      Appaire si nécessaire, puis ouvre la console. --nouveau redemande un code.
+  .venv/bin/python -m pisim usb
+      Ouvre la console de discussion et de fichiers par USB direct.
+  .venv/bin/python -m pisim usb --link wifi
+      Ouvre la même console via un Pi déjà appairé.
+  .venv/bin/python -m pisim tcp
+      Ouvre Discussion avec le simulateur.
+  .venv/bin/python -m pisim pong --link wifi
+      Joue à Pong via le Pi. Ouvre Labo > Jeux > Pong sur la calcu.
+      Choisis --link usb pour le câble direct ou --link tcp pour le simulateur.
+  .venv/bin/python -m pisim library
+      Sert une bibliothèque vidéo à la calcu reliée directement en USB.
+      Quand la calcu est branchée au Pi, le service num-link sert ses vidéos.
+
+Dans la console de Discussion
+  /ls py             liste les scripts
+  /send essai.py     envoie un script
+  /get essai.py      récupère un script
+  /rm essai.py       supprime un script
+  /quit             ferme la liaison
+
+Depuis le Mac, pour vérifier le Pi
+  ssh num@num-pi.local 'systemctl status num-link --no-pager'
+  ssh -t num@num-pi.local 'sudo journalctl -u num-link -f'
+  Remplace num@num-pi.local par ton identifiant SSH.
+
+Aide détaillée depuis NUM
+  ./scripts/help.sh deploy-pi
+  ./scripts/help.sh pong
+  ./scripts/help.sh send
+  ./scripts/help.sh library
+  README.md et tools/pi-sim/AIDE.md donnent les procédures et d'autres exemples.
+
+Toutes les commandes pi-sim
+usage: pisim [-h]
+             {tcp,usb,bench,ls,send,get,rm,pong,video,library,profile,prepare,stream,pair,sans-fil,selftest} ...
+
+pi-sim : python -m pisim {tcp,usb,bench,ls,send,get,rm,pong,video,stream} ...
+
+positional arguments:
+  {tcp,usb,bench,ls,send,get,rm,pong,video,library,profile,prepare,stream,pair,sans-fil,selftest}
+    tcp                 avec le simulateur, en TCP
+    usb                 ouvrir la console de discussion et de fichiers avec la calculatrice
+    bench               mesurer latence et débit de la liaison
+    ls                  lister les fichiers
+    send                envoyer un script
+    get                 récupérer un fichier
+    rm                  supprimer un fichier
+    pong                jouer à Pong contre la calculatrice
+    video               envoyer une vidéo, un GIF ou un dossier d'images (app Vidéo)
+    library             bibliothèque de vidéos pour l'app Vidéo
+    profile             où part le temps de conversion d'une vidéo, avant/après, et ce qui est
+                        jouable ici
+    prepare             convertir une vidéo en .numv (tuiles prêtes, sans décodeur)
+    stream              mire animée générée (app Vidéo)
+    pair                Mac : trouver le Pi (mDNS), s'appairer avec le code affiché sur la
+                        calculatrice, puis discuter et échanger des fichiers à travers lui
+    sans-fil            pairs sans fil appairés : liste, oublier NOM
+    selftest            vérifier l'installation sans calculatrice (modules, moteurs, décodage
+                        matériel, conversion de chaque format, mémoire, USB)
+
+options:
+  -h, --help            show this help message and exit
+```
+
+</details>
+
+### Scripts du projet et du Pi
+
+<details>
+<summary><code>./scripts/help.sh build-device</code></summary>
+
+```text
+Utilisation
+  ./scripts/build-device.sh [--push] [--no-push]
+  OMEGA_USERNAME=Alex ./scripts/build-device.sh
+
+Compile NUM pour le slot A et écrit builds/device/slotA/epsilon.A.bin.
+
+  --push       Enregistre et pousse le firmware compilé sur GitHub.
+  --no-push    Compile localement, comme par défaut.
+  -h, --help   Affiche cette aide.
+
+OMEGA_USERNAME règle le nom affiché sur la calculatrice.
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh build-simu</code></summary>
+
+```text
+Utilisation
+  ./scripts/build-simu.sh [--run] [--push] [--no-push]
+
+Compile le simulateur macOS et l'archive dans builds/simulator/.
+
+  --run        Ouvre le simulateur après la compilation.
+  --push       Enregistre et pousse le résultat sur GitHub.
+  --no-push    Compile localement, comme par défaut.
+  -h, --help   Affiche cette aide.
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh deploy-pi</code></summary>
+
+```text
+# Copie tools/pi-sim vers le Raspberry Pi par SSH, puis met à jour le service.
+#
+#   ./scripts/deploy-pi.sh UTILISATEUR@NOM.local [--installer] [--incremental] [--dossier CHEMIN]
+#                          [--essai DOSSIER] [-- OPTIONS D'install-pi.sh]
+#
+#   --installer       installe ou met à jour le service num-link sur le Pi
+#                     (mot de passe sudo demandé dans ce terminal)
+#   --incremental     copie avec rsync les fichiers nouveaux ou modifiés ;
+#                     avec --installer, redémarre le service si le code a changé
+#   --dossier CHEMIN  où mettre pi-sim sur le Pi (défaut : NUM/tools/pi-sim,
+#                     dans le dossier personnel)
+#   --essai DOSSIER   ne se connecte pas : décompresse ici, dans DOSSIER, ce
+#                     qui partirait sur le Pi (pour vérifier la liste)
+#   -- …              options passées à install-pi.sh (--demarrage-rapide…)
+#
+# Pas copiés : __pycache__, *.pyc, *.so, .pytest_cache, .DS_Store, .venv (le
+# venv du Mac ne marche pas sur le Pi : install-pi.sh en fait un), vidéos,
+# caches (pisim/native/build, .precalc), *.numv, la version portable
+# Windows (dist/). La copie complète remplace les fichiers .py de pisim/
+# et tests/. La copie incrémentale transfère les fichiers nouveaux ou
+# modifiés. Le venv, le module natif, les vidéos et les réglages restent.
+#
+# Rien ne part ailleurs que sur le Pi ; rien n'est poussé.
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh make-videos</code></summary>
+
+```text
+Génère 4 versions d'une vidéo pour l'app Vidéo de NUM :
+  <nom>-160x120-256c.gif   <nom>-320x240-256c.gif     (256 couleurs)
+  <nom>-160x120-16bits.png <nom>-320x240-16bits.png   (PNG animé, toutes les couleurs ;
+                                                       pi-sim convertit en 16 bits)
+
+Usage : ./scripts/make-videos.sh <vidéo> <nom> [--start 0:30] [--duree 10] [--fps 15] [--rotation 90|-90|180]
+                                  [--remplir] [--sans-recadrage] [--sans-tramage]
+Par défaut, les bandes noires incrustées dans la vidéo sont détectées et retirées,
+puis l'image est agrandie au maximum sans être déformée.
+  --remplir        : remplit tout l'écran (coupe un peu les bords si les formes diffèrent)
+  --sans-recadrage : garde la vidéo telle quelle, bandes noires comprises
+  --sans-tramage   : GIF sans tramage (aplats de couleurs) : plus de bandes dans les dégradés,
+                     mais les tuiles qui ne changent pas restent identiques (delta) et LZ4 comprime
+                     bien ; avec le tramage bayer, chaque image diffère partout et pèse ~100 Ko en 320x240
+Exemple : ./scripts/make-videos.sh ~/Downloads/film.mov test --duree 12
+```
+
+</details>
+
+<details>
+<summary><code>python3 scripts/sim-capture.py --help</code></summary>
+
+```text
+usage: sim-capture.py [-h] [--bin BIN] png [keys ...]
+
+Capture d'écran du simulateur après une suite de touches (sans fenêtre).
+
+positional arguments:
+  png         fichier PNG à écrire
+  keys        touches, ex. Down*3 OK 0123
+
+options:
+  -h, --help  show this help message and exit
+  --bin BIN   simulateur (epsilon.bin)
+```
+
+</details>
+
+<details>
+<summary><code>python3 tools/pi-sim/build_portable.py --help</code></summary>
+
+```text
+usage: build_portable.py [-h] [--python X.Y.Z] [--maj] [destination]
+
+pi-sim portable pour Windows x64 (clé USB)
+
+positional arguments:
+  destination     dossier à fabriquer (par défaut : dist\NUM-Link-Portable)
+
+options:
+  -h, --help      show this help message and exit
+  --python X.Y.Z  version de Python embarquée (par défaut : 3.14.10, testée)
+  --maj           mise à jour rapide : pisim, samples, .bat et documentation seulement, si
+                  Python et les bibliothèques n'ont pas changé (sinon tout est refait)
+```
+
+</details>
+
+<details>
+<summary><code>sh tools/pi-sim/pi/install-pi.sh --help</code></summary>
+
+```text
+# Installe pi-sim sur un Raspberry Pi Zero 2 W (Raspberry Pi OS Lite,
+# Bookworm ou plus récent, 64 bits conseillé) : paquets, venv, module natif
+# compilé d'avance, règle udev, service systemd lancé au boot.
+#
+#   sudo sh NUM/tools/pi-sim/pi/install-pi.sh [options]
+#
+# depuis n'importe quel dossier (le script trouve tools/pi-sim tout seul),
+# ou depuis le Mac : ./scripts/deploy-pi.sh UTILISATEUR@NOM.local --installer
+#
+# Options :
+#   --utilisateur NOM   compte qui fait tourner le service (par défaut : celui
+#                       qui a lancé sudo)
+#   --videos DOSSIER    dossier de vidéos servi (par défaut : ~NOM/videos)
+#   --demarrage-rapide  réglages de boot plus rapides (voir docs/pi.md) :
+#                       pas d'écran de démarrage, pas de délai, pas d'attente
+#                       du réseau
+#   --sans-service      tout sauf le service (essais à la main)
+#
+# Relancer le script met à jour (venv, règle, service) sans rien perdre.
+```
+
+</details>
+
+<details>
+<summary><code>sh tools/pi-sim/pi/num-wifi-secours.sh --help</code></summary>
+
+```text
+# Point d'accès de secours du Pi (docs/sans-fil.md §6). Installé dans
+# /usr/local/sbin/num-wifi-secours par install-pi.sh.
+#
+#   num-wifi-secours auto     au boot (service num-wifi-secours) : si aucun
+#                             réseau Wi-Fi connu n'est joint après ATTENTE s,
+#                             le Pi crée son propre réseau NUM-xxxx
+#   num-wifi-secours marche   crée le réseau NUM-xxxx tout de suite
+#   num-wifi-secours arret    le coupe et revient aux réseaux connus
+#   num-wifi-secours etat     dit ce qui est actif
+#
+# Le réseau NUM-xxxx est en WPA2 ; son mot de passe est dans
+# /etc/num-link/point-acces (créé à l'installation, jamais dans git).
+# Adresse du Pi sur ce réseau : 10.42.0.1 (mode « shared » de
+# NetworkManager, qui donne aussi les adresses aux clients).
+```
+
+</details>
+
+### Commandes de pi-sim
+
+<details>
+<summary><code>./scripts/help.sh tcp</code></summary>
+
+```text
+usage: pisim tcp [-h] [--echo] [--say SAY] [--no-input] [--duration DURATION] [--sans-fil]
+                 [--port-sans-fil PORT] [--bluetooth] [--host HOST] [--port PORT]
+
+options:
+  -h, --help            show this help message and exit
+  --echo                répondre « Echo: … » à chaque message
+  --say SAY             message à envoyer dès la connexion (répétable)
+  --no-input            ne pas lire le clavier
+  --duration DURATION   s'arrêter après N secondes
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --host HOST
+  --port PORT
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh usb</code></summary>
+
+```text
+usage: pisim usb [-h] [--echo] [--say SAY] [--no-input] [--duration DURATION] [--sans-fil]
+                 [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                 [--link {usb,ep0,bulk,wifi,ble}]
+
+Ouvre la console de discussion et de fichiers en USB par défaut. Ajoute --link wifi pour
+passer par un Pi déjà appairé.
+
+options:
+  -h, --help            show this help message and exit
+  --echo                répondre « Echo: … » à chaque message
+  --say SAY             message à envoyer dès la connexion (répétable)
+  --no-input            ne pas lire le clavier
+  --duration DURATION   s'arrêter après N secondes
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh bench</code></summary>
+
+```text
+usage: pisim bench [-h] [--natif {auto,oui,non}] [--materiel {auto,oui,non}]
+                   [--profil {auto,pc,pi}] [--pi HÔTE[:PORT]]
+                   [--link {usb,ep0,bulk,tcp,wifi,ble}] [--pings PINGS] [--duration DURATION]
+                   [--file-size FILE_SIZE] [--host HOST] [--port PORT]
+
+options:
+  -h, --help            show this help message and exit
+  --natif {auto,oui,non}
+                        module natif des tuiles (C, compilé au premier usage) : auto (s'il
+                        compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non
+  --materiel {auto,oui,non}
+                        décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il
+                        marche sur le fichier, sinon logiciel ; par défaut), oui
+                        (obligatoire), non
+  --profil {auto,pc,pi}
+                        pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion,
+                        décodeur matériel si présent) ; auto (par défaut) : pi sur une machine
+                        de moins de 1 Go de mémoire, sinon pc
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --pings PINGS         nombre de PING (100)
+  --duration DURATION   durée de chaque mesure de débit, en s (10)
+  --file-size FILE_SIZE
+                        taille du fichier de test, en octets (32768 ; 0 = pas de mesure)
+  --host HOST
+  --port PORT
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh ls</code></summary>
+
+```text
+usage: pisim ls [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                [--timeout TIMEOUT]
+                [EXTENSION ...]
+
+positional arguments:
+  EXTENSION             py, par exemple
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh send</code></summary>
+
+```text
+usage: pisim send [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                  [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                  [--timeout TIMEOUT] [--name NAME]
+                  FICHIER
+
+positional arguments:
+  FICHIER
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+  --name NAME           nom sur la calculatrice (par défaut, celui du fichier)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh get</code></summary>
+
+```text
+usage: pisim get [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                 [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                 [--timeout TIMEOUT] [--crlf]
+                 NOM [DESTINATION]
+
+positional arguments:
+  NOM
+  DESTINATION           fichier ou dossier (par défaut : NOM, dans le dossier courant)
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+  --crlf                fins de ligne Windows (CRLF) ; LF par défaut
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh rm</code></summary>
+
+```text
+usage: pisim rm [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                [--timeout TIMEOUT]
+                NOM
+
+positional arguments:
+  NOM
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh pong</code></summary>
+
+```text
+Ouvre Labo > Jeux > Pong sur la calcu ou dans le simulateur.
+Depuis tools/pi-sim, choisis la commande adaptée au branchement.
+
+  .venv/bin/python -m pisim pong --link wifi    via un Pi déjà appairé
+  .venv/bin/python -m pisim pong --link usb     calcu branchée au Mac
+  .venv/bin/python -m pisim pong --link tcp     simulateur
+
+Dans le Terminal, joue avec ↑/↓ ou Z/S, et quitte avec Q.
+Ajoute --auto pour laisser pi-sim jouer sa raquette.
+
+usage: pisim pong [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                  [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                  [--timeout TIMEOUT] [--auto] [--duration DURATION]
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+  --auto                la raquette suit la balle toute seule
+  --duration DURATION   s'arrêter après N secondes
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh video</code></summary>
+
+```text
+usage: pisim video [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                   [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                   [--timeout TIMEOUT]
+                   [--format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}]
+                   [--delta | --no-delta] [--fps FPS] [--dither {none,bayer,fs}] [--loop]
+                   [--check] [--capture IMAGE.png] [--at AT]
+                   FICHIER
+
+positional arguments:
+  FICHIER
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+  --format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}
+                        format des images (par défaut : celui écrit dans le nom du fichier, «
+                        -160x120-256c », « -320x240-16bits »…, sinon 160x120-palette)
+  --delta, --no-delta   n'envoyer que les tuiles qui ont changé (par défaut : oui pour video
+                        et library, non pour stream ; --no-delta : toutes les tuiles)
+  --fps FPS             images par seconde au plus (30)
+  --dither {none,bayer,fs}
+                        formats palette, source en couleurs vraies : tramage vers la palette
+                        adaptative (bayer : léger et stable, par défaut ; fs : Floyd-
+                        Steinberg, plus fin mais le delta n'économise plus rien ; none). Un
+                        GIF garde ses index
+  --loop                en boucle (sinon une fois)
+  --check               vérifier seulement que le fichier est lisible ici (sans calculatrice)
+  --capture IMAGE.png   avec --check : source, avant (palette fixe) et après, côte à côte
+  --at AT               instant de la capture, en s (0)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh library</code></summary>
+
+```text
+usage: pisim library [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                     [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                     [--timeout TIMEOUT]
+                     [--format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}]
+                     [--delta | --no-delta] [--fps FPS] [--dither {none,bayer,fs}]
+                     [--tolerance N] [--lz4 {hc,rapide}] [--natif {auto,oui,non}]
+                     [--materiel {auto,oui,non}] [--profil {auto,pc,pi}] [--bench]
+                     [--bench-seconds BENCH_SECONDS] [--bench-formats FORMATS]
+                     [--cache-mo CACHE_MO] [--workers N] [--lisser {auto,oui,non}] [--precalc]
+                     [--limiter-cpu N]
+                     [DOSSIER ...]
+
+positional arguments:
+  DOSSIER               dossiers servis (par défaut : tools/pi-sim/samples et tools/pi-
+                        sim/videos)
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+  --format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}
+                        format des images (par défaut : celui écrit dans le nom du fichier, «
+                        -160x120-256c », « -320x240-16bits »…, sinon 160x120-palette)
+  --delta, --no-delta   n'envoyer que les tuiles qui ont changé (par défaut : oui pour video
+                        et library, non pour stream ; --no-delta : toutes les tuiles)
+  --fps FPS             images par seconde au plus (30)
+  --dither {none,bayer,fs}
+                        formats palette, source en couleurs vraies : tramage vers la palette
+                        adaptative (bayer : léger et stable, par défaut ; fs : Floyd-
+                        Steinberg, plus fin mais le delta n'économise plus rien ; none). Un
+                        GIF garde ses index
+  --tolerance N         delta : une tuile changée n'est pas renvoyée si l'écart avec ce que
+                        montre la calculatrice reste sous N (moyenne 0-255 par bloc de 8 × 5
+                        pixels ; par défaut 3, invisible ; 0 : au moindre changement)
+  --lz4 {hc,rapide}     compression des tuiles : hc (LZ4 HC, plus lent ici, blocs plus petits,
+                        même vitesse sur la calculatrice ; par défaut) ou rapide
+  --natif {auto,oui,non}
+                        module natif des tuiles (C, compilé au premier usage) : auto (s'il
+                        compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non
+  --materiel {auto,oui,non}
+                        décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il
+                        marche sur le fichier, sinon logiciel ; par défaut), oui
+                        (obligatoire), non
+  --profil {auto,pc,pi}
+                        pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion,
+                        décodeur matériel si présent) ; auto (par défaut) : pi sur une machine
+                        de moins de 1 Go de mémoire, sinon pc
+  --bench               essayer chaque vidéo (et sa version YUV si elle est en 16 bits), puis
+                        un tableau
+  --bench-seconds BENCH_SECONDS
+                        durée par essai pour --bench (10)
+  --bench-formats FORMATS
+                        --bench : formats essayés, séparés par des virgules, ou « all » (les
+                        six) ; par défaut celui du nom du fichier, plus le YUV pour une source
+                        16 bits
+  --cache-mo CACHE_MO   mémoire des vidéos converties, en Mo (par défaut 200, ou le quart de
+                        la mémoire disponible si c'est moins)
+  --workers N           processus de conversion des vidéos (par défaut : cœurs - 1, 3 au plus
+                        ; 0 : un seul fil)
+  --lisser {auto,oui,non}
+                        flou léger avant conversion, pour les sources tramées (GIF bayer) que
+                        ni LZ4 ni le delta ne compriment : auto (si la trame est détectée, par
+                        défaut), oui, non
+  --precalc             convertir d'avance, en arrière-plan, chaque vidéo avec les réglages
+                        par défaut de l'app Vidéo (160x120 16 bits, 15 images/s), sur le
+                        disque (DOSSIER/.precalc) : lecture immédiate, sans conversion ; en
+                        pause pendant une lecture
+  --limiter-cpu N       conversion N fois plus lente, pour simuler un Pi Zero 2 W sur un PC (6
+                        à 10)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh profile</code></summary>
+
+```text
+usage: pisim profile [-h] [--natif {auto,oui,non}] [--materiel {auto,oui,non}]
+                     [--profil {auto,pc,pi}] [--formats FORMATS] [--fps FPS]
+                     [--seconds SECONDS] [--workers N]
+                     VIDÉO
+
+positional arguments:
+  VIDÉO
+
+options:
+  -h, --help            show this help message and exit
+  --natif {auto,oui,non}
+                        module natif des tuiles (C, compilé au premier usage) : auto (s'il
+                        compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non
+  --materiel {auto,oui,non}
+                        décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il
+                        marche sur le fichier, sinon logiciel ; par défaut), oui
+                        (obligatoire), non
+  --profil {auto,pc,pi}
+                        pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion,
+                        décodeur matériel si présent) ; auto (par défaut) : pi sur une machine
+                        de moins de 1 Go de mémoire, sinon pc
+  --formats FORMATS     formats mesurés, séparés par des virgules, ou « all »
+  --fps FPS             images par seconde visées (15)
+  --seconds SECONDS     durée convertie par mesure (10)
+  --workers N           processus de conversion (par défaut : cœurs - 1, 3 au plus)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh prepare</code></summary>
+
+```text
+usage: pisim prepare [-h] [--dither {none,bayer,fs}] [--tolerance N] [--lz4 {hc,rapide}]
+                     [--natif {auto,oui,non}] [--materiel {auto,oui,non}]
+                     [--profil {auto,pc,pi}] [-o FICHIER.numv]
+                     [--format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}]
+                     [--fps FPS] [--name NAME]
+                     VIDÉO
+
+positional arguments:
+  VIDÉO
+
+options:
+  -h, --help            show this help message and exit
+  --dither {none,bayer,fs}
+                        formats palette, source en couleurs vraies : tramage vers la palette
+                        adaptative (bayer : léger et stable, par défaut ; fs : Floyd-
+                        Steinberg, plus fin mais le delta n'économise plus rien ; none). Un
+                        GIF garde ses index
+  --tolerance N         delta : une tuile changée n'est pas renvoyée si l'écart avec ce que
+                        montre la calculatrice reste sous N (moyenne 0-255 par bloc de 8 × 5
+                        pixels ; par défaut 3, invisible ; 0 : au moindre changement)
+  --lz4 {hc,rapide}     compression des tuiles : hc (LZ4 HC, plus lent ici, blocs plus petits,
+                        même vitesse sur la calculatrice ; par défaut) ou rapide
+  --natif {auto,oui,non}
+                        module natif des tuiles (C, compilé au premier usage) : auto (s'il
+                        compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non
+  --materiel {auto,oui,non}
+                        décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il
+                        marche sur le fichier, sinon logiciel ; par défaut), oui
+                        (obligatoire), non
+  --profil {auto,pc,pi}
+                        pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion,
+                        décodeur matériel si présent) ; auto (par défaut) : pi sur une machine
+                        de moins de 1 Go de mémoire, sinon pc
+  -o, --output FICHIER.numv
+                        fichier produit (par défaut : VIDÉO avec l'extension .numv)
+  --format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}
+                        format (par défaut : celui écrit dans le nom, sinon 160x120-palette)
+  --fps FPS             images par seconde (15)
+  --name NAME           nom montré dans la liste (par défaut : celui du fichier)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh stream</code></summary>
+
+```text
+usage: pisim stream [-h] [--sans-fil] [--port-sans-fil PORT] [--bluetooth] [--pi HÔTE[:PORT]]
+                    [--link {usb,ep0,bulk,tcp,wifi,ble}] [--host HOST] [--port PORT]
+                    [--timeout TIMEOUT]
+                    [--format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}]
+                    [--delta | --no-delta] [--fps FPS] [--natif {auto,oui,non}]
+                    [--materiel {auto,oui,non}] [--profil {auto,pc,pi}] [--duration DURATION]
+                    [--bench] [--bench-seconds BENCH_SECONDS]
+
+options:
+  -h, --help            show this help message and exit
+  --sans-fil            Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil
+                        appairé
+  --port-sans-fil PORT  port TCP du sans-fil (5560)
+  --bluetooth           avec --sans-fil : accepter aussi un pair en Bluetooth (BLE ; bless et
+                        BlueZ, docs/sans-fil.md §3)
+  --pi HÔTE[:PORT]      --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --link {usb,ep0,bulk,tcp,wifi,ble}
+                        usb (vraie calculatrice : endpoints bulk s'ils existent, sinon
+                        endpoint 0 ; par défaut), ep0 ou bulk (USB, transport forcé), tcp
+                        (simulateur), wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en
+                        Bluetooth : pisim pair)
+  --host HOST
+  --port PORT
+  --timeout TIMEOUT     attente de la calculatrice, en s (15)
+  --format {320x240-16bits,160x120-16bits,160x120-palette,320x240-palette,160x120-yuv420,320x240-yuv420}
+                        format des images (par défaut : celui écrit dans le nom du fichier, «
+                        -160x120-256c », « -320x240-16bits »…, sinon 160x120-palette)
+  --delta, --no-delta   n'envoyer que les tuiles qui ont changé (par défaut : oui pour video
+                        et library, non pour stream ; --no-delta : toutes les tuiles)
+  --fps FPS             images par seconde au plus (30)
+  --natif {auto,oui,non}
+                        module natif des tuiles (C, compilé au premier usage) : auto (s'il
+                        compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non
+  --materiel {auto,oui,non}
+                        décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il
+                        marche sur le fichier, sinon logiciel ; par défaut), oui
+                        (obligatoire), non
+  --profil {auto,pc,pi}
+                        pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion,
+                        décodeur matériel si présent) ; auto (par défaut) : pi sur une machine
+                        de moins de 1 Go de mémoire, sinon pc
+  --duration DURATION   s'arrêter après N secondes
+  --bench               chaque format pendant 10 s, puis un tableau
+  --bench-seconds BENCH_SECONDS
+                        durée par format pour --bench (10)
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh pair</code></summary>
+
+```text
+usage: pisim pair [-h] [--echo] [--say SAY] [--no-input] [--duration DURATION]
+                  [--pi HÔTE[:PORT]] [--nouveau] [--code NNNN] [--bluetooth]
+
+options:
+  -h, --help           show this help message and exit
+  --echo               répondre « Echo: … » à chaque message
+  --say SAY            message à envoyer dès la connexion (répétable)
+  --no-input           ne pas lire le clavier
+  --duration DURATION  s'arrêter après N secondes
+  --pi HÔTE[:PORT]     --link wifi : adresse du Pi (par défaut : trouvé en mDNS)
+  --nouveau            appairer de nouveau (code demandé)
+  --code NNNN          code d'appairage (sinon demandé)
+  --bluetooth          en Bluetooth (BLE, bleak) plutôt qu'en Wi-Fi
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh sans-fil</code></summary>
+
+```text
+usage: pisim sans-fil [-h] {liste,oublier} [NOM]
+
+positional arguments:
+  {liste,oublier}
+  NOM              oublier : nom ou identifiant du pair
+
+options:
+  -h, --help       show this help message and exit
+```
+
+</details>
+
+<details>
+<summary><code>./scripts/help.sh selftest</code></summary>
+
+```text
+usage: pisim selftest [-h] [--natif {auto,oui,non}] [--materiel {auto,oui,non}]
+                      [--profil {auto,pc,pi}] [--seconds SECONDS] [--workers N] [--rapide]
+                      [--video FICHIER]
+
+options:
+  -h, --help            show this help message and exit
+  --natif {auto,oui,non}
+                        module natif des tuiles (C, compilé au premier usage) : auto (s'il
+                        compile, sinon numpy ou Python ; par défaut), oui (obligatoire), non
+  --materiel {auto,oui,non}
+                        décodage H.264 matériel (h264_v4l2m2m, Raspberry Pi) : auto (s'il
+                        marche sur le fichier, sinon logiciel ; par défaut), oui
+                        (obligatoire), non
+  --profil {auto,pc,pi}
+                        pi : réglages du Pi Zero 2 W (cache 32 Mo, 1 processus de conversion,
+                        décodeur matériel si présent) ; auto (par défaut) : pi sur une machine
+                        de moins de 1 Go de mémoire, sinon pc
+  --seconds SECONDS     durée de la vidéo de test (10)
+  --workers N           processus de conversion (par défaut : cœurs - 1, 3 au plus)
+  --rapide              sans la mesure de conversion
+  --video FICHIER       mesurer la conversion sur cette vidéo au lieu d'une vidéo de test
+                        générée
+```
+
+</details>
 
 ---
 

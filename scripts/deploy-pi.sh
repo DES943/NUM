@@ -4,8 +4,8 @@
 #   ./scripts/deploy-pi.sh UTILISATEUR@NOM.local [--installer] [--incremental] [--dossier CHEMIN]
 #                          [--essai DOSSIER] [-- OPTIONS D'install-pi.sh]
 #
-#   --installer       relance « sudo sh pi/install-pi.sh » sur le Pi (mot de
-#                     passe sudo demandé dans ce terminal)
+#   --installer       installe ou met à jour le service num-link sur le Pi
+#                     (mot de passe sudo demandé dans ce terminal)
 #   --incremental     copie avec rsync les fichiers nouveaux ou modifiés ;
 #                     avec --installer, redémarre le service si le code a changé
 #   --dossier CHEMIN  où mettre pi-sim sur le Pi (défaut : NUM/tools/pi-sim,
@@ -17,9 +17,9 @@
 # Pas copiés : __pycache__, *.pyc, *.so, .pytest_cache, .DS_Store, .venv (le
 # venv du Mac ne marche pas sur le Pi : install-pi.sh en fait un), vidéos,
 # caches (pisim/native/build, .precalc), *.numv, la version portable
-# Windows (dist/). Sur le Pi, les fichiers .py de pisim/ et tests/ sont
-# remplacés (un fichier retiré du dépôt disparaît aussi du Pi) ; le venv,
-# le module natif compilé, les vidéos et les réglages restent.
+# Windows (dist/). La copie complète remplace les fichiers .py de pisim/
+# et tests/. La copie incrémentale transfère les fichiers nouveaux ou
+# modifiés. Le venv, le module natif, les vidéos et les réglages restent.
 #
 # Rien ne part ailleurs que sur le Pi ; rien n'est poussé.
 

@@ -1,12 +1,27 @@
 #!/bin/bash
 # Compile NUM pour le slot A du bootloader Upsilon (N0110) et copie epsilon.A.bin dans builds/device/slotA/.
-# Usage : ./scripts/build-device.sh          (compile, sans envoyer sur GitHub)
-#         ./scripts/build-device.sh --push   (compile, puis commit + push sur GitHub)
 set -e
+
+usage() {
+  cat <<'HELP'
+Utilisation
+  ./scripts/build-device.sh [--push] [--no-push]
+  OMEGA_USERNAME=Alex ./scripts/build-device.sh
+
+Compile NUM pour le slot A et écrit builds/device/slotA/epsilon.A.bin.
+
+  --push       Enregistre et pousse le firmware compilé sur GitHub.
+  --no-push    Compile localement, comme par défaut.
+  -h, --help   Affiche cette aide.
+
+OMEGA_USERNAME règle le nom affiché sur la calculatrice.
+HELP
+}
 
 PUSH=0
 for arg in "$@"; do
   case "$arg" in
+    -h|--help) usage; exit 0 ;;
     --push) PUSH=1 ;;
     --no-push) ;;  # ancien comportement, accepté pour compatibilité
     *) echo "Option inconnue : $arg" >&2; exit 1 ;;

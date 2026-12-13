@@ -518,8 +518,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--duration", type=float, help="s'arrêter après N secondes")
     wireless_options = argparse.ArgumentParser(add_help=False)
     wireless_options.add_argument("--sans-fil", action="store_true",
-                                  help="Pi : accepter un pair sans fil (Mac, autre Pi) appairé, qui prend la "
-                                       "calculatrice quand il se connecte (docs/sans-fil.md)")
+                                  help="Pi : relayer Discussion, Fichiers et Pong vers un pair sans fil appairé")
     wireless_options.add_argument("--port-sans-fil", type=int, default=5560, metavar="PORT",
                                   help="port TCP du sans-fil (5560)")
     wireless_options.add_argument("--bluetooth", action="store_true",
@@ -536,7 +535,9 @@ def build_parser() -> argparse.ArgumentParser:
                  "par défaut), ep0 ou bulk (USB, transport forcé), tcp (simulateur), "
                  "wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en Bluetooth : pisim pair)")
     usb = sub.add_parser("usb", parents=[common, wireless_options, peer_options],
-                         help="avec la vraie calculatrice, en USB (ou à travers le Pi : --link wifi)")
+                         help="ouvrir la console de discussion et de fichiers avec la calculatrice",
+                         description="Ouvre la console de discussion et de fichiers en USB par défaut. "
+                                     "Ajoute --link wifi pour passer par un Pi déjà appairé.")
     usb.add_argument("--link", choices=["usb", "ep0", "bulk", "wifi", "ble"], default="usb", help=LINK_HELP)
     engine_options = argparse.ArgumentParser(add_help=False)
     engine_options.add_argument("--natif", choices=("auto", "oui", "non"), default=None,

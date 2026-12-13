@@ -1,15 +1,26 @@
 #!/bin/bash
 # Compile le simulateur Upsilon macOS et range le résultat (zippé) dans builds/simulator/.
-# Usage : ./scripts/build-simu.sh              (compile, sans envoyer sur GitHub)
-#         ./scripts/build-simu.sh --push       (compile, puis commit + push sur GitHub)
-#         ./scripts/build-simu.sh --run        (compile, puis lance le simulateur)
-#         ./scripts/build-simu.sh --run --push (les options se combinent)
 set -e
+
+usage() {
+  cat <<'HELP'
+Utilisation
+  ./scripts/build-simu.sh [--run] [--push] [--no-push]
+
+Compile le simulateur macOS et l'archive dans builds/simulator/.
+
+  --run        Ouvre le simulateur après la compilation.
+  --push       Enregistre et pousse le résultat sur GitHub.
+  --no-push    Compile localement, comme par défaut.
+  -h, --help   Affiche cette aide.
+HELP
+}
 
 PUSH=0
 RUN=0
 for arg in "$@"; do
   case "$arg" in
+    -h|--help) usage; exit 0 ;;
     --push) PUSH=1 ;;
     --run) RUN=1 ;;
     --no-push) ;;  # ancien comportement, accepté pour compatibilité

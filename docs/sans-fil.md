@@ -18,34 +18,32 @@ calculatrice ──USB──► Pi Zero 2 WH ──Wi-Fi (TCP chiffré)──►
 
 - **Calculatrice** : ne change pas de protocole. Elle voit un hôte NUM Link
   (HELLO, canaux 0 à 3), qu'il soit le Pi ou le Mac à travers le Pi.
-- **Pi** : relais. Il découpe en trames le flux qui vient du pair et les
-  donne à l'USB, et renvoie au pair tel quel ce que la calculatrice écrit.
-  Il ne regarde ni ne modifie les messages. Sans pair connecté, la
-  calculatrice est servie par le Pi lui-même (bibliothèque vidéo,
-  précalcul) : c'est le service `num-link` habituel.
+- **Pi** : le service `num-link` lit le nom de l'application dans la
+  réponse au premier HELLO USB. Pour Discussion, Fichiers et Pong, il
+  transmet les trames entre le pair connecté et la calculatrice. Il sert
+  le catalogue et les vidéos localement.
 - **Pair distant** (Mac, plus tard un autre Pi) : il fait tourner la
   session NUM Link côté hôte, exactement comme `pisim usb` le fait en USB.
-  Tous les outils de pi-sim marchent donc à travers le Pi sans changement :
-  console de discussion, `send`/`get`/`ls`/`rm`, `bench`.
+  Le relais donne accès à la console de discussion, aux fichiers et à
+  Pong, avec les mesures de liaison de `bench`.
 
 Pourquoi relayer les **trames** plutôt que les messages : la calculatrice
-garde une seule session, de bout en bout avec le Mac. Le canal fiable, les
-accusés et le banc mesurent le vrai chemin. Le Pi n'a pas besoin de
-connaître chaque service, et un service ajouté plus tard (requête Internet,
-§7) passe sans toucher au relais.
+garde une seule session, de bout en bout avec le Mac quand l'application
+est relayée. Le canal fiable, les accusés et le banc mesurent le vrai
+chemin. Les trames de l'application relayée gardent leur format NUM Link.
 
 ### Qui a la calculatrice
 
 | Situation | La calculatrice parle à |
 |---|---|
-| aucun pair connecté | Pi (session locale : vidéo, précalcul) |
-| un pair authentifié se connecte | le pair : la session locale du Pi s’efface sans BYE (un BYE fait couper la socket au simulateur et vider le tampon USB à la calculatrice), puis le HELLO du pair remet la session de la calculatrice à zéro |
-| le pair part ou le Wi-Fi coupe (5 s sans nouvelles) | Pi : sa session locale renvoie un HELLO |
-| la calculatrice est débranchée ou rebranchée | le pair l'apprend (événement « calculatrice présente / absente ») et renvoie lui-même son HELLO |
+| aucun pair connecté ou Vidéo ouverte | Pi, avec sa session locale |
+| Discussion, Fichiers ou Pong ouverte avec un pair connecté | Le Pi annonce la présence de la calculatrice au pair, puis le HELLO du pair ouvre sa propre session NUM Link sur le câble existant |
+| le pair part ou le Wi-Fi coupe (5 s sans nouvelles) | Le Pi reprend la liaison si l'application était relayée |
+| la calculatrice quitte l'application relayée | Le pair reste connecté au Pi et attend l'ouverture d'une application relayée |
 
 Un seul pair à la fois : un nouveau pair authentifié remplace l'ancien.
-Pendant que le Mac a la calculatrice, l'app Vidéo attend : la bibliothèque
-reste sur le Pi.
+Une vidéo servie par le Pi continue pendant la connexion ou la déconnexion
+du pair.
 
 ## 2. Transport Wi-Fi
 
@@ -106,8 +104,8 @@ service NUM Link avec deux caractéristiques, une écrite par le Mac
 (écriture sans réponse) et une notifiée par le Pi. Les mêmes
 enregistrements chiffrés que sur TCP y passent, découpés à la taille du MTU.
 La sécurité ne dépend donc pas de l'appairage Bluetooth, qui sert seulement
-à chiffrer le lien radio en plus. Le débit suffit pour Discussion et
-Fichiers, pas pour la vidéo : elle reste servie par le Pi lui-même.
+à chiffrer le lien radio en plus. Le Bluetooth relaie les mêmes apps que
+le Wi-Fi. Le Pi sert la vidéo en USB.
 
 Réalisation (`pisim/ble.py`) :
 
@@ -122,9 +120,9 @@ Réalisation (`pisim/ble.py`) :
   ce qui passe sur TCP (poignée de main et enregistrements chiffrés).
   GATT livre dans l'ordre et sans perte sur une connexion : pas de numéro.
 - Pi : `--sans-fil --bluetooth` (`ble.BlePeripheral`, bibliothèque
-  `bless` sur BlueZ par D-Bus ; compte dans le groupe `bluetooth`), en plus
-  du Wi-Fi : le premier pair qui se connecte prend la calculatrice. Mac :
-  `pisim pair --bluetooth`, `--link ble` (`ble.connect_central`, `bleak`).
+  `bless` sur BlueZ par D-Bus ; compte dans le groupe `bluetooth`). Sur
+  le Mac, utiliser `pisim pair --bluetooth` ou `--link ble`
+  (`ble.connect_central`, `bleak`).
 - Sur le Mac, la première fois, macOS demande l'autorisation Bluetooth pour
   le Terminal ; sans elle, CoreBluetooth ne répond pas et pisim le dit
   (« le Bluetooth du Mac ne répond pas… »).

@@ -21,20 +21,23 @@ Lite 64 bits, Python 3.13).
 
 ## 2. Installer
 
-Depuis le Mac, dans le dossier NUM (rsync n'est pas sur le Pi : la copie
-passe par tar et ssh) :
+Depuis le Mac, dans le dossier NUM, remplace `num@num-pi.local` par ton
+identifiant SSH.
 
 ```sh
-./scripts/deploy-pi.sh num@num-pi.local --installer -- --demarrage-rapide
+./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
 ```
 
-Le script copie `tools/pi-sim` dans `~/NUM/tools/pi-sim` sur le Pi, sans
-caches, venv du Mac, vidéos ni version portable Windows, puis lance
-`sudo sh pi/install-pi.sh` (mot de passe sudo demandé dans le terminal).
-Sans `--installer`, il copie seulement : le service garde son venv.
+Le script installe `rsync` sur le Pi si nécessaire. Il compare le contenu
+des fichiers et copie les nouveaux ou modifiés dans `~/NUM/tools/pi-sim`.
+`--installer` met en place le service au premier lancement, redémarre
+`num-link` après un changement de code et rejoue l'installateur si ses
+fichiers ou les dépendances ont changé. Pour une copie seule, omettre
+`--installer`. Le script laisse les vidéos et le venv du Pi en place.
 `--essai DOSSIER` montre ce qui partirait, sans se connecter.
 
-Pour les mises à jour depuis macOS, lancer `./scripts/deploy-pi.command num@num-pi.local` ou ouvrir ce fichier dans le Finder. Il utilise `--incremental` pour comparer les fichiers par contenu. Un changement du code suffit à redémarrer `num-link`. Un changement des fichiers d'installation ou des dépendances relance l'installateur.
+Pour passer l'option `--demarrage-rapide` à l'installateur, ajoute
+`-- --demarrage-rapide` à la commande.
 
 Sur le Pi, à la main, depuis n'importe quel dossier :
 
@@ -179,13 +182,14 @@ vérifie l'objectif du profil pi : 150 Mo au plus.
 
 ## 7. Sans fil : calculatrice ↔ Pi ↔ Mac
 
-Conception : docs/sans-fil.md. La calculatrice reste branchée au Pi ; le
-service num-link relaie vers le Mac quand un Mac appairé se connecte.
+La calculatrice reste branchée au Pi. Le service `num-link` relaie
+Discussion, Fichiers et Pong vers le Mac appairé. Vidéo utilise la
+bibliothèque du Pi pendant que le Mac reste connecté. [Conception du relais](sans-fil.md)
 
 **1. Copier et installer** (Mac, dossier NUM) :
 
 ```sh
-./scripts/deploy-pi.sh num@num-pi.local --installer
+./scripts/deploy-pi.sh num@num-pi.local --incremental --installer
 ```
 
 **2. Wi-Fi du Pi** (sur le Pi ; le mot de passe n'est jamais dans git) :
@@ -226,6 +230,10 @@ Une fois l'appairage réussi, les connexions suivantes utilisent la clé enregis
 Coupure : pendant `pisim pair`, couper le Wi-Fi du Mac 10 s puis le
 remettre ; la console dit « liaison perdue », puis « connecté » sans rien
 faire. Côté Pi : `journalctl -u num-link -f`.
+
+Avec le Mac connecté au relais, ouvrir **Vidéo** sur la calculatrice et
+lire un film du Pi. En revenant dans **Discussion**, la console du Mac
+reprend la liaison.
 
 **5. Contrôles sur le Pi** (pendant le banc, dans deux terminaux SSH) :
 

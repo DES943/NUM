@@ -16,8 +16,14 @@
 # Exemple : ./scripts/make-videos.sh ~/Downloads/film.mov test --duree 12
 set -e
 
+usage() { sed -n '2,16s/^# \{0,1\}//p' "$0"; }
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+esac
+
 if [ $# -lt 2 ]; then
-  echo "Usage : $0 <vidéo> <nom> [--start 0:30] [--duree 10] [--fps 15] [--rotation 90|-90|180] [--remplir] [--sans-recadrage] [--sans-tramage]"
+  usage
   exit 1
 fi
 

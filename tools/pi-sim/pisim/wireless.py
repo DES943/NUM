@@ -5,9 +5,9 @@ distant (Mac, autre Pi) relié en TCP chiffré (secure.py).
 - PeerServer (Pi) : écoute, annonce _numlink._tcp en mDNS, fait la poignée
   de main (appairage par code ou connexion d'un pair connu) dans un fil.
 - RelayLink (Pi) : la liaison vers la calculatrice, partagée entre la
-  session locale de pi-sim (bibliothèque vidéo) et le pair connecté, qui a
-  la priorité. Elle a l'interface d'une liaison pour la session locale et
-  celle d'une session pour la liaison USB ou TCP qu'elle enveloppe.
+  session locale de pi-sim (bibliothèque vidéo) et le pair connecté pour
+  Discussion, Fichiers et Pong. Elle a l'interface d'une liaison pour la
+  session locale et celle d'une session pour l'USB ou le TCP qu'elle enveloppe.
 - WifiClientLink (Mac) : liaison pour une session pi-sim ordinaire, à
   travers le Pi ; se reconnecte toute seule.
 - discover / Advertiser : mDNS (zeroconf, ou avahi-publish sur le Pi).
@@ -44,6 +44,7 @@ PAIRING_HISTORY = 16        # demandes gardées en mémoire tant que Discussion 
 PAIRING_TIMEOUT = 60.0      # temps pour ouvrir Discussion et saisir le code
 PAIRING_RETRY = 1.0         # délai de renvoi en l'absence de réponse de Discussion
 DISCUSSION_NAME = "NUM"     # HELLO de Discussion ; les autres apps ont leur propre nom
+RELAYED_APPS = {DISCUSSION_NAME, "NUM Fichiers", "NUM Pong"}
 PI_APP = "num-link"         # ~/.config/num-link/sans-fil.json (Pi)
 CLIENT_APP = "pisim"        # ~/.config/pisim/sans-fil.json (Mac)
 
@@ -427,7 +428,7 @@ class PeerServer:
 
 class RelayLink:
     """Liaison vers la calculatrice partagée entre la session locale (pi-sim
-    sur le Pi) et un pair sans fil, qui a la priorité (docs/sans-fil.md §1).
+    sur le Pi) et un pair sans fil pour les applications prévues (docs/sans-fil.md §1).
 
     Pour la liaison enveloppée (inner : USB ou TCP), c'est la « session » :
     feed, link_opened, link_closed, fast_ready. Pour la session locale et la
@@ -438,6 +439,7 @@ class RelayLink:
         self.inner = None
         self.peer = None
         self.calc_up = False
+        self._relaying = False    # le pair possède la session NUM Link de l'app ouverte
         self._decoder = Decoder()
         self._calc_decoder = Decoder()
         self._calc_hello = None
@@ -461,7 +463,7 @@ class RelayLink:
     def feed(self, data: bytes) -> None:
         if self._calc_hello is None or self._notice is not None:
             self._observe_calculator(data)
-        if self.peer is not None:
+        if self._relaying:
             self.peer.send(secure.REC_DATA, bytes(data))
         else:
             self.local.feed(data)
@@ -470,20 +472,19 @@ class RelayLink:
         self.calc_up = True
         self._calc_decoder = Decoder()
         self._calc_hello = None
-        if self.peer is not None:
-            self.peer.send(secure.REC_CALC_UP)
-        else:
-            self.local.link_opened()
+        # Le HELLO local identifie l'application avant tout transfert au pair.
+        self.local.link_opened()
 
     def link_closed(self) -> None:
-        self._forget_calculator()
-        if self.peer is not None:
+        if self._relaying:
             self.peer.send(secure.REC_CALC_DOWN)
         else:
             self.local.link_closed()
+        self._forget_calculator()
 
     def _forget_calculator(self) -> None:
         self.calc_up = False
+        self._relaying = False
         self._calc_hello = None
         self._notice = None
         for request in self._pairings:
@@ -492,11 +493,11 @@ class RelayLink:
     # --- Côté session locale (elle croit parler à la liaison) ---
 
     def send(self, data: bytes) -> None:
-        if self.peer is None and self.inner is not None:
+        if not self._relaying and self.inner is not None:
             self.inner.send(data)
 
     def close_client(self) -> None:
-        if self.peer is None:
+        if not self._relaying:
             self.inner.close_client()
             # La session locale est déjà fermée. Le transport ferme le port
             # sans nous rappeler, mais il faudra reproposer le code à la réouverture.
@@ -506,6 +507,7 @@ class RelayLink:
         if self.peer is not None:
             self.peer.close("pi-sim s'arrête", bye=True)
             self.peer = None
+        self._forget_calculator()
         for extra in self.extra:
             extra.close()
         self.server.close()
@@ -527,7 +529,7 @@ class RelayLink:
     def describe(self) -> str:
         inner = getattr(self.inner, "describe", None)
         text = inner() if inner is not None else "liaison"
-        return text + (f", relayée vers « {self.peer.name} »" if self.peer is not None else "")
+        return text + (f", relayée vers « {self.peer.name} »" if self._relaying else "")
 
     # --- Boucle ---
 
@@ -543,8 +545,16 @@ class RelayLink:
         peer = self.peer
         if peer is None:
             return
+        if (not self._relaying and self.local.connected and self._calc_hello is not None
+                and self._calc_hello.name in RELAYED_APPS):
+            # Le pair ouvrira sa propre session avec HELLO, en gardant l'USB.
+            self.local.link_closed()
+            self._relaying = True
+            self._offer_calculator()
         for kind, data in peer.events():
             if kind == secure.REC_DATA:
+                if not self._relaying:
+                    continue
                 for frame in self._decoder.feed(data):
                     if frame.channel == Channel.CONTROL and frame.type in (
                         Type.BYE, Type.PAIRING_NOTICE, Type.PAIRING_NOTICE_ACK
@@ -600,7 +610,7 @@ class RelayLink:
             return
         if not (hello.capabilities & CAP_PAIRING_NOTICE):
             # Les firmwares précédents reçoivent le code via le chat local.
-            if hello.name == DISCUSSION_NAME and self.peer is None and self.local.connected:
+            if hello.name == DISCUSSION_NAME and self.local.connected:
                 for request in self._pairings:
                     if request.result or not request.shown:
                         if self.local.send_chat(request.message()):
@@ -626,27 +636,24 @@ class RelayLink:
         if self.peer is not None:
             self.peer.close("remplacé par un autre pair", bye=True)
             self.log(f"sans fil : « {self.peer.name} » remplacé par « {connection.name} »")
-        elif self.local.link_open:
-            # La session locale s'efface sans BYE : un BYE ferait couper la
-            # liaison au simulateur (TCP) et vider le tampon USB à la
-            # calculatrice ; le HELLO du pair remet de toute façon sa session
-            # à zéro (docs/sans-fil.md §1)
-            self.local.link_closed()
         self.peer = connection
-        self._decoder = Decoder()
         if connection.transport == "Wi-Fi" and connection.address:
             self.server.store.note(connection.ident, adresse=connection.address[0])
-        self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})"
-                 f" : il a la calculatrice" + ("" if self.calc_up else " dès qu'elle ouvre une app NUM"))
-        if self.calc_up:
-            connection.send(secure.REC_CALC_UP)
+        self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})")
+        if self._relaying:
+            self._offer_calculator()
+
+    def _offer_calculator(self) -> None:
+        self._decoder = Decoder()
+        self.peer.send(secure.REC_CALC_UP)
 
     def _detach(self, reason: str) -> None:
         peer, self.peer = self.peer, None
         if peer is not None:
             peer.close(reason)
-        self.log(f"sans fil : {reason} ; la calculatrice revient à pi-sim")
-        if self.calc_up:
+        self.log(f"sans fil : {reason}")
+        if self._relaying:
+            self._relaying = False
             self.local.link_opened()        # HELLO de la session locale
 
 
@@ -729,7 +736,7 @@ class WifiClientLink:
                 self._reopen_at = None
                 self.session.link_opened()
             elif kind == secure.REC_CALC_DOWN:
-                self._calc_gone("calculatrice débranchée du Pi")
+                self._calc_gone("fin de la liaison avec l'application de la calculatrice")
             elif kind in (secure.REC_BYE, None):
                 self._lost("le Pi a fermé la liaison" if kind == secure.REC_BYE else str(data))
                 return
