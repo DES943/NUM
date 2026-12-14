@@ -1,3 +1,5 @@
 StratesApp = "Jeux du Pi"
 StratesAppCapital = "JEUX DU PI"
 StratesHelp = "Catalogue des jeux installés sur le Pi"
+StratesWaitingTitle = "Jeux du Pi"
+StratesWaitingLine = "Le Pi prépare le catalogue de jeux..."

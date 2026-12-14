@@ -111,6 +111,12 @@ There are **no static C++ constructors on device**: the slot's `start()` (`ion/s
 - History survives closing Discussion (until reset): `Conversations` (`conversations.*`, pure, `test/conversations.cpp`) lives in `App::Snapshot`, one conversation per correspondent (4 × 768-byte packed buffers, ~3.2 KB of RAM; oldest messages dropped first, least recent conversation reused). The key is `Transport::peerName()`: the pair named in MODULE behind the Pi, else the module, else the session's HELLO name (`Session::remoteName()`, « (Wi-Fi) »/« (module) » stripped).
 - To add a new link, implement `Transport` and add a branch in `app.h` and in the Makefile.
 
+### Jeux du Pi (`apps/strates/`, `tools/strates/`)
+
+- Labo > Jeux > Jeux du Pi (`Entry::Strates`, `Icon::Game`, `NeedsModule`: hidden without the module). The Pi renders the game (Strates engine and catalogue in `tools/strates/`) and streams 32×16 tiles on port 23, channel 3; the calculator sends K packets (key mask u32, ack u16, need u8, fps u8; need = full image wanted).
+- `Controller::view()` is `Link::WaitingFrame` (`Link::WaitingView`, `Icon::Game`, « Jeux du Pi » / « Le Pi prépare le catalogue de jeux... » once connected) until the first tile; stream lost for 1.8 s = waiting again. Fullscreen like Vidéo: the notice banner is drawn by `Screen` (`NoticeView`, `Link::BannerNotice` + `BannerReveal`), tiles are clipped below `gameTop()`, and a full image is requested when it leaves.
+- Simulator: `STRATES_KEYS=1` maps the Mac keyboard (WASD, space, E, I…) to calculator keys (`ion/src/simulator/shared/keyboard.cpp`). Capture: `docs/captures/jeux-du-pi-attente.png`.
+
 ### Pong app (`apps/pong/`)
 
 - Channel-3 demo (§8.4): the calculator plays the left paddle and owns ball and score; pi-sim (`python -m pisim pong [--auto] [--link tcp]`, `pisim/pong.py`) plays the right one. Port 16, latest-only on both sides; ÉTAT `0x01` (29 bytes) at 30 Hz, RAQUETTE `0x02` (13 bytes) in reply; each side measures RTT from the echo of its own clock minus the echo's hold time (u16 field).

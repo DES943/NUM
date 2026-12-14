@@ -59,6 +59,7 @@ static NumIcons::Icon EntryIcon(Entry entry) {
     case Entry::Chat: return Icon::Chat;
     case Entry::Files: return Icon::Files;
     case Entry::Pong: return Icon::Game;
+    case Entry::Strates: return Icon::Game;
     case Entry::Video: return Icon::Video;
     case Entry::Diagnostic: return Icon::Pulse;
     case Entry::Hide: return Icon::Hide;
