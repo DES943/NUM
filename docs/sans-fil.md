@@ -226,6 +226,40 @@ Réalisation (`pisim/ble.py`) :
   (15 à 30 ms), pas réglable depuis bleak ni bless. Un Pi d'avant ignore le
   `REC_FLOW` du Mac (comportement d'avant). Débit réel : à mesurer avec
   `pisim bench --link ble` (non mesuré sans le Pi).
+- **Mesures du 14 décembre et réglages (points 26 à 28).** `bench --link ble`
+  sur le vrai Pi : 30 Ko/s vers la calculatrice, fichiers 18-20 Ko/s,
+  latence 62 ms ; calculatrice → Pi 433 trames reçues sur 19 816 ; canal 3
+  31,6 % de pertes seul, 55,6 % pendant un fichier (173 puis 516 trames
+  jetées par la fenêtre de 6). Trois causes, trois corrections :
+  1. *Fenêtre en trames* (27). L'écho du banc envoie 100 trames/s de
+     25 octets ; à ~62 ms d'aller-retour, plus les crédits rendus par
+     paquets de 4, 6 trames en route ne suffisaient pas. La fenêtre se compte
+     maintenant en tranches de 128 octets de trame (`FLOW_UNIT`,
+     `BLE_FAST_WINDOW` = 32 tranches = 4 Ko ; `REC_FLOW` porte la tranche
+     après la fenêtre, un pi-sim d'avant compte en trames) : 32 petites
+     trames ou 6 grosses (comme avant), donc la même file dans la radio au
+     pire. Pong (30 ÉTAT/s de 41 octets et 30 RAQUETTE/s de 25) tient
+     largement : il faudrait plus d'une seconde d'aller-retour pour jeter
+     une trame. **Pong en BLE est réaliste**, avec la raquette d'en face
+     affichée ~100 ms en retard (`PaddleTrack` vise un retard de 30 à
+     150 ms) ; les pics de la radio (> 200 ms) se verront comme de petits
+     sauts. À confirmer : `bench --link ble`, lignes du canal 3.
+  2. *Calculatrice → Pi sans contrôle de flux* (26). La calculatrice
+     envoyait aussi vite que l'USB (~1 Mo/s) et le Pi jetait tout ce qui
+     dépassait la fenêtre. Le banc donne maintenant une fenêtre à la
+     calculatrice (`03` + durée + fenêtre u16, §8.5 du protocole) et
+     accuse ce qu'il reçoit (`05` + trames u32, trous de numérotation
+     compris) : elle n'envoie jamais plus que ce que la radio porte. Seul le
+     banc envoie en masse dans ce sens (Pong et Discussion restent petits).
+  3. *Une écriture GATT à la fois, un paquet par enregistrement* (28). Le
+     Mac attendait la fin de chaque écriture avant de rendre la main à la
+     session, et chaque enregistrement chiffré (crédit, PING, écho) partait
+     seul dans un paquet. `PacketPipe(writer=True)` a maintenant un fil
+     d'envoi qui remplit les paquets (jusqu'à l'ATT MTU − 3) pendant que le
+     précédent part, des deux côtés (Mac et Pi). Le MTU ATT et l'écriture
+     sans réponse étaient déjà au maximum que macOS donne ; l'intervalle de
+     connexion n'est pas réglable. Gain attendu : 2 à 4 fois en débit
+     (intervalle de 15 à 30 ms, 4 à 6 paquets par intervalle) ; à mesurer.
 
 ## 4. Sécurité
 

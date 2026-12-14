@@ -979,8 +979,9 @@ Commandes, du Pi vers la calculatrice, sur le canal 2 :
 |---|---|
 | `01` | remet à zéro les compteurs |
 | `02` | demande un rapport de réception : réponse `82` |
-| `03` + durée u16 (ms, ≤ 60 000) | la calculatrice envoie des trames du canal 3, port 4, de taille MTU, aussi vite que la liaison les prend, pendant cette durée ; puis réponse `83` |
+| `03` + durée u16 (ms, ≤ 60 000) [+ fenêtre u16] | la calculatrice envoie des trames du canal 3, port 4, de taille MTU, aussi vite que la liaison les prend, pendant cette durée ; puis réponse `83`. Avec une fenêtre non nulle (Bluetooth), jamais plus de trames envoyées que le Pi n'en a accusé par `05` |
 | `04` + marche u8 (`1`/`0`) | mode écho : chaque trame reçue sur le canal 3, port 4, est renvoyée telle quelle (par la file du canal 3, donc écrasable) |
+| `05` + trames u32 | accusé de l'envoi à fenêtre : trames reçues depuis le `03`, trous de numérotation compris (une trame perdue ne bloque pas l'envoi). Ignoré au-delà de ce qui est parti |
 
 Réponses, sur le canal 2, port 4, 37 octets : code (1 octet), octets u32,
 trames u32, trous de numérotation u32, trames écrasées u32 (files du canal

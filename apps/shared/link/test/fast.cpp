@@ -208,3 +208,29 @@ QUIZ_CASE(link_fast_bench_echo) {
   size_t length;
   CHECK(!session.receiveFast(&port, buffer, sizeof(buffer), &length));
 }
+
+QUIZ_CASE(link_fast_bench_send_window) {
+  /* Point 26 : en Bluetooth, le Pi donne une fenêtre ; la calculatrice
+   * n'envoie pas plus de trames qu'il n'en a accusé (05), au lieu de 19 816
+   * trames dont 433 arrivaient. */
+  FastLink link;
+  Session session(&link, "NUM");
+  uint64_t now = 1000;
+  connect(&link, &session, now);
+  const uint8_t send[] = {Session::k_benchSend, 0x10, 0x27, 3, 0};    // 10 s, fenêtre 3
+  link.inject(Frame{Channel::Normal, Type::Data, k_flagFirstLast, k_portBench, 0, sizeof(send), send});
+  session.update(now);
+  uint8_t seqs[8], values[8];
+  CHECK(link.takeFast(seqs, values, 8) == 3);
+  session.update(now + 1);
+  CHECK(link.takeFast(seqs, values, 8) == 0);           // rien d'accusé : la calculatrice attend
+  const uint8_t ack[] = {Session::k_benchAck, 2, 0, 0, 0};
+  link.inject(Frame{Channel::Normal, Type::Data, k_flagFirstLast, k_portBench, 1, sizeof(ack), ack});
+  session.update(now + 2);
+  CHECK(link.takeFast(seqs, values, 8) == 2);
+  // Un accusé au-delà de ce qui est parti est ignoré
+  const uint8_t tooMany[] = {Session::k_benchAck, 50, 0, 0, 0};
+  link.inject(Frame{Channel::Normal, Type::Data, k_flagFirstLast, k_portBench, 2, sizeof(tooMany), tooMany});
+  session.update(now + 3);
+  CHECK(link.takeFast(seqs, values, 8) == 0);
+}

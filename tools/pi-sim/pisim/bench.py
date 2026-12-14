@@ -39,6 +39,7 @@ BENCH_SEND = 0x03
 BENCH_REPORT_REPLY = 0x82
 BENCH_SEND_DONE = 0x83
 BENCH_ECHO = 0x04
+BENCH_ACK = 0x05            # trames reçues (et perdues) u32 : envoi de la calculatrice à fenêtre
 ECHO_MARK = 0xEC
 ECHO_PERIOD = 0.01         # 100 trames/s
 
@@ -65,12 +66,26 @@ class Bench:
         self._fast_frames = 0
         self._fast_first = None
         self._fast_last = None
+        self._fast_seq = None
+        self._fast_accounted = 0        # trames reçues + trous de numérotation
+        self._pump_hook = None
 
     # --- Outils ---
 
     def pump(self) -> None:
         self.link.poll()
         self.session.tick()
+        if self._pump_hook is not None:
+            self._pump_hook()
+
+    def download_window(self) -> int:
+        """Point 26 : en Bluetooth, la calculatrice n'envoie pas plus de
+        trames que la fenêtre du canal 3 du Pi (sinon il jetait 97 % d'entre
+        elles : 433 reçues sur 19 816) ; 0 ailleurs (aussi vite que l'USB)."""
+        if getattr(self.link, "transport", None) != "ble":
+            return 0
+        from .wireless import BLE_FAST_WINDOW, FLOW_UNIT, HEADER_SIZE, CRC_SIZE, flow_weight
+        return max(1, BLE_FAST_WINDOW // flow_weight(HEADER_SIZE + self.session.mtu + CRC_SIZE, FLOW_UNIT))
 
     def _wait(self, condition, timeout: float, what: str):
         end = self._clock() + timeout
@@ -111,6 +126,11 @@ class Bench:
         self._fast_last = now
         self._fast_bytes += len(frame.payload)
         self._fast_frames += 1
+        # Trous de numérotation (8 bits) comptés comme accusés : une trame
+        # perdue ne bloque pas l'envoi à fenêtre
+        gap = 0 if self._fast_seq is None else (frame.seq - self._fast_seq - 1) % 256
+        self._fast_seq = frame.seq
+        self._fast_accounted += 1 + gap
 
     def _usb_mark(self):
         stats = getattr(self.link, "stats", None)
@@ -213,20 +233,40 @@ class Bench:
         """Calculatrice -> Pi."""
         self._fast_bytes = self._fast_frames = 0
         self._fast_first = self._fast_last = None
+        self._fast_seq, self._fast_accounted = None, 0
         milliseconds = int(duration * 1000)
+        window = self.download_window()
         self._command(bytes([BENCH_RESET]))
         mark = self._usb_mark()
         start = self._clock()
-        self._command(bytes([BENCH_SEND]) + milliseconds.to_bytes(2, "little"))
-        reply = self._reply(BENCH_SEND_DONE, duration + 10.0)
-        # Les dernières trames peuvent arriver juste après la réponse
-        end = self._clock() + 0.3
-        while self._clock() < end:
-            self.pump()
+        acked = {"count": 0, "at": 0.0}
+
+        def acknowledge():
+            # Accusé dès un tiers de la fenêtre reçu, ou 20 ms après une trame
+            count = self._fast_accounted
+            if count == acked["count"]:
+                return
+            now = self._clock()
+            if count - acked["count"] >= max(1, window // 3) or now - acked["at"] >= 0.02:
+                if self.session.send_normal(PORT_BENCH, bytes([BENCH_ACK]) + count.to_bytes(4, "little")):
+                    acked["count"], acked["at"] = count, now
+        command = bytes([BENCH_SEND]) + milliseconds.to_bytes(2, "little")
+        if window:
+            command += window.to_bytes(2, "little")
+        self._pump_hook = acknowledge if window else None
+        try:
+            self._command(command)
+            reply = self._reply(BENCH_SEND_DONE, duration + 10.0)
+            # Les dernières trames peuvent arriver juste après la réponse
+            end = self._clock() + 0.3
+            while self._clock() < end:
+                self.pump()
+        finally:
+            self._pump_hook = None
         sent, sent_frames = _u32(reply, 1), _u32(reply, 5)
         result = {
             "seconds": duration, "bytes": self._fast_bytes, "frames": self._fast_frames,
-            "sent_bytes": sent, "sent_frames": sent_frames, "mtu": self.session.mtu,
+            "sent_bytes": sent, "sent_frames": sent_frames, "mtu": self.session.mtu, "window": window,
         }
         result.update(self._usb_result(mark, self._clock() - start, reply))
         return result
@@ -477,7 +517,9 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
         before = link.timeouts
         down = bench.download(duration)
         log(f"  {_rate(down)}")
-        log(f"  {down['frames']} trames reçues sur {down['sent_frames']} envoyées")
+        log(f"  {down['frames']} trames reçues sur {down['sent_frames']} envoyées"
+            + (f" (fenêtre de {down['window']} trames : la calculatrice attend les accusés du Mac)"
+               if down.get("window") else ""))
         usb_report(down, log)
         timeouts(before)
 

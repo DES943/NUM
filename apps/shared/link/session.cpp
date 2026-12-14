@@ -123,6 +123,8 @@ void Session::resetBench() {
   m_benchHasLastSeq = false;
   m_benchLastSeq = 0;
   m_benchTxBytes = m_benchTxFrames = 0;
+  m_benchWindow = 0;
+  m_benchAcked = 0;
   m_benchLinkBase = m_link->statistics();
 }
 
@@ -582,12 +584,25 @@ void Session::handleBenchCommand(const uint8_t * data, size_t length) {
         duration = k_benchMaxDurationMs;
       }
       m_benchTxBytes = m_benchTxFrames = 0;
+      /* Fenêtre (u16, facultative) : le Pi accuse ce qu'il a reçu (05) ;
+       * sans elle, aussi vite que la liaison prend les trames */
+      m_benchWindow = length >= 5 ? static_cast<uint16_t>(data[3] | (data[4] << 8)) : 0;
+      m_benchAcked = 0;
       m_benchSending = true;
       m_benchSendUntil = m_now + duration;
       return;
     }
     case k_benchEcho:
       m_benchEcho = length >= 2 && data[1] != 0;
+      return;
+    case k_benchAck:
+      if (length >= 5) {
+        uint32_t acked = static_cast<uint32_t>(data[1]) | (static_cast<uint32_t>(data[2]) << 8) |
+                         (static_cast<uint32_t>(data[3]) << 16) | (static_cast<uint32_t>(data[4]) << 24);
+        if (acked > m_benchAcked && acked <= m_benchTxFrames) {
+          m_benchAcked = acked;
+        }
+      }
       return;
     default:
       return;
@@ -735,7 +750,8 @@ void Session::pumpBench() {
        * contenu ne compte pas : des zéros. */
       static const uint8_t k_zeros[k_mtu] = {};
       // Réserve (§5.0) : le chat et les ACK passent pendant la mesure
-      while (m_link->writeSpace() >= k_headerSize + m_mtu + k_crcSize + k_priorityReserve) {
+      while (m_link->writeSpace() >= k_headerSize + m_mtu + k_crcSize + k_priorityReserve &&
+             (m_benchWindow == 0 || m_benchTxFrames - m_benchAcked < m_benchWindow)) {
         Frame frame = {Channel::Fast, Type::Data, k_flagFirstLast, k_portBench, m_fastTxSeq, m_mtu, k_zeros};
         size_t size = Encode(frame, m_benchFrame, sizeof(m_benchFrame));
         if (size == 0 || !m_link->write(m_benchFrame, size)) {

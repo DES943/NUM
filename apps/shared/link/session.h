@@ -155,6 +155,7 @@ public:
   static constexpr uint8_t k_benchReport = 0x02;
   static constexpr uint8_t k_benchSend = 0x03;
   static constexpr uint8_t k_benchEcho = 0x04;
+  static constexpr uint8_t k_benchAck = 0x05;     // trames reçues u32 (envoi à fenêtre)
   static constexpr uint8_t k_benchReportReply = 0x82;
   static constexpr uint8_t k_benchSendDone = 0x83;
   static constexpr size_t k_benchReplySize = 37;   // §8.5
@@ -305,6 +306,10 @@ private:
   uint64_t m_benchSendUntil;
   uint32_t m_benchTxBytes;
   uint32_t m_benchTxFrames;
+  /* Envoi à fenêtre (point 26 : Bluetooth) : au plus m_benchWindow trames
+   * envoyées que le Pi n'a pas encore accusées ; 0 = sans limite. */
+  uint16_t m_benchWindow;
+  uint32_t m_benchAcked;
   uint8_t m_benchReplyPending;   // 0, ou le code de la réponse à envoyer
   uint8_t m_benchFrame[k_maxFrameSize];
 };
