@@ -468,8 +468,12 @@ toujours la troisième, même si nmcli parle de mot de passe, et le mot de
 passe enregistré n'est alors plus redemandé.
 
 **Historique des incidents (point 23).** `num wifi historique [--jours N]`
-(7 jours par défaut, sans sudo) lit le journal du noyau, de NetworkManager,
-de wpa_supplicant, du gardien et de num-link (`journalctl -o short-iso`) et
+(7 jours par défaut, sans sudo) lit le journal persistant de tous les
+démarrages de la période : noyau (`_TRANSPORT=kernel`, plus `-k`, qui se
+limitait au démarrage en cours) et NetworkManager, wpa_supplicant, gardien
+et num-link (`journalctl -o short-iso`), deux requêtes fusionnées par heure ;
+si l'utilisateur ne voit pas le journal du système, num-wifi se relance
+lui-même par `sudo -n` ; il
 résume chaque incident sur une ligne : date, cause, nombre (incidents de
 même cause à moins de 90 s fusionnés), détail, réparation du gardien
 rattachée. Causes : mot de passe refusé (WRONG_KEY, avec le réseau),

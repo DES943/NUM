@@ -698,3 +698,40 @@ def test_ap_password_chosen_kept_and_applied_when_hosting(nm, capsys, monkeypatc
     assert num_wifi.main(["--json", "mot-de-passe-reseau", "--stdin"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["applique"] and out["mot_de_passe"] == "autre-secret"
+
+
+def test_history_reads_every_boot_and_asks_root_when_needed(monkeypatch):
+    """Point 19 : plus de « -k » (qui limitait au démarrage en cours) ;
+    noyau et services lus à part puis fusionnés ; journal illisible sans
+    droits : num-wifi relancé par sudo."""
+    calls = []
+    kernel = "2026-12-14T08:00:05+0100 pi kernel: brcmfmac: brcmf_escan_timeout: timer expired\n"
+    units = ("2026-12-14T07:59:00+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"Box\" "
+             "auth_failures=1 duration=10 reason=WRONG_KEY\n"
+             "2026-12-14T08:10:00+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-ASSOC-REJECT bssid=02:00:00:00:00:01 "
+             "status_code=16\n")
+    denied = {"on": True}
+
+    class Out:
+        def __init__(self, stdout, stderr=""):
+            self.stdout, self.stderr, self.returncode = stdout, stderr, 0
+
+    def fake_run(argv, timeout=40):
+        calls.append(argv)
+        if argv[0] == "sudo":
+            return Out(json.dumps({"jours": 3, "incidents": [{"cause": "root"}]}))
+        hint = "Hint: You are currently not seeing messages from other users and the system." if denied["on"] else ""
+        if "_TRANSPORT=kernel" in argv:
+            return Out("" if denied["on"] else kernel, hint)
+        return Out("" if denied["on"] else units, hint)
+    monkeypatch.setattr(num_wifi, "_run", fake_run)
+    monkeypatch.setattr(num_wifi, "unique_name", lambda: "NUM-1DF3")
+    monkeypatch.setattr(num_wifi.os, "geteuid", lambda: 1000)
+    assert num_wifi.history(3)["incidents"] == [{"cause": "root"}]
+    assert calls[-1][:3] == ["sudo", "-n", num_wifi.NUM_WIFI_COMMAND] and calls[-1][-2:] == ["--jours", "3"]
+    assert all("-k" not in argv and "-b" not in argv for argv in calls)
+    denied["on"] = False
+    monkeypatch.setattr(num_wifi.os, "geteuid", lambda: 0)
+    result = num_wifi.history(3)
+    causes = [i["cause"] for i in result["incidents"]]
+    assert num_wifi.CAUSE_KEY in causes and num_wifi.CAUSE_REJECT in causes and result["lignes_lues"] == 3

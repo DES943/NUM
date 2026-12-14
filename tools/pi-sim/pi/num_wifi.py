@@ -912,12 +912,45 @@ def summarize_incidents(lines, own_name=None):
     return incidents
 
 
-def history(days=7):
+NUM_WIFI_COMMAND = "/usr/local/sbin/num-wifi"
+HISTORY_UNITS = ("NetworkManager", "wpa_supplicant", "num-wifi-garde", "num-link")
+_JOURNAL_DENIED = ("not seeing messages from other users", "insufficient permissions",
+                   "No journal files were opened")
+
+
+def journal_lines(days):
+    """Lignes (short-iso) du journal persistant sur days jours, tous les
+    démarrages : noyau (brcmfmac) et services Wi-Fi. Deux requêtes fusionnées
+    par heure : « -k » impliquait « -b » (ce démarrage seulement), d'où un
+    historique vide après un redémarrage. (lignes, lisible) : lisible faux
+    si l'utilisateur ne voit pas le journal du système."""
     since = f"-{max(1, int(days))}d"
-    result = _run(["journalctl", "-o", "short-iso", "--no-pager", "--since", since, "-k",
-                   "-u", "NetworkManager", "-u", "wpa_supplicant", "-u", "num-wifi-garde", "-u", "num-link"],
-                  timeout=60)
-    return {"jours": days, "incidents": summarize_incidents(result.stdout.splitlines(), own_name=unique_name())}
+    base = ["journalctl", "-o", "short-iso", "--no-pager", "--since", since]
+    kernel = _run(base + ["_TRANSPORT=kernel"], timeout=60)
+    units = _run(base + [arg for unit in HISTORY_UNITS for arg in ("-u", unit)], timeout=60)
+    lines = []
+    for out in (kernel, units):
+        lines += [line for line in out.stdout.splitlines() if _LINE_TIME.match(line)]
+    stderr = (kernel.stderr or "") + (units.stderr or "")
+    readable = not any(text in stderr for text in _JOURNAL_DENIED)
+    lines.sort(key=lambda line: _LINE_TIME.match(line).group(1))      # stable : l'ordre d'une même seconde reste
+    return lines, readable
+
+
+def history(days=7):
+    lines, readable = journal_lines(days)
+    if not readable and os.geteuid() != 0:
+        # Journal du système illisible sans droits : num-wifi relancé en root (sudoers de num-link)
+        out = _run(["sudo", "-n", NUM_WIFI_COMMAND, "--json", "historique", "--jours", str(int(days))], timeout=120)
+        try:
+            result = json.loads(out.stdout or "{}")
+        except ValueError:
+            result = {}
+        if isinstance(result, dict) and "incidents" in result:
+            return result
+        raise WifiError("journal du système illisible : sudo num-wifi historique")
+    return {"jours": days, "incidents": summarize_incidents(lines, own_name=unique_name()),
+            "lignes_lues": len(lines)}
 
 
 # --- Point d'accès fixé (point 21 : la Livebox faisait basculer le Pi) ---

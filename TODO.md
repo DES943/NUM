@@ -98,7 +98,7 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 
 **E — Wi-Fi**
 - [x] **Mot de passe du réseau du Pi** (18) — fait (`docs/captures/connexions-mot-de-passe*.png`) : Connexions > Module > Changer le mot de passe du réseau : saisie, 8 caractères au moins, confirmation ; `num-wifi mot-de-passe-reseau --stdin` (appliqué si le réseau est allumé). « Partager le réseau » ne tire plus jamais de mot de passe : il reprend toujours celui en place.
-- [ ] **Historique Wi-Fi de plusieurs démarrages** (19)
+- [x] **num wifi historique** (19) — fait, à vérifier sur le Pi : `-k` impliquait `-b` (seulement le démarrage en cours) ; le noyau (`_TRANSPORT=kernel`) et les services sont lus à part sur toute la période, tous démarrages confondus, puis fusionnés ; sans droit de lire le journal du système, num-wifi se relance par `sudo -n` (règle sudoers existante). Le résultat donne aussi `lignes_lues`.
 - [ ] **Bascules de borne dans le bench** (20)
 
 **F — Bluetooth**
