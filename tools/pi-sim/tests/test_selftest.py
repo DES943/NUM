@@ -88,3 +88,68 @@ def test_selftest_option_complet():
     assert build_parser().parse_args(["selftest", "--complet"]).memoire
     assert build_parser().parse_args(["selftest", "--memoire"]).memoire
     assert not build_parser().parse_args(["selftest"]).memoire
+
+
+def _fake_proc(tmp_path, processes):
+    for pid, ppid, cmd in processes:
+        folder = tmp_path / "proc" / str(pid)
+        folder.mkdir(parents=True)
+        (folder / "cmdline").write_bytes(b"\0".join(part.encode() for part in cmd) + b"\0")
+        (folder / "stat").write_text(f"{pid} (python3) S {ppid} {pid} 0 0")
+    return str(tmp_path)
+
+
+def test_find_num_link_and_its_workers(tmp_path):
+    """Point 26 : le service (python -m pisim library) et ses processus de
+    conversion ; jamais le selftest lui-même."""
+    root = _fake_proc(tmp_path, [
+        (1, 0, ["/sbin/init"]),
+        (100, 1, ["/home/pi/NUM/.venv/bin/python", "-m", "pisim", "library", "--profil", "pi"]),
+        (101, 100, ["/home/pi/NUM/.venv/bin/python", "-c", "from multiprocessing.spawn import spawn_main"]),
+        (102, 100, ["/home/pi/NUM/.venv/bin/python", "-c", "from multiprocessing.spawn import spawn_main"]),
+        (200, 1, ["bash"]),
+        (201, 200, ["/home/pi/NUM/.venv/bin/python", "-m", "pisim", "selftest"]),
+    ])
+    found = [pid for pid, _ in selftest.find_num_link(root, me=201)]
+    assert found == [100, 101, 102]
+    assert selftest.find_num_link(str(tmp_path / "rien")) == []
+
+
+def test_num_link_paused_then_resumed(tmp_path, monkeypatch):
+    import signal
+    root = _fake_proc(tmp_path, [
+        (100, 1, ["python", "-m", "pisim", "library"]),
+        (101, 100, ["python", "-c", "worker"]),
+    ])
+    sent, guards, lines = [], [], []
+
+    class Guard:
+        def terminate(self):
+            guards.append("fin")
+    pause = selftest.NumLinkPause(lines.append, root=root, kill=lambda pid, sig: sent.append((pid, sig)),
+                                  spawn=lambda argv: guards.append(argv) or Guard())
+    with pause:
+        assert sent == [(100, signal.SIGSTOP), (101, signal.SIGSTOP)]
+        assert guards[0][-2:] == ["100", "101"]          # la garde relancera ces deux-là
+    assert sent[2:] == [(100, signal.SIGCONT), (101, signal.SIGCONT)]
+    assert guards[-1] == "fin" and "num-link relancé" in lines[-1]
+
+
+def test_guard_resumes_when_the_selftest_dies():
+    """La garde envoie SIGCONT quand son parent n'existe plus."""
+    import signal
+    import subprocess
+    import sys
+    import time
+    if not hasattr(signal, "SIGSTOP"):
+        pytest.skip("pas de SIGSTOP")
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+    try:
+        sleeper.send_signal(signal.SIGSTOP)
+        guard = subprocess.Popen([sys.executable, "-c", selftest.GUARD_CODE, str(parent.pid), str(sleeper.pid)])
+        parent.wait()
+        guard.wait(timeout=5)
+        assert sleeper.poll() is None          # toujours là, et relancé (SIGCONT ne le tue pas)
+    finally:
+        sleeper.kill()

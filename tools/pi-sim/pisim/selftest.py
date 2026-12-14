@@ -56,6 +56,132 @@ class Report:
         self.log(text)
 
 
+# --- num-link pendant le selftest (point 26) ---
+
+def _proc_entries(root="/"):
+    """[(pid, ppid, uid, cmdline)] d'après /proc ; [] hors Linux."""
+    folder = os.path.join(root, "proc")
+    try:
+        names = [n for n in os.listdir(folder) if n.isdigit()]
+    except OSError:
+        return []
+    entries = []
+    for name in names:
+        base = os.path.join(folder, name)
+        try:
+            with open(os.path.join(base, "cmdline"), "rb") as f:
+                cmdline = [part.decode("utf-8", "replace") for part in f.read().split(b"\0") if part]
+            with open(os.path.join(base, "stat"), encoding="ascii", errors="replace") as f:
+                stat = f.read()
+            ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+            uid = os.stat(base).st_uid
+        except (OSError, ValueError, IndexError):
+            continue
+        entries.append((int(name), ppid, uid, cmdline))
+    return entries
+
+
+def find_num_link(root="/", me=None):
+    """Processus du service num-link (python -m pisim library) et leurs
+    descendants (processus de conversion) : [(pid, uid)], le service
+    d'abord ; jamais ce processus-ci ni ses parents."""
+    me = os.getpid() if me is None else me
+    entries = _proc_entries(root)
+    by_pid = {pid: (ppid, uid, cmd) for pid, ppid, uid, cmd in entries}
+    mine = set()
+    pid = me
+    while pid in by_pid and pid not in mine:
+        mine.add(pid)
+        pid = by_pid[pid][0]
+    roots = sorted(pid for pid, (ppid, uid, cmd) in by_pid.items()
+             if pid not in mine and "pisim" in cmd and "library" in cmd and "-m" in cmd)
+    found, todo = [], list(roots)
+    while todo:
+        pid = todo.pop(0)
+        if any(pid == p for p, _ in found):
+            continue
+        found.append((pid, by_pid[pid][1]))
+        todo += sorted(child for child, (ppid, _, _) in by_pid.items() if ppid == pid and child not in mine)
+    return found
+
+
+GUARD_CODE = """import os, signal, sys, time
+parent, pids = int(sys.argv[1]), [int(p) for p in sys.argv[2:]]
+while True:
+    try:
+        os.kill(parent, 0)
+    except OSError:
+        break
+    time.sleep(0.5)
+for pid in pids:
+    try:
+        os.kill(pid, signal.SIGCONT)
+    except OSError:
+        pass
+"""
+
+
+class NumLinkPause:
+    """Met num-link en pause (SIGSTOP, lui et ses processus de conversion)
+    pendant les mesures : il prenait sa part du processeur (320x240 16
+    bits mesuré à 7 i/s au lieu de 16). Un petit processus de garde le
+    relance (SIGCONT) si le selftest meurt sans le faire. Seulement les
+    processus du même compte (ou en root)."""
+
+    def __init__(self, log, root="/", kill=os.kill if hasattr(os, "kill") else None, spawn=None):
+        self.log, self.root, self._kill = log, root, kill
+        self._spawn = spawn
+        self.paused = []
+        self.refused = []
+        self._guard = None
+
+    def __enter__(self):
+        import signal
+        found = find_num_link(self.root)
+        if not found or self._kill is None or not hasattr(signal, "SIGSTOP"):
+            return self
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        allowed = [pid for pid, owner in found if uid == 0 or owner == uid]
+        self.refused = [pid for pid, owner in found if pid not in allowed]
+        if not allowed:
+            return self
+        self._start_guard(allowed)
+        for pid in allowed:
+            try:
+                self._kill(pid, signal.SIGSTOP)
+                self.paused.append(pid)
+            except OSError:
+                self.refused.append(pid)
+        return self
+
+    def _start_guard(self, pids):
+        import subprocess
+        argv = [sys.executable, "-c", GUARD_CODE, str(os.getpid())] + [str(p) for p in pids]
+        spawn = self._spawn or (lambda a: subprocess.Popen(a, start_new_session=True,
+                                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        try:
+            self._guard = spawn(argv)
+        except OSError:
+            self._guard = None
+
+    def __exit__(self, *exc):
+        import signal
+        for pid in self.paused:
+            try:
+                self._kill(pid, signal.SIGCONT)
+            except OSError:
+                pass
+        if self.paused:
+            self.log("num-link relancé (fin de la pause)")
+        guard, self._guard = self._guard, None
+        if guard is not None:
+            try:
+                guard.terminate()
+            except OSError:
+                pass
+        return False
+
+
 def _module(name):
     try:
         return __import__(name)
@@ -601,6 +727,20 @@ def check_bluetooth(report, root="/"):
 def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed=False, memory=False) -> int:
     report = Report(log)
     log("pisim selftest")
+    with NumLinkPause(log) as pause:
+        return _run(report, log, pause, workers, seconds, quick, source, imposed, memory)
+
+
+def _run(report, log, pause, workers, seconds, quick, source, imposed, memory) -> int:
+    if pause.paused:
+        report.title("num-link")
+        report.line(OK, f"num-link tournait : mis en pause pendant les mesures ({len(pause.paused)} processus ; "
+                        "la calculatrice perd le module jusqu'à la fin, puis il reprend)")
+    if pause.refused:
+        report.title("num-link")
+        report.line(SKIP, "attention : num-link tourne et n'a pas pu être mis en pause (autre compte) : "
+                          "mesures de conversion et de mémoire faussées (sudo systemctl stop num-link, "
+                          "ou lancer num selftest avec le compte du service)")
     check_modules(report)
     check_engines(report)
     if quick:

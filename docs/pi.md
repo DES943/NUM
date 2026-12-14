@@ -310,6 +310,18 @@ processus de conversion, tués ensemble) dès que la mémoire disponible passe
 sous 100 Mo, avec une ligne « !! test 1080p interrompu ». Avant, sans swap
 (point 24), il avait rempli la mémoire jusqu'à figer le Pi.
 
+**num-link pendant le selftest (point 26).** Lancé pendant que num-link
+tourne, le selftest mesurait 320x240-16bits à 7,0 i/s (16,3 sur un cœur) :
+num-link et ses processus de conversion prenaient leur part du processeur.
+Le selftest les cherche maintenant (`python -m pisim library` dans `/proc`,
+et leurs descendants) et les met en pause (SIGSTOP) le temps des mesures,
+puis les relance (SIGCONT) ; une ligne « num-link tournait : mis en pause »
+le dit. La calculatrice perd le module pendant ce temps, puis il revient.
+Un petit processus de garde relance num-link si le selftest est tué avant
+la fin. Processus d'un autre compte (selftest lancé avec un autre
+utilisateur, sans root) : pas de pause, une ligne « -- attention : mesures
+faussées ».
+
 ## 7. Sans fil : calculatrice ↔ Pi ↔ Mac
 
 La calculatrice reste branchée au Pi. Le service `num-link` relaie
