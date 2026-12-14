@@ -613,10 +613,15 @@ void Settings::encode(uint8_t * out) const {
   out[4] = delta ? 1 : 0;
   out[5] = static_cast<uint8_t>(dither);
   out[6] = banner ? 1 : 0;
+  out[7] = sound ? 1 : 0;
+  out[8] = volume > 100 ? 100 : volume;
+  uint16_t raw = static_cast<uint16_t>(offset);
+  out[9] = raw & 0xFF;
+  out[10] = raw >> 8;
 }
 
 bool Settings::decode(const uint8_t * data, size_t length) {
-  if (length < k_encodedSize || data[0] != k_version || data[1] > 1 || data[2] > 2 || data[5] > 2) {
+  if (length < k_oldEncodedSize || data[0] != k_version || data[1] > 1 || data[2] > 2 || data[5] > 2) {
     return false;
   }
   bool fpsOk = false;
@@ -632,6 +637,15 @@ bool Settings::decode(const uint8_t * data, size_t length) {
   delta = data[4] != 0;
   dither = static_cast<Dither>(data[5]);
   banner = data[6] != 0;
+  sound = true;
+  volume = 60;
+  offset = 0;
+  if (length >= k_encodedSize) {
+    sound = data[7] != 0;
+    volume = data[8] > 100 ? 100 : data[8];
+    int16_t value = static_cast<int16_t>(data[9] | (data[10] << 8));
+    offset = value < -k_maxOffset ? -k_maxOffset : (value > k_maxOffset ? k_maxOffset : value);
+  }
   return true;
 }
 
@@ -682,6 +696,13 @@ size_t EncodeKeyframeRequest(uint16_t top, uint16_t bottom, uint8_t * out) {
 size_t EncodeSeek(int16_t seconds, uint8_t * out) {
   out[0] = k_seek;
   put16(out + 1, static_cast<uint16_t>(seconds));
+  return 3;
+}
+
+size_t EncodeVolume(uint8_t volume, bool muted, uint8_t * out) {
+  out[0] = k_volume;
+  out[1] = volume > 100 ? 100 : volume;
+  out[2] = muted ? 1 : 0;
   return 3;
 }
 

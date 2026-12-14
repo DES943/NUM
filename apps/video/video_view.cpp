@@ -170,10 +170,11 @@ VideoView::VideoView(const Status * status) :
   m_status(status),
   m_banner(status),
   m_progress(status),
-  m_speed(),
+  m_speed(status),
   m_bannerLines(1),
   m_keptStrip(KDRectZero),
-  m_keptBadge(KDRectZero)
+  m_keptBadge(KDRectZero),
+  m_badgeShown(KDRectZero)
 {
 }
 
@@ -330,18 +331,27 @@ static constexpr KDCoordinate k_speedWidth = 52;
 static constexpr KDCoordinate k_speedHeight = 22;
 static constexpr KDCoordinate k_speedTop = 10;
 
+static constexpr KDCoordinate k_volumeWidth = 112;   // « Volume 100 % », « Muet »
+
 KDRect VideoView::speedFrame() const {
-  if (m_status->mode != Mode::Streaming || !m_status->fast) {
+  if (m_status->mode != Mode::Streaming || !(m_status->fast || m_status->volumeBadge)) {
     return KDRectZero;
   }
-  return KDRect((bounds().width() - k_speedWidth) / 2, k_speedTop, k_speedWidth, k_speedHeight);
+  KDCoordinate width = m_status->fast ? k_speedWidth : k_volumeWidth;
+  return KDRect((bounds().width() - width) / 2, k_speedTop, width, k_speedHeight);
 }
 
 KDRect VideoView::speedVisibilityChanged() {
-  KDRect freed = m_status->fast ? KDRectZero
-    : KDRect((bounds().width() - k_speedWidth) / 2, k_speedTop, k_speedWidth, k_speedHeight);
+  // Badge caché ou rétréci : la bande qu'il couvrait est à redemander au Pi
+  KDRect before = m_badgeShown;
+  KDRect after = speedFrame();
+  m_badgeShown = after;
+  KDRect freed = (!before.isEmpty() && !after.containsRect(before)) ? before : KDRectZero;
   m_keptBadge = freed;
   layoutSubviews();
+  if (!after.isEmpty()) {
+    m_speed.reload();   // nouveau texte (volume)
+  }
   return freed;
 }
 
@@ -352,11 +362,23 @@ void VideoView::SpeedView::drawRect(KDContext * ctx, KDRect rect) const {
   KDCoordinate radius = h / 2;
   /* Pilule : les coins hors de l'arrondi ne sont pas peints (l'image
    * d'avant y reste) ; le reste une seule fois, ligne par ligne */
-  KDColor line[k_speedWidth];
+  KDColor line[k_volumeWidth];
   const KDFont * font = KDFont::SmallFont;
-  KDSize text = font->stringSize("2x");
+  // « 2x ▶▶ », ou le volume (« Volume 60 % », « Muet ») sans triangles
+  char label[20];
+  bool fast = m_status->fast;
+  if (fast) {
+    strlcpy(label, "2x", sizeof(label));
+  } else if (m_status->muted) {
+    strlcpy(label, "Muet", sizeof(label));
+  } else {
+    Text volume;
+    volume.add("Volume ").number(m_status->volume).add(" %");
+    strlcpy(label, volume.text(), sizeof(label));
+  }
+  KDSize text = font->stringSize(label);
   constexpr KDCoordinate triangle = 6;          // largeur d'un triangle ; hauteur 2 × 5 + 1
-  KDCoordinate contentWidth = text.width() + 4 + 2 * triangle + 1;
+  KDCoordinate contentWidth = fast ? text.width() + 4 + 2 * triangle + 1 : text.width();
   KDCoordinate textX = (w - contentWidth) / 2;
   KDCoordinate triX = textX + text.width() + 4;
   KDCoordinate triTop = (h - 11) / 2;
@@ -377,7 +399,7 @@ void VideoView::SpeedView::drawRect(KDContext * ctx, KDRect rect) const {
       line[x] = background;
       // Deux triangles pleins ▶▶
       int ty = y - triTop;
-      if (ty >= 0 && ty < 11) {
+      if (fast && ty >= 0 && ty < 11) {
         int half = ty <= 5 ? ty : 10 - ty;      // largeur du triangle à cette ligne
         int tx = x - triX;
         if ((tx >= 0 && tx <= half) || (tx >= triangle + 1 && tx - triangle - 1 <= half)) {
@@ -389,7 +411,7 @@ void VideoView::SpeedView::drawRect(KDContext * ctx, KDRect rect) const {
       ctx->fillRectWithPixels(KDRect(from, y, to - from, 1), line + from, nullptr);
     }
   }
-  ctx->drawString("2x", KDPoint(textX, (h - text.height()) / 2), font, KDColorWhite, background);
+  ctx->drawString(label, KDPoint(textX, (h - text.height()) / 2), font, KDColorWhite, background);
 }
 
 /* Cercle de chargement (comme YouTube), au centre de l'écran, ou au-dessus
@@ -598,6 +620,9 @@ static const char * settingName(SettingRow row) {
     case SettingRow::Delta: return "Delta";
     case SettingRow::Dither: return "Tramage";
     case SettingRow::Banner: return "Mesures au début";
+    case SettingRow::Sound: return "Son (casque du module)";
+    case SettingRow::Volume: return "Volume de départ";
+    case SettingRow::Offset: return "Décalage du son";
     default: return "Valeurs par défaut";
   }
 }
@@ -614,35 +639,42 @@ static const char * settingHelp(SettingRow row, const Settings * s) {
   switch (row) {
     case SettingRow::Size:
       return s->size == Settings::Size::Full
-        ? "320x240 plein écran : plus net, mais demande 4 fois plus de débit."
+        ? "320x240 plein écran : plus net, 4 fois plus de débit."
         : "160x120 agrandie x2 : fluide, peu de débit.";
     case SettingRow::Colors:
       switch (s->colors) {
         case Settings::Colors::Palette:
-          return "256 couleurs : plus léger, idéal pour les GIF et les dessins animés, moins fidèle.";
+          return "256 couleurs : léger, idéal pour GIF et dessins animés.";
         case Settings::Colors::Yuv:
-          return "YUV 4:2:0 : proche du 16 bits avec 25 % de données en moins, plus de calcul pour la calculatrice.";
+          return "YUV 4:2:0 : comme le 16 bits, 25 % de données en moins.";
         default:
           return "16 bits : couleurs fidèles. Recommandé.";
       }
     case SettingRow::Fps:
-      return "Cadence maximale. Si la liaison ne suit pas, pi-sim saute des images régulièrement.";
+      return "Cadence maximale ; si la liaison ne suit pas, des images sautent.";
     case SettingRow::Delta:
-      return s->delta ? "Delta : n'envoyer que les zones de l'image qui changent. Beaucoup moins de débit."
-                      : "Sans delta : chaque image part en entier. Plus de débit, utile pour comparer.";
+      return s->delta ? "Delta : seules les zones qui changent partent."
+                      : "Sans delta : chaque image part en entier (pour comparer).";
     case SettingRow::Dither:
       if (s->colors != Settings::Colors::Palette) {
         return "Tramage : seulement pour 256 couleurs.";
       }
       switch (s->dither) {
         case Settings::Dither::None: return "Aucun tramage : aplats nets, dégradés en escalier.";
-        case Settings::Dither::Strong: return "Tramage fort : le plus fin, mais le delta n'économise presque plus rien.";
-        default: return "Tramage léger et stable : dégradés plus doux, delta efficace.";
+        case Settings::Dither::Strong: return "Tramage fort : le plus fin, mais le delta ne gagne plus rien.";
+        default: return "Tramage léger : dégradés doux, delta efficace.";
       }
     case SettingRow::Banner:
-      return "Afficher la ligne de mesures au début de la lecture (haut/bas pendant la lecture).";
+      return "Ligne de mesures au début de la lecture (haut/bas pendant la lecture).";
+    case SettingRow::Sound:
+      return s->sound ? "Son sur le casque relié au module (Labo > Connexions > Casque audio)."
+                      : "Vidéos muettes, même avec un casque relié.";
+    case SettingRow::Volume:
+      return "Volume au début ; + et - pendant la lecture, 0 : muet.";
+    case SettingRow::Offset:
+      return "Son en retard sur l'image : augmenter. En avance : diminuer.";
     default:
-      return "OK : 160x120, 16 bits, 15 i/s, delta oui.";
+      return "OK : 160x120, 16 bits, 15 i/s, delta oui, son oui.";
   }
 }
 
@@ -663,7 +695,8 @@ void VideoView::drawSettings(KDContext * ctx, KDRect rect) const {
     SettingRow row = static_cast<SettingRow>(line);
     bool selected = line == m_status->settingSelected;
     KDColor background = selected ? k_selection : k_background;
-    bool enabled = row != SettingRow::Dither || s->colors == Settings::Colors::Palette;
+    bool enabled = (row != SettingRow::Dither || s->colors == Settings::Colors::Palette)
+                   && ((row != SettingRow::Volume && row != SettingRow::Offset) || s->sound);
     Text value;
     switch (row) {
       case SettingRow::Size: value.add(s->size == Settings::Size::Full ? "320x240" : "160x120"); break;
@@ -672,6 +705,16 @@ void VideoView::drawSettings(KDContext * ctx, KDRect rect) const {
       case SettingRow::Delta: value.add(s->delta ? "oui" : "non"); break;
       case SettingRow::Dither: value.add(enabled ? ditherName(s->dither) : "-"); break;
       case SettingRow::Banner: value.add(s->banner ? "oui" : "non"); break;
+      case SettingRow::Sound: value.add(s->sound ? "oui" : "non"); break;
+      case SettingRow::Volume: value.number(s->volume).add(" %"); break;
+      case SettingRow::Offset:
+        if (s->offset > 0) {
+          value.add("+");
+        } else if (s->offset < 0) {
+          value.add("-");
+        }
+        value.number(s->offset < 0 ? -s->offset : s->offset).add(" ms");
+        break;
       default: break;
     }
     Text shown;
@@ -686,10 +729,10 @@ void VideoView::drawSettings(KDContext * ctx, KDRect rect) const {
   }
   KDRect footer(0, k_settingsFooterTop, width, bounds().height() - k_settingsFooterTop);
   if (rect.intersects(footer)) {
-    // Jusqu'à 3 lignes de 16 pixels (test : toutes les explications tiennent)
+    // Deux lignes de 14 pixels (les explications sont écrites pour tenir)
     KDCoordinate y = drawWords(ctx, settingHelp(static_cast<SettingRow>(m_status->settingSelected), s),
-                               KDRect(0, k_settingsFooterTop + 4, width, 48), 12, 16, small, k_dim, k_background, 3);
-    ctx->fillRect(KDRect(0, k_settingsFooterTop, width, 4), k_background);
+                               KDRect(0, k_settingsFooterTop + 1, width, 28), 12, 14, small, k_dim, k_background, 2);
+    ctx->fillRect(KDRect(0, k_settingsFooterTop, width, 1), k_background);
     KDCoordinate bottom = bounds().height();
     if (y < bottom) {
       ctx->fillRect(KDRect(0, y, width, bottom - y), k_background);

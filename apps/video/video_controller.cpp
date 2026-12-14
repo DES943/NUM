@@ -34,7 +34,8 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_scrub(),
   m_scrubKey(Ion::Keyboard::Key::Right),
   m_scrubBaseMs(0),
-  m_spinnerAt(0)
+  m_spinnerAt(0),
+  m_volumeBadgeUntil(0)
 {
   m_status.mode = Mode::Waiting;
   m_status.bannerVisible = true;
@@ -196,6 +197,12 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     updateProgress(now);
     return true;
   }
+  if (event == Ion::Events::Plus || event == Ion::Events::Minus || event == Ion::Events::Zero) {
+    // Volume du casque : + et −, 0 muet ; affiché quelques instants
+    changeVolume(event == Ion::Events::Plus ? k_volumeStep : (event == Ion::Events::Minus ? -k_volumeStep : 0),
+                 event == Ion::Events::Zero, now);
+    return true;
+  }
   if (event == Ion::Events::Back) {
     // Retour à la liste, pas à l'accueil : STOP, puis le bilan
     sendCatalogCommand(k_stop);
@@ -203,6 +210,23 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     return true;
   }
   return false;
+}
+
+void VideoController::changeVolume(int step, bool toggleMute, uint64_t now) {
+  if (toggleMute) {
+    m_status.muted = !m_status.muted;
+  } else {
+    int volume = m_status.volume + step;
+    m_status.volume = volume < 0 ? 0 : (volume > 100 ? 100 : volume);
+    m_status.muted = false;
+  }
+  uint8_t message[3];
+  sendCatalog(message, EncodeVolume(m_status.volume, m_status.muted, message));
+  m_volumeBadgeUntil = now + k_volumeBadgeMs;
+  if (!m_status.volumeBadge || !m_status.fast) {
+    m_status.volumeBadge = true;
+    m_view.speedVisibilityChanged();
+  }
 }
 
 void VideoController::togglePause(uint64_t now) {
@@ -259,6 +283,16 @@ void VideoController::flushSeek(uint64_t now) {
 }
 
 void VideoController::streamingFrame(uint64_t now) {
+  if (m_status.volumeBadge && now >= m_volumeBadgeUntil) {
+    // Badge du volume caché : les tuiles dessous sont redemandées au Pi
+    m_status.volumeBadge = false;
+    KDRect freed = m_view.speedVisibilityChanged();
+    if (!freed.isEmpty()) {
+      uint8_t request[5];
+      size_t requestLength = EncodeKeyframeRequest(freed.y(), freed.y() + freed.height(), request);
+      m_session->sendNormal(k_port, request, requestLength);
+    }
+  }
   // OK tenu ou relâché
   bool down = m_okHold.held() && Ion::Keyboard::scan().keyDown(m_okKey);
   switch (m_okHold.update(now, down)) {
@@ -430,6 +464,28 @@ void VideoController::changeSetting(int direction) {
     case SettingRow::Banner:
       s->banner = !s->banner;
       break;
+    case SettingRow::Sound:
+      s->sound = !s->sound;
+      m_view.reloadRow(static_cast<int>(SettingRow::Volume));
+      m_view.reloadRow(static_cast<int>(SettingRow::Offset));
+      break;
+    case SettingRow::Volume: {
+      if (!s->sound) {
+        return;
+      }
+      int volume = s->volume + direction * k_volumeStep;
+      s->volume = volume < 0 ? 100 : (volume > 100 ? 0 : volume);
+      break;
+    }
+    case SettingRow::Offset: {
+      if (!s->sound) {
+        return;
+      }
+      int offset = s->offset + direction * 20;
+      s->offset = offset < -Settings::k_maxOffset ? -Settings::k_maxOffset
+                : (offset > Settings::k_maxOffset ? Settings::k_maxOffset : offset);
+      break;
+    }
     default:
       if (direction > 0) {
         s->reset();
@@ -694,6 +750,9 @@ void VideoController::startStream(uint64_t now) {
   m_status.progress = ProgressState();
   m_bufferedMs = k_unknownMs;
   m_status.fast = false;
+  m_status.volumeBadge = false;
+  m_status.volume = m_settings->volume;
+  m_status.muted = false;
   m_okHold.cancel();
   m_scrub.cancel();
   m_seekBatch.reset();
@@ -710,6 +769,7 @@ void VideoController::startStream(uint64_t now) {
 void VideoController::endStream(EndReason reason, uint64_t now) {
   m_status.preparing = false;
   m_status.fast = false;
+  m_status.volumeBadge = false;
   m_status.waitingImage = false;
   m_okHold.cancel();
   m_scrub.cancel();

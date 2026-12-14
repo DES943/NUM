@@ -26,6 +26,9 @@ enum class SettingRow : uint8_t {
   Delta,
   Dither,
   Banner,
+  Sound,
+  Volume,
+  Offset,
   Defaults,
   Count
 };
@@ -58,6 +61,9 @@ struct Status {
   bool progressVisible;     // barre de lecture, au-dessus de la ligne de mesures
   ProgressState progress;
   bool fast;                // OK tenu : lecture en 2x, badge « 2x » en haut
+  bool volumeBadge;         // + ou − : badge « Volume n % » en haut, quelques instants
+  uint8_t volume;           // volume en cours (%), envoyé au Pi (VOLUME)
+  bool muted;
   bool waitingImage;        // flux commencé, aucune tuile encore : cercle de chargement
   uint32_t spinnerMs;       // instant de l'animation du cercle
   // Charge de pi-sim (CONSO), pour la ligne de mesures et le bilan
@@ -97,7 +103,7 @@ public:
   static constexpr KDCoordinate k_headerHeight = 30;
   static constexpr KDCoordinate k_rowHeight = 36;        // nom sur une ligne ; +k_nameLineHeight sur deux
   static constexpr KDCoordinate k_nameLineHeight = 17;
-  static constexpr KDCoordinate k_settingRowHeight = 22;
+  static constexpr KDCoordinate k_settingRowHeight = 18;
   static constexpr int k_visibleRows = 5;
   static constexpr KDCoordinate k_footerTop = k_headerHeight + k_visibleRows * k_rowHeight;
   static constexpr KDCoordinate k_settingsFooterTop = k_headerHeight + k_settingRows * k_settingRowHeight;
@@ -145,8 +151,11 @@ private:
 
   class SpeedView : public View {
   public:
-    SpeedView() : View() {}
+    SpeedView(const Status * status) : View(), m_status(status) {}
     void drawRect(KDContext * ctx, KDRect rect) const override;
+    void reload() { markRectAsDirty(bounds()); }
+  private:
+    const Status * m_status;
   };
 
   class ProgressView : public View {
@@ -192,6 +201,7 @@ private:
   int m_bannerLines;             // ne diminue pas pendant un flux (rien ne clignote)
   mutable KDRect m_keptStrip;    // bande de la barre cachée : pas repeinte en noir
   mutable KDRect m_keptBadge;    // badge « 2x » caché : pareil
+  KDRect m_badgeShown;           // cadre du badge affiché (2x ou volume)
 };
 
 }

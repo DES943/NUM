@@ -359,18 +359,28 @@ QUIZ_CASE(video_settings) {
   s.delta = false;
   s.banner = false;
   quiz_assert(s.format() == static_cast<uint8_t>(Format::FullPalette));
-  // LIRE avec réglages : nom, 0, puis 7 octets
+  s.sound = true;
+  s.volume = 40;
+  s.offset = -120;
+  // LIRE avec réglages : nom, 0, puis 11 octets
   uint8_t out[64];
   size_t n = EncodePlay("chat", out, sizeof(out), &s);
   quiz_assert(n == 1 + 4 + 1 + Settings::k_encodedSize);
   quiz_assert(out[0] == k_play && memcmp(out + 1, "chat", 4) == 0 && out[5] == 0);
-  const uint8_t expected[] = {1, 1, 1, 30, 0, 2, 0};
+  const uint8_t expected[] = {1, 1, 1, 30, 0, 2, 0, 1, 40, 0x88, 0xFF};
   quiz_assert(memcmp(out + 6, expected, sizeof(expected)) == 0);
   Settings back;
   back.reset();
   quiz_assert(back.decode(out + 6, Settings::k_encodedSize));
   quiz_assert(back.size == s.size && back.colors == s.colors && back.fps == 30 && !back.delta);
   quiz_assert(back.dither == Settings::Dither::Strong && !back.banner);
+  quiz_assert(back.sound && back.volume == 40 && back.offset == -120);
+  // Ancien format (7 octets) : son par défaut
+  quiz_assert(back.decode(out + 6, Settings::k_oldEncodedSize));
+  quiz_assert(back.sound && back.volume == 60 && back.offset == 0);
+  // VOLUME : commande, volume borné, muet
+  uint8_t volume[3];
+  quiz_assert(EncodeVolume(130, true, volume) == 3 && volume[0] == k_volume && volume[1] == 100 && volume[2] == 1);
   // Valeurs impossibles refusées
   uint8_t bad[] = {1, 0, 3, 15, 1, 0, 1};
   quiz_assert(!back.decode(bad, sizeof(bad)));
@@ -378,7 +388,7 @@ QUIZ_CASE(video_settings) {
   quiz_assert(!back.decode(bad, sizeof(bad)));
   // Nom trop long : coupé, les réglages restent entiers
   n = EncodePlay("un nom bien trop long pour le message", out, 20, &s);
-  quiz_assert(n == 20 && out[12] == 0 && out[13] == 1);
+  quiz_assert(n == 20 && out[8] == 0 && out[9] == 1);
   // Sans réglages (ancien pi-sim) : le nom seul
   quiz_assert(EncodePlay("chat", out, sizeof(out)) == 5);
 }
