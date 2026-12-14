@@ -76,26 +76,51 @@ void TitleBarView::layoutSubviews(bool force) {
    * letters, they seem to be slightly above when they are perfectly centered
    * (because their glyph never cross the baseline). To avoid this effect, we
    * translate the frame of the title downwards.*/
-  m_titleView.setFrame(KDRect(0, 2, bounds().width(), bounds().height()-2), force);
-  m_preferenceView.setFrame(KDRect(Metric::TitleBarExternHorizontalMargin, 0, m_preferenceView.minimalSizeForOptimalDisplay().width(), bounds().height()), force);
+  KDCoordinate width = bounds().width();
+  KDCoordinate height = bounds().height();
+  KDCoordinate prefWidth = m_preferenceView.minimalSizeForOptimalDisplay().width();
+  m_preferenceView.setFrame(KDRect(Metric::TitleBarExternHorizontalMargin, 0, prefWidth, height), force);
   KDSize batterySize = m_batteryView.minimalSizeForOptimalDisplay();
-  m_batteryView.setFrame(KDRect(bounds().width() - batterySize.width() - Metric::TitleBarExternHorizontalMargin, (bounds().height()- batterySize.height())/2, batterySize), force);
+  KDCoordinate batteryLeft = width - batterySize.width() - Metric::TitleBarExternHorizontalMargin;
+  m_batteryView.setFrame(KDRect(batteryLeft, (height - batterySize.height())/2, batterySize), force);
+  /* NUM : petites icônes du module collées en haut, contre la batterie ;
+   * shift/alpha passe à leur gauche */
+  KDCoordinate iconsWidth = m_numStatusView.iconsWidth();
+  KDCoordinate iconsRight = batteryLeft - (iconsWidth > 0 ? 3 : 0);
+  KDCoordinate iconsLeft = iconsRight - iconsWidth;
   KDSize shiftAlphaLockSize = m_shiftAlphaLockView.minimalSizeForOptimalDisplay();
-  KDCoordinate alphaLeft = bounds().width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width();
-  m_shiftAlphaLockView.setFrame(KDRect(alphaLeft, (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
-  /* NUM : icônes du module à gauche de shift/alpha ; avec un bandeau, la
-   * vue couvre aussi le titre et les préférences (cachés) */
-  KDCoordinate right = alphaLeft - 2;
+  KDCoordinate alphaRight = iconsWidth > 0 ? iconsLeft - 2 : batteryLeft - k_alphaRightMargin;
+  KDCoordinate alphaLeft = alphaRight - shiftAlphaLockSize.width();
+  m_shiftAlphaLockView.setFrame(KDRect(alphaLeft, (height - shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
   if (m_numStatusView.hasBanner()) {
-    // Le bandeau prend aussi la place des préférences (sym/deg), cachées
+    // Le bandeau prend la place du titre et des préférences (sym/deg), cachés
     KDCoordinate left = Metric::TitleBarExternHorizontalMargin;
     m_titleView.setFrame(KDRectZero, force);
     m_preferenceView.setFrame(KDRectZero, force);
-    m_numStatusView.setFrame(KDRect(left, 0, right - left, bounds().height()), force);
-  } else {
-    KDCoordinate width = m_numStatusView.iconsWidth();
-    m_numStatusView.setFrame(KDRect(right - width, 0, width, bounds().height()), force);
+    m_numStatusView.setFrame(KDRect(left, 0, iconsRight - left, height), force);
+    return;
   }
+  m_numStatusView.setFrame(KDRect(iconsLeft, 0, iconsWidth, height), force);
+  /* Titre centré sur l'écran s'il tient entre les préférences et ce qui est
+   * à droite (shift/alpha, icônes) ; sinon centré dans la place libre, et
+   * jamais recouvert. (Il est descendu de 2 pixels : les majuscules ne
+   * descendent jamais sous la ligne de base et paraîtraient trop hautes.) */
+  KDCoordinate freeLeft = Metric::TitleBarExternHorizontalMargin + prefWidth + 4;
+  KDCoordinate freeRight = (iconsWidth > 0 ? alphaLeft : batteryLeft) - 4;
+  KDCoordinate titleWidth = m_titleView.minimalSizeForOptimalDisplay().width();
+  KDCoordinate titleLeft = (width - titleWidth) / 2;
+  if (titleLeft < freeLeft || titleLeft + titleWidth > freeRight) {
+    titleLeft = freeLeft + (freeRight - freeLeft - titleWidth) / 2;
+    if (titleLeft < freeLeft) {
+      titleLeft = freeLeft;
+    }
+  }
+  /* Le cadre reste toute la largeur (son fond comble les vides entre les
+   * vues) : seul le texte se déplace */
+  KDCoordinate room = width - titleWidth;
+  float align = room > 0 ? titleLeft / static_cast<float>(room) : 0.5f;
+  m_titleView.setAlignment(align < 0.0f ? 0.0f : (align > 1.0f ? 1.0f : align), 0.5f);
+  m_titleView.setFrame(KDRect(0, 2, width, height - 2), force);
 }
 
 void TitleBarView::refreshPreferences() {

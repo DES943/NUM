@@ -5,7 +5,104 @@
 
 using NumIcons::Icon;
 
-static constexpr KDCoordinate k_iconGap = 3;
+static constexpr KDCoordinate k_iconGap = 2;
+static constexpr KDCoordinate k_miniSize = 9;   // hauteur des mini-icônes
+static constexpr KDCoordinate k_top = 2;        // collées en haut
+
+/* Mini-icônes de la barre du haut (9 lignes, bit 10 = colonne de gauche,
+ * largeur propre à chacune) : plus petites que NumIcons (14), pour laisser
+ * toute la place au titre */
+enum class Mini : uint8_t { Usb, Wifi, Hotspot, Bluetooth, Peer, Nearby };
+
+struct MiniBitmap {
+  uint8_t width;
+  uint16_t rows[k_miniSize];
+};
+
+static constexpr MiniBitmap k_minis[] = {
+  // Usb : une prise
+  {7, {0b00100100000, 0b00100100000, 0b01111110000, 0b01111110000, 0b01111110000,
+       0b00111100000, 0b00011000000, 0b00011000000, 0b00011000000}},
+  // Wifi : barres dessinées à part (DrawMiniBars)
+  {11, {0, 0, 0, 0, 0, 0, 0, 0, 0}},
+  // Hotspot : une antenne qui émet
+  {9, {0b01000001000, 0b10010100100, 0b10100010100, 0b10101010100, 0b10010100100,
+       0b01000001000, 0b00001000000, 0b00001000000, 0b00011100000}},
+  // Bluetooth
+  {6, {0b00100000000, 0b00110000000, 0b10101000000, 0b01110000000, 0b00100000000,
+       0b01110000000, 0b10101000000, 0b00110000000, 0b00100000000}},
+  // Peer : deux maillons
+  {10, {0, 0b01110011100, 0b10001100010, 0b10010010010, 0b10010010010,
+        0b10001100010, 0b01110011100, 0, 0}},
+  // Nearby : une carte (le Pi)
+  {9, {0b01010101000, 0b11111111100, 0b10000000100, 0b10110000100, 0b10110000100,
+       0b10000000100, 0b10000000100, 0b11111111100, 0b01010101000}},
+};
+
+static constexpr int k_maxIcons = 3;
+
+/* Icônes montrées, de gauche à droite : le moyen de liaison du module
+ * (USB seul, Wi-Fi avec son signal, réseau du Pi), le Bluetooth, puis le
+ * pair relié ou, à défaut, un module à portée */
+static int IconsFor(const NumStatus & s, Mini icons[k_maxIcons]) {
+  int n = 0;
+  if (!s.session) {
+    icons[n++] = Mini::Usb;
+    return n;
+  }
+  if (s.flags & Link::k_moduleWifi) {
+    icons[n++] = Mini::Wifi;
+  } else if (s.flags & Link::k_moduleHotspot) {
+    icons[n++] = Mini::Hotspot;
+  } else {
+    icons[n++] = Mini::Usb;
+  }
+  if (s.flags & Link::k_moduleBluetooth) {
+    icons[n++] = Mini::Bluetooth;
+  }
+  if (s.flags & Link::k_modulePeer) {
+    icons[n++] = Mini::Peer;
+  } else if (s.flags & Link::k_moduleNearby) {
+    icons[n++] = Mini::Nearby;
+  }
+  return n;
+}
+
+static KDCoordinate MiniWidth(Mini icon) {
+  return k_minis[static_cast<int>(icon)].width;
+}
+
+/* Une icône en une seule écriture (chaque pixel une fois, avec son fond) */
+static void DrawMini(KDContext * ctx, Mini icon, KDPoint origin, KDColor color, KDColor background) {
+  const MiniBitmap & bitmap = k_minis[static_cast<int>(icon)];
+  KDColor pixels[11 * k_miniSize];
+  for (int row = 0; row < k_miniSize; row++) {
+    for (int column = 0; column < bitmap.width; column++) {
+      bool on = bitmap.rows[row] & (1 << (10 - column));
+      pixels[row * bitmap.width + column] = on ? color : background;
+    }
+  }
+  ctx->fillRectWithPixels(KDRect(origin, bitmap.width, k_miniSize), pixels, nullptr);
+}
+
+/* Quatre barres de signal de 2 pixels (hauteurs 3, 5, 7, 9), pleines selon
+ * le signal, pâles sinon */
+static void DrawMiniBars(KDContext * ctx, KDPoint origin, uint8_t percent, KDColor color, KDColor empty, KDColor background) {
+  int full = NumIcons::BarsFor(percent);
+  KDColor pixels[11 * k_miniSize];
+  for (int row = 0; row < k_miniSize; row++) {
+    for (int column = 0; column < 11; column++) {
+      int bar = column / 3;
+      int height = 3 + 2 * bar;
+      KDColor c = background;
+      if (column % 3 != 2 && row >= k_miniSize - height) {
+        c = bar < full ? color : empty;
+      }
+      pixels[row * 11 + column] = c;
+    }
+  }
+  ctx->fillRectWithPixels(KDRect(origin, 11, k_miniSize), pixels, nullptr);
+}
 
 NumStatusView::NumStatusView() :
   View(),
@@ -27,61 +124,39 @@ bool NumStatusView::setStatus(const NumStatus & status) {
   return !same;
 }
 
-/* Icônes montrées, de gauche à droite : le moyen de liaison du module
- * (USB seul, Wi-Fi avec son signal, réseau du Pi), le Bluetooth, puis le
- * pair relié ou, à défaut, un module à portée */
-static int IconsFor(const NumStatus & s, Icon icons[4]) {
-  int n = 0;
-  if (!s.session) {
-    icons[n++] = Icon::Usb;
-    return n;
-  }
-  if (s.flags & Link::k_moduleWifi) {
-    icons[n++] = Icon::Wifi;          // dessinée en barres de signal
-  } else if (s.flags & Link::k_moduleHotspot) {
-    icons[n++] = Icon::Share;
-  } else {
-    icons[n++] = Icon::Usb;
-  }
-  if (s.flags & Link::k_moduleBluetooth) {
-    icons[n++] = Icon::Bluetooth;
-  }
-  if (s.flags & Link::k_modulePeer) {
-    icons[n++] = Icon::Link;
-  } else if (s.flags & Link::k_moduleNearby) {
-    icons[n++] = Icon::Board;
-  }
-  return n;
-}
-
 KDCoordinate NumStatusView::iconsWidth() const {
   if (!m_status.visible) {
     return 0;
   }
-  Icon icons[4];
+  Mini icons[k_maxIcons];
   int n = IconsFor(m_status, icons);
-  return n * (NumIcons::k_size + k_iconGap);
+  KDCoordinate width = 0;
+  for (int i = 0; i < n; i++) {
+    width += MiniWidth(icons[i]) + k_iconGap;
+  }
+  return width;
 }
 
 void NumStatusView::drawIcons(KDContext * ctx, KDCoordinate right) const {
   KDColor background = Palette::Toolbar;
   KDColor color = Palette::ToolbarText;
   KDColor dim = KDColor::blend(color, background, 110);
-  Icon icons[4];
+  Mini icons[k_maxIcons];
   int n = IconsFor(m_status, icons);
-  KDCoordinate y = (bounds().height() - NumIcons::k_size) / 2;
-  KDCoordinate x = right - n * (NumIcons::k_size + k_iconGap);
-  ctx->fillRect(KDRect(x, 0, right - x, y), background);
-  ctx->fillRect(KDRect(x, y + NumIcons::k_size, right - x, bounds().height() - y - NumIcons::k_size), background);
+  KDCoordinate x = right - iconsWidth();
+  KDCoordinate height = bounds().height();
+  ctx->fillRect(KDRect(x, 0, right - x, k_top), background);
+  ctx->fillRect(KDRect(x, k_top + k_miniSize, right - x, height - k_top - k_miniSize), background);
   for (int i = 0; i < n; i++) {
-    KDPoint origin(x + i * (NumIcons::k_size + k_iconGap), y);
-    if (icons[i] == Icon::Wifi) {
-      NumIcons::DrawBars(ctx, KDPoint(origin.x() - 1, origin.y()), m_status.signal, color, dim, background);
-      ctx->fillRect(KDRect(origin.x() - 1 + NumIcons::k_barsWidth, y, NumIcons::k_size + k_iconGap - NumIcons::k_barsWidth + 1, NumIcons::k_size), background);
+    KDPoint origin(x, k_top);
+    if (icons[i] == Mini::Wifi) {
+      DrawMiniBars(ctx, origin, m_status.signal, color, dim, background);
     } else {
-      NumIcons::Draw(ctx, icons[i], origin, 1, m_status.session ? color : dim, background);
-      ctx->fillRect(KDRect(origin.x() + NumIcons::k_size, y, k_iconGap, NumIcons::k_size), background);
+      DrawMini(ctx, icons[i], origin, m_status.session ? color : dim, background);
     }
+    x += MiniWidth(icons[i]);
+    ctx->fillRect(KDRect(x, k_top, k_iconGap, k_miniSize), background);
+    x += k_iconGap;
   }
 }
 
