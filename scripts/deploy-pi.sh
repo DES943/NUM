@@ -28,14 +28,16 @@
 # Pas copiés : __pycache__, *.pyc, *.so, .pytest_cache, .DS_Store, .venv (le
 # venv du Mac ne marche pas sur le Pi : install-pi.sh en fait un), vidéos,
 # caches (pisim/native/build, .precalc), *.numv, la version portable
-# Windows (dist/). Un fichier VERSION (commit) est ajouté. Le venv, le
-# module natif, les vidéos et les réglages restent.
+# Windows (dist/). Un fichier VERSION (commit) et le manifeste des fichiers
+# copiés sont ajoutés. Le venv, le module natif, les vidéos et les réglages
+# restent ; un fichier retiré du dépôt est effacé du Pi (manifeste précédent,
+# pi/retires.txt).
 #
 # Rien ne part ailleurs que sur le Pi ; rien n'est poussé.
 
 set -eu
 
-usage() { sed -n '2,34p' "$0"; }
+usage() { sed -n '2,36p' "$0"; }
 
 TARGET=""
 INSTALL=1
@@ -99,7 +101,7 @@ fi
 
 # Archive sans métadonnées macOS (COPYFILE_DISABLE : pas de fichiers ._*,
 # --no-xattrs : pas d'en-têtes que le tar du Pi signale)
-archive() {
+pack() {
     COPYFILE_DISABLE=1 tar -C "$SRC" -czf - --no-xattrs \
         --exclude '__pycache__' --exclude '*.pyc' --exclude '*.so' --exclude '*.dylib' --exclude '*.dll' \
         --exclude '.pytest_cache' --exclude '.DS_Store' --exclude '._*' \
@@ -107,8 +109,32 @@ archive() {
         --exclude '.precalc' --exclude '.cache' --exclude '*.numv' --exclude '*.numv.part' \
         --exclude '*.mp4' --exclude '*.mkv' --exclude '*.mov' --exclude '*.webm' --exclude '*.avi' \
         --exclude './NUM-Link-Portable*' \
-        . -C "$VERSION_DIR" VERSION
+        . "$@"
 }
+# Manifeste (point 28) : la liste exacte des fichiers copiés. Sur le Pi, un
+# fichier de l'ancien manifeste absent du nouveau a été retiré du dépôt : il
+# est effacé (rien d'autre : vidéos, caches, venv ne sont dans aucun manifeste)
+pack | tar -tzf - | sed -e 's#^\./##' -e '/\/$/d' -e '/^\.$/d' -e '/^$/d' | LC_ALL=C sort \
+    > "$VERSION_DIR/.num-deploy-manifest"
+archive() { pack -C "$VERSION_DIR" VERSION .num-deploy-manifest; }
+
+# Sur le Pi, après la copie : fichiers retirés du dépôt (différence des
+# manifestes, et pi/retires.txt pour les Pi copiés avant le manifeste).
+# Jamais un chemin absolu ni avec « .. », jamais un dossier.
+REMOTE_CLEANUP='cd "$1" || exit 0
+gone=""
+if [ -f .num-deploy-manifest.old ] && [ -f .num-deploy-manifest ]; then
+    gone=$(LC_ALL=C sort -u .num-deploy-manifest.old | LC_ALL=C comm -23 - .num-deploy-manifest)
+fi
+retired=""
+[ -f pi/retires.txt ] && retired=$(sed -e "/^#/d" -e "/^[[:space:]]*$/d" pi/retires.txt)
+printf "%s\n%s\n" "$gone" "$retired" | while IFS= read -r f; do
+    case "$f" in ""|/*|*..*) continue ;; esac
+    if [ -f "$f" ] || [ -L "$f" ]; then
+        rm -f -- "$f" && echo "retiré du Pi (plus dans le dépôt) : $f"
+    fi
+done
+rm -f .num-deploy-manifest.old'
 
 # Sur le Pi : anciens .py retirés, puis l'archive décompressée
 REMOTE_UNPACK='set -e
@@ -117,12 +143,14 @@ cd "$1"
 for d in pisim tests; do
     [ -d "$d" ] && find "$d" -path "$d/native/build" -prune -o -name "*.py" -type f -exec rm -f {} +
 done
+[ -f .num-deploy-manifest ] && cp .num-deploy-manifest .num-deploy-manifest.old
 tar -xzf - -C .
-echo "pi-sim copié dans $(pwd)"'
+echo "pi-sim copié dans $(pwd)"
+sh -c "$2" sh "$(pwd)"'
 
 if [ -n "$TRIAL" ]; then
     mkdir -p "$TRIAL"
-    archive | sh -c "$REMOTE_UNPACK" sh "$TRIAL"
+    archive | sh -c "$REMOTE_UNPACK" sh "$TRIAL" "$REMOTE_CLEANUP"
     echo "essai : rien n'est parti sur le Pi ; contenu dans $TRIAL"
     exit 0
 fi
@@ -182,7 +210,7 @@ if [ "$INCREMENTAL" = 1 ]; then
 
     action=""
     if [ "$INSTALL" = 1 ] && [ "$RESTART_ONLY" = 1 ]; then
-        if [ -n "$(sync_files --dry-run | grep -v '^VERSION$' || true)" ]; then action=restart; fi
+        if [ -n "$(sync_files --dry-run | grep -v -e '^VERSION$' -e '^\.num-deploy-manifest$' || true)" ]; then action=restart; fi
     elif [ "$INSTALL" = 1 ]; then
         # install-pi.sh à chaque fois : idempotent, rapide quand rien ne
         # manque, et il finit par le résumé (selftest si demandé). Marqueur sur le
@@ -191,7 +219,9 @@ if [ "$INCREMENTAL" = 1 ]; then
         ssh_pi "$TARGET" "printf '%s\n' install > $pending"
     fi
 
-    updated=$(sync_files | grep -v '^VERSION$' || true)
+    ssh_pi "$TARGET" "cd $remote_dir && { [ ! -f .num-deploy-manifest ] || cp .num-deploy-manifest .num-deploy-manifest.old; }"
+    updated=$(sync_files | grep -v -e '^VERSION$' -e '^\.num-deploy-manifest$' || true)
+    ssh_pi "$TARGET" sh -c "$(shell_arg "$REMOTE_CLEANUP")" sh "$remote_dir"
     remember "$TARGET"
     if [ -z "$updated" ]; then
         echo "Tous les fichiers sont déjà à jour."
@@ -215,7 +245,7 @@ fi
 SIZE=$(archive | wc -c | tr -d ' ')
 echo "copie de tools/pi-sim vers $TARGET:$DEST ($((SIZE / 1024)) Ko compressés)"
 # Le chemin passe en argument du sh distant (espaces, ~ non développé)
-archive | ssh "$TARGET" sh -c "$(shell_arg "$REMOTE_UNPACK")" sh "$(shell_arg "$DEST")"
+archive | ssh "$TARGET" sh -c "$(shell_arg "$REMOTE_UNPACK")" sh "$(shell_arg "$DEST")" "$(shell_arg "$REMOTE_CLEANUP")"
 
 if [ "$INSTALL" = 1 ]; then
     echo "installation sur le Pi (sudo sh pi/install-pi.sh $*)"

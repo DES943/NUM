@@ -31,7 +31,13 @@ Depuis le Mac, dans le dossier NUM :
 La commande fait tout, et peut être relancée autant de fois que voulu :
 1. copie incrémentale (rsync, contenu comparé) de `tools/` dans
    `~/NUM/tools`, avec un fichier `VERSION` (hash git + date) ; vidéos et
-   venv du Pi laissés en place ;
+   venv du Pi laissés en place. Un fichier retiré du dépôt est effacé du Pi
+   (point 28) : la copie laisse un manifeste (`.num-deploy-manifest`, la
+   liste exacte des fichiers copiés) et la suivante efface ce qui était dans
+   l'ancien et n'est plus dans le nouveau, plus les chemins de
+   `pi/retires.txt` (Pi copiés avant le manifeste : les trois échantillons
+   retirés). Rien d'autre n'est touché (vidéos, caches, venv, fichiers
+   ajoutés à la main) ;
 2. `install-pi.sh` à chaque fois (il ne refait que ce qui manque ou a
    changé), puis redémarrage de `num-link` ;
 3. un **Résumé** clair (ok / à voir) en fin de sortie ; `selftest`

@@ -193,3 +193,29 @@ esac''',
     assert "pi-sim prêt (USB ouvert) : 12.35 s depuis le noyau = 7.39 s depuis systemd" in out
     assert "Vrai temps depuis la mise sous tension : 14.3 à 15.3 s" in out
     assert "  12.34 s  liaison ouverte" in out
+
+
+def test_deploy_removes_files_retired_from_the_repo(tmp_path):
+    """Point 28 : deploy-pi.sh efface sur le Pi les fichiers retirés du
+    dépôt (manifeste précédent, pi/retires.txt), jamais les vidéos ni ce
+    qui n'a jamais été copié."""
+    import subprocess
+    root = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+    pi = tmp_path / "pi"
+    (pi / "samples").mkdir(parents=True)
+    (pi / "videos").mkdir()
+    (pi / "pisim").mkdir()
+    (pi / "samples" / "test-160x120-256c.gif").write_text("ancien")
+    (pi / "pisim" / "retire.txt").write_text("ancien")
+    (pi / "pisim" / "a-moi.txt").write_text("jamais copié")
+    (pi / "videos" / "film.mp4").write_text("film")
+    (pi / ".num-deploy-manifest").write_text("pisim/retire.txt\nsamples/test.gif\n../dehors\n")
+    out = subprocess.run(["sh", os.path.join(root, "scripts", "deploy-pi.sh"), "--essai", str(pi)],
+                         capture_output=True, text=True, check=True).stdout
+    assert "retiré du Pi (plus dans le dépôt) : pisim/retire.txt" in out
+    assert not (pi / "samples" / "test-160x120-256c.gif").exists()
+    assert (pi / "samples" / "test.gif").exists() and (pi / "videos" / "film.mp4").exists()
+    assert (pi / "pisim" / "a-moi.txt").exists()
+    manifest = (pi / ".num-deploy-manifest").read_text().splitlines()
+    assert "pisim/__main__.py" in manifest and "samples/test.gif" in manifest
+    assert not (pi / ".num-deploy-manifest.old").exists()

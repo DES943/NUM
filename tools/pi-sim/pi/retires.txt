@@ -1,0 +1,7 @@
+# Fichiers retirés du dépôt : deploy-pi.sh les efface sur le Pi s'ils y sont
+# encore (chemins relatifs à tools/pi-sim). Les retraits suivants sont aussi
+# trouvés seuls, par différence avec le manifeste de la copie précédente
+# (.num-deploy-manifest) ; cette liste sert aux Pi copiés avant le manifeste.
+samples/test-160x120-16bits.png
+samples/test-160x120-256c.gif
+samples/test-320x240-256c.gif
