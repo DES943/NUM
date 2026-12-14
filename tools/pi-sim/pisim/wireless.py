@@ -26,7 +26,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from . import secure
-from .frame import LARGE_MTU, Channel, Decoder, Frame, Type, encode
+from .frame import CRC_SIZE, HEADER_SIZE, LARGE_MTU, Channel, Decoder, Frame, Type, encode
 from .session import CAP_MODULE, CAP_NOTIFY, CAP_PAIRING_NOTICE, ROLE_CALCULATOR, Hello
 
 SERVICE_TYPE = "_numlink._tcp.local."
@@ -57,8 +57,43 @@ FAST_WINDOW = 48            # 24 Ko en route : ~1 Mo/s possible avec 20 ms d'all
 # (Pi -> Mac) : le Mac annonce sa fenêtre (REC_FLOW) et rend un crédit par
 # trame du canal 3 reçue ; au-delà, le Pi jette les plus anciennes (canal 3 :
 # la plus récente compte), au lieu d'empiler des notifications sans fin.
-BLE_FAST_WINDOW = 6
+# Point 27 : la fenêtre se compte en tranches de FLOW_UNIT octets de trame,
+# plus en trames. Avec 6 trames, l'écho du banc (100 trames de 25 octets par
+# seconde, ~62 ms d'aller-retour) remplissait déjà la fenêtre : 31,6 % de
+# pertes, 55,6 % pendant un fichier. 32 tranches = 4 Ko : 6 grosses trames
+# comme avant (même file dans la radio), mais 32 petites.
+FLOW_UNIT = 128
+BLE_FAST_WINDOW = 32        # tranches de FLOW_UNIT octets (REC_FLOW : fenêtre u16, tranche u16)
 CREDIT_BATCH = 4            # crédits rendus par paquets (ou toutes les CREDIT_DELAY s)
+
+
+def flow_weight(size: int, unit: int) -> int:
+    """Crédits d'une trame de size octets (en-tête et CRC compris) : 1 sans
+    tranche (pair d'avant : fenêtre en trames), sinon ceil(size / unit)."""
+    return 1 if not unit else max(1, -(-size // unit))
+
+
+def frame_size(frame) -> int:
+    return HEADER_SIZE + len(frame.payload) + CRC_SIZE
+
+
+def flow_message(window: int, unit: int = 0) -> bytes:
+    """REC_FLOW : fenêtre u16, puis tranche u16 (absente : fenêtre en trames ;
+    un pi-sim d'avant lit seulement la fenêtre)."""
+    return window.to_bytes(2, "little") + (unit.to_bytes(2, "little") if unit else b"")
+
+
+def parse_flow(data: bytes):
+    """(fenêtre, tranche) d'un REC_FLOW."""
+    window = max(1, int.from_bytes(data[:2], "little"))
+    unit = int.from_bytes(data[2:4], "little") if len(data) >= 4 else 0
+    return window, unit
+
+
+def flow_room(outstanding: int, window: int, weight: int) -> bool:
+    """La trame tient dans la fenêtre (toujours une, même grosse, si rien
+    n'est en route)."""
+    return outstanding == 0 or outstanding + weight <= window
 CREDIT_DELAY = 0.005
 # Canal 3 en UDP (Wi-Fi) : petites trames seulement (Pong, écho du banc) ;
 # les grosses (débit, vidéo) restent en TCP avec leurs crédits
@@ -675,7 +710,9 @@ class RelayLink:
         # Sens calculatrice -> pair : fenêtre annoncée par le pair (REC_FLOW ;
         # None : pair d'avant, sans contrôle de flux) et trames en route
         self._down_window = None
+        self._down_unit = 0
         self._down_outstanding = 0
+        self._flow_unit = 0                 # tranche des crédits rendus au pair (0 : en trames)
         self.dropped_down = 0
         self.relayed_fast = 0
         self.extra = []                     # à fermer avec le relais (ble.BluetoothSwitch)
@@ -730,10 +767,11 @@ class RelayLink:
         for frame in self._up_decoder.feed(data):
             raw = encode(frame)
             if frame.channel == Channel.FAST and self._down_window is not None:
-                if self._down_outstanding >= self._down_window:
+                weight = flow_weight(len(raw), self._down_unit)
+                if not flow_room(self._down_outstanding, self._down_window, weight):
                     self.dropped_down += 1
                     continue
-                self._down_outstanding += 1
+                self._down_outstanding += weight
             if udp and frame.channel == Channel.FAST and len(frame.payload) <= UDP_FAST_MAX:
                 if stream:
                     peer.send(secure.REC_DATA, bytes(stream))
@@ -877,7 +915,7 @@ class RelayLink:
                         if frame.channel == Channel.FAST:
                             self._hold_fast(frame, credit=False)
             elif kind == secure.REC_FLOW and len(data) >= 2:
-                self._down_window = max(1, int.from_bytes(data[:2], "little"))
+                self._down_window, self._down_unit = parse_flow(data)
                 self._down_outstanding = 0
             elif kind == secure.REC_CREDIT and len(data) >= 2:
                 self._down_outstanding = max(0, self._down_outstanding - int.from_bytes(data[:2], "little"))
@@ -895,6 +933,7 @@ class RelayLink:
         """credit : trame venue en TCP (le pair attend son crédit) ; celles
         venues en UDP n'en consomment pas (un datagramme peut se perdre).
         Les petites trames passent devant les grosses."""
+        credit = flow_weight(frame_size(frame), self._flow_unit) if credit else 0
         if len(frame.payload) <= UDP_FAST_MAX:
             self._fast_urgent.append((frame, credit))
             while len(self._fast_urgent) > FAST_WAITING * 2:
@@ -1032,11 +1071,16 @@ class RelayLink:
         self._fast_urgent.clear()
         self._credits = 0
         self._down_window = None
+        self._down_unit = 0
         self._down_outstanding = 0
         # Ce pair n'envoie pas plus de FAST_WINDOW trames du canal 3 d'avance
-        # (BLE_FAST_WINDOW en Bluetooth)
-        window = BLE_FAST_WINDOW if connection.transport == "Bluetooth" else FAST_WINDOW
-        connection.send(secure.REC_FLOW, window.to_bytes(2, "little"))
+        # (en Bluetooth : BLE_FAST_WINDOW tranches de FLOW_UNIT octets)
+        if connection.transport == "Bluetooth":
+            self._flow_unit = FLOW_UNIT
+            connection.send(secure.REC_FLOW, flow_message(BLE_FAST_WINDOW, FLOW_UNIT))
+        else:
+            self._flow_unit = 0
+            connection.send(secure.REC_FLOW, flow_message(FAST_WINDOW))
         self.server.offer_udp(connection)
         if connection.transport == "Wi-Fi" and connection.address:
             self.server.store.note(connection.ident, adresse=connection.address[0])
@@ -1113,6 +1157,7 @@ class WifiClientLink:
         # Canal 3 : trames envoyées dont le Pi n'a pas encore rendu le crédit
         # (None : Pi d'avant, sans contrôle de flux)
         self.flow_window = None
+        self.flow_unit = 0
         self.fast_outstanding = 0
         # Bluetooth : le Mac limite aussi ce que le Pi lui envoie sur le canal 3
         self._down_decoder = None
@@ -1132,7 +1177,7 @@ class WifiClientLink:
                 if self.conn.datagram(D_FRAME, bytes(data)):
                     return
             if self.flow_window is not None and fast:
-                self.fast_outstanding += 1
+                self.fast_outstanding += flow_weight(len(data), self.flow_unit)
             self.conn.send(secure.REC_DATA, bytes(data))
 
     def fast_ready(self) -> bool:
@@ -1176,6 +1221,7 @@ class WifiClientLink:
             self.peer_name = connection.name
             self.connections += 1
             self.flow_window = None
+            self.flow_unit = 0
             self.fast_outstanding = 0
             self._udp_logged = False
             self._down_decoder = None
@@ -1183,7 +1229,7 @@ class WifiClientLink:
             if self.transport == "ble":
                 # Fenêtre du sens Pi -> Mac ; un Pi d'avant ignore ce message
                 self._down_decoder = Decoder(LARGE_MTU)
-                connection.send(secure.REC_FLOW, BLE_FAST_WINDOW.to_bytes(2, "little"))
+                connection.send(secure.REC_FLOW, flow_message(BLE_FAST_WINDOW, FLOW_UNIT))
             where = "" if self.transport == "ble" else f" ({connection.address[0]}:{connection.address[1]})"
             self._log(f"{self.label} : connecté à « {connection.name} »{where}")
         connection = self.conn
@@ -1200,7 +1246,8 @@ class WifiClientLink:
         for kind, data in connection.events():
             if kind == secure.REC_DATA:
                 if self._down_decoder is not None:
-                    self._down_credits += sum(1 for f in self._down_decoder.feed(data) if f.channel == Channel.FAST)
+                    self._down_credits += sum(flow_weight(frame_size(f), FLOW_UNIT)
+                                              for f in self._down_decoder.feed(data) if f.channel == Channel.FAST)
                 if self.calc_up:
                     self.session.feed(data)
             elif kind == KIND_DATAGRAM:
@@ -1215,7 +1262,7 @@ class WifiClientLink:
             elif kind == secure.REC_CALC_DOWN:
                 self._calc_gone("fin de la liaison avec l'application de la calculatrice")
             elif kind == secure.REC_FLOW and len(data) >= 2:
-                self.flow_window = max(1, int.from_bytes(data[:2], "little"))
+                self.flow_window, self.flow_unit = parse_flow(data)
             elif kind == secure.REC_CREDIT and len(data) >= 2:
                 self.fast_outstanding = max(0, self.fast_outstanding - int.from_bytes(data[:2], "little"))
             elif kind in (secure.REC_BYE, None):

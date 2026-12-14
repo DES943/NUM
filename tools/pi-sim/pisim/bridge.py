@@ -82,6 +82,7 @@ class LocalClientLink:
         self.session, self.peer, self._log = session, peer, log
         self.calc_up = False
         self.flow_window = None
+        self.flow_unit = 0
         self.fast_outstanding = 0
         self.always_active = False
         session.fast_ready = self.fast_ready
@@ -89,7 +90,8 @@ class LocalClientLink:
     def send(self, data: bytes) -> None:
         if self.calc_up and not self.peer.closed:
             if self.flow_window is not None and data[:2] == b"NM" and len(data) > 3 and data[3] == 3:
-                self.fast_outstanding += 1
+                from .wireless import flow_weight
+                self.fast_outstanding += flow_weight(len(data), self.flow_unit)
             self.peer.to_relay.append((secure.REC_DATA, bytes(data)))
 
     def fast_ready(self) -> bool:
@@ -124,7 +126,8 @@ class LocalClientLink:
                     self.calc_up = False
                     self.session.link_closed()
             elif kind == secure.REC_FLOW and len(data) >= 2:
-                self.flow_window = max(1, int.from_bytes(data[:2], "little"))
+                from .wireless import parse_flow
+                self.flow_window, self.flow_unit = parse_flow(data)
             elif kind == secure.REC_CREDIT and len(data) >= 2:
                 self.fast_outstanding = max(0, self.fast_outstanding - int.from_bytes(data[:2], "little"))
             elif kind is None:

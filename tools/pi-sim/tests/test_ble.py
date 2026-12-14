@@ -695,6 +695,37 @@ def test_ble_flow_control_both_ways_under_load(setup):
     setup.until(lambda: "toujours là" in setup.calc.chat)
 
 
+def test_ble_window_counts_bytes_not_frames(setup):
+    """Point 27 : la fenêtre du canal 3 en Bluetooth se compte en octets.
+    30 petites trames (écho du banc, Pong) passent d'un coup ; de grosses
+    trames de 512 octets, 6 seulement, comme avant."""
+    from pisim.frame import Channel, Frame, Type, encode
+    _pair(setup)
+    setup.until(lambda: setup.relay._down_window == wireless.BLE_FAST_WINDOW)
+    assert setup.relay._down_unit == wireless.FLOW_UNIT
+    relay = setup.relay
+
+    def burst(count, size):
+        before = relay.dropped_down
+        relay.feed(b"".join(encode(Frame(Channel.FAST, Type.DATA, 3, 4, n, bytes(size))) for n in range(count)))
+        return relay.dropped_down - before
+
+    assert burst(30, 13) == 0
+    setup.until(lambda: relay._down_outstanding == 0)          # le Mac rend les crédits
+    assert burst(10, 512) == 4
+    setup.until(lambda: relay._down_outstanding == 0)
+    assert setup.mac_session.connected
+
+
+def test_flow_helpers():
+    assert wireless.flow_weight(25, 0) == 1 and wireless.flow_weight(25, 128) == 1
+    assert wireless.flow_weight(524, 128) == 5 and wireless.flow_weight(128, 128) == 1
+    assert wireless.parse_flow(wireless.flow_message(48)) == (48, 0)            # Wi-Fi : en trames
+    assert wireless.parse_flow(wireless.flow_message(32, 128)) == (32, 128)
+    assert wireless.flow_room(0, 32, 40)                                       # une grosse passe toujours seule
+    assert wireless.flow_room(27, 32, 5) and not wireless.flow_room(28, 32, 5)
+
+
 def test_renamed_pi_updates_the_remembered_pair(setup):
     """Point 3 : le Pi renommé (NUM-2423 -> NUM-5B12) garde son identifiant ;
     le Mac met à jour le nom mémorisé à la reconnexion."""

@@ -49,7 +49,7 @@ REC_CALC_DOWN = 3           # calculatrice absente
 REC_BYE = 4
 # Contrôle de flux du canal 3 à travers le relais (P2). Un pair d'avant
 # ignore ces enregistrements : sans REC_FLOW, le Mac envoie comme avant.
-REC_FLOW = 5                # Pi -> pair : crédits actifs, fenêtre u16 (trames du canal 3)
+REC_FLOW = 5                # crédits actifs : fenêtre u16 (trames du canal 3) [+ tranche u16 : fenêtre en tranches d'octets]
 REC_CREDIT = 6              # Pi -> pair : u16 trames du canal 3 parties vers l'USB (ou jetées)
 REC_UDP = 7                 # chaque sens : « je sais faire UDP » (sur le port TCP de la liaison)
 
