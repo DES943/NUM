@@ -123,3 +123,15 @@ def test_notify_ready(monkeypatch):
         server.close()
         os.unlink(path)
         os.rmdir(folder)
+
+
+def test_selftest_only_on_request():
+    """Point 25 : pas de selftest par défaut ; --selftest l'ajoute,
+    --sans-selftest reste accepté."""
+    import re
+    script = _read("install-pi.sh")
+    assert re.search(r"^SELFTEST=0$", script, re.M)
+    assert "--selftest) SELFTEST=1" in script and "--sans-selftest) SELFTEST=0" in script
+    deploy = open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts", "deploy-pi.sh"),
+                  encoding="utf-8").read()
+    assert "-- --selftest" in deploy

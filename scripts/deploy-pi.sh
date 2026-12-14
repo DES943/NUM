@@ -6,7 +6,8 @@
 # copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync), puis lance
 # sur le Pi pi/install-pi.sh : paquets, venv, module natif, udev, service,
 # journal persistant, avahi en IPv4, nom unique NUM-xxxx, commandes num et
-# num-wifi, nettoyage de l'ancienne ~/pi-sim, selftest et résumé. Relancer
+# num-wifi, nettoyage de l'ancienne ~/pi-sim et résumé (selftest seulement
+# avec « -- --selftest » : quelques minutes de plus). Relancer
 # ne refait que ce qui a changé. Le mot de passe sudo du Pi est demandé dans
 # ce terminal. Sans adresse : le dernier Pi utilisé (retenu dans
 # ~/.config/num-link/deploy-cible ; suivi quand le Pi prend le nom num-xxxx).
@@ -21,7 +22,7 @@
 #   --essai DOSSIER   ne se connecte pas : décompresse ici, dans DOSSIER, ce
 #                     qui partirait sur le Pi (pour vérifier la liste)
 #   -- …              options passées à install-pi.sh (--demarrage-rapide,
-#                     --garder-nom-hote, --sans-selftest…)
+#                     --garder-nom-hote, --selftest…)
 #   --installer, --incremental : anciens noms, acceptés (c'est le défaut)
 #
 # Pas copiés : __pycache__, *.pyc, *.so, .pytest_cache, .DS_Store, .venv (le
@@ -34,7 +35,7 @@
 
 set -eu
 
-usage() { sed -n '2,33p' "$0"; }
+usage() { sed -n '2,34p' "$0"; }
 
 TARGET=""
 INSTALL=1
@@ -184,7 +185,7 @@ if [ "$INCREMENTAL" = 1 ]; then
         if [ -n "$(sync_files --dry-run | grep -v '^VERSION$' || true)" ]; then action=restart; fi
     elif [ "$INSTALL" = 1 ]; then
         # install-pi.sh à chaque fois : idempotent, rapide quand rien ne
-        # manque, et il finit par le selftest et le résumé. Marqueur sur le
+        # manque, et il finit par le résumé (selftest si demandé). Marqueur sur le
         # Pi : une installation interrompue est reprise la fois suivante
         action=install
         ssh_pi "$TARGET" "printf '%s\n' install > $pending"

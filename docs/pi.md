@@ -34,7 +34,9 @@ La commande fait tout, et peut être relancée autant de fois que voulu :
    venv du Pi laissés en place ;
 2. `install-pi.sh` à chaque fois (il ne refait que ce qui manque ou a
    changé), puis redémarrage de `num-link` ;
-3. `selftest` et un **Résumé** clair (ok / à voir) en fin de sortie.
+3. un **Résumé** clair (ok / à voir) en fin de sortie ; `selftest`
+   (quelques minutes) seulement avec `./scripts/deploy-pi.sh -- --selftest`,
+   sinon à tout moment sur le Pi avec `num selftest`.
 
 Le Pi prend un nom unique **NUM-xxxx** (4 derniers chiffres hexadécimaux
 du numéro de série, gardé dans `/etc/num-link/nom`) : nom d'hôte
@@ -46,7 +48,8 @@ conserve le nom d'hôte actuel.
 Options : `--copie-seule` (aucune installation), `--complet` (recopie
 tout), `--essai DOSSIER` (montre ce qui partirait, sans se connecter) ;
 après `--`, les options d'`install-pi.sh` : `--demarrage-rapide`,
-`--sans-selftest`, `--garder-nom-hote`, `--videos DOSSIER`.
+`--selftest`, `--garder-nom-hote`, `--videos DOSSIER` (`--sans-selftest`,
+l'ancien nom du défaut, reste accepté).
 
 Sur le Pi, à la main (même effet) :
 

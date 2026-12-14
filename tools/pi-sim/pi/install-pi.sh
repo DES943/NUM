@@ -4,7 +4,7 @@
 # module natif compilé d'avance, règle udev, service systemd lancé au boot,
 # nom unique NUM-xxxx (nom d'hôte num-xxxx.local, annonce mDNS, réseau du
 # Pi), commandes num et num-wifi, journal persistant, avahi en IPv4,
-# nettoyage de l'ancienne installation ~/pi-sim, selftest et résumé.
+# nettoyage de l'ancienne installation ~/pi-sim et résumé (selftest avec --selftest).
 # Idempotent : relancé, il ne refait que ce qui manque ou a changé.
 #
 #   sudo sh NUM/tools/pi-sim/pi/install-pi.sh [options]
@@ -23,7 +23,9 @@
 #   --demarrage-normal  retire ces réglages
 #   --sans-service      tout sauf le service (essais à la main)
 #   --garder-nom-hote   ne pas renommer la machine en num-xxxx
-#   --sans-selftest     pas de vérification à la fin
+#   --selftest          lancer pisim selftest à la fin (quelques minutes ; pas
+#                       par défaut : num selftest le lance à tout moment)
+#   --sans-selftest     ancien nom du défaut, accepté
 #
 # Rien n'est fait sur la calculatrice. Aide sur le Pi : num
 
@@ -41,7 +43,7 @@ VIDEOS=""
 FAST_BOOT=0
 SERVICE=1
 KEEP_HOSTNAME=0
-SELFTEST=1
+SELFTEST=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -51,6 +53,7 @@ while [ $# -gt 0 ]; do
         --demarrage-normal) FAST_BOOT=undo; shift ;;
         --sans-service) SERVICE=0; shift ;;
         --garder-nom-hote) KEEP_HOSTNAME=1; shift ;;
+        --selftest) SELFTEST=1; shift ;;
         --sans-selftest) SELFTEST=0; shift ;;
         -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "option inconnue : $1" >&2; exit 2 ;;
@@ -504,7 +507,7 @@ EOF
     systemctl restart num-link.service
 fi
 
-SELFTEST_TEXT="non lancé (--sans-selftest)"
+SELFTEST_TEXT="non lancé (num selftest, ou deploy-pi.sh -- --selftest)"
 if [ "$SELFTEST" = 1 ]; then
     say "Vérification (pisim selftest)"
     LOG=$(mktemp)
