@@ -20,7 +20,7 @@ ifeq ($(shell printf '%s' '$(NUM_LABO_CODE)' | grep -Ex '[0-9]{4}'),)
 $(error NUM_LABO_CODE doit faire 4 chiffres)
 endif
 # OMEGA_USERNAME ?= N/A
-EPSILON_APPS ?= calculation graph code statistics solver elements regression settings external labo chat files pong video wireless
+EPSILON_APPS ?= calculation graph code statistics solver elements regression settings external labo chat files pong video wireless strates
 SUBMODULES_APPS =
 EPSILON_I18N ?= fr
 EPSILON_COUNTRIES ?= WW CA DE ES FR GB IT NL PT US

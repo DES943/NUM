@@ -4,6 +4,12 @@
 
 Projet perso à deux : une version modifiée d'**Upsilon** pour la calculatrice **NumWorks N0110**, avec à terme un module matériel qui permet aux calculatrices de communiquer entre elles et d'accéder au Wi-Fi.
 
+## Jeux du Pi et Strates
+
+Cette branche ajoute **Labo → Jeux → Jeux du Pi** sur la N0110. Le Raspberry Pi exécute Strates, un jeu de construction et de survie en 3D pour un ou deux joueurs. La calculatrice reçoit les images et transmet les touches via NUM Link.
+
+Le [guide du jeu](tools/strates/README.md) décrit l’installation par SSH, les commandes, les mondes enregistrés et le mode coopératif. Le [firmware du slot A](builds/device/slotA/epsilon.A.bin) est destiné aux N0110 équipées du bootloader Upsilon. Vérifie le modèle et sauvegarde tes données avant de flasher.
+
 ---
 
 ## 1. À quoi sert ce projet

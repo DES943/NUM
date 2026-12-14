@@ -295,6 +295,7 @@ void LaboController::open(Entry entry) {
   switch (entry) {
     case Entry::Chat: app = I18n::Message::ChatApp; break;
     case Entry::Files: app = I18n::Message::FilesApp; break;
+    case Entry::Strates: app = I18n::Message::StratesApp; break;
     case Entry::Pong: app = I18n::Message::PongApp; break;
     case Entry::Video: app = I18n::Message::VideoApp; break;
     case Entry::WirelessNetworks:
