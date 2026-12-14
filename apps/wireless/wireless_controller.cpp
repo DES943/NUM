@@ -495,8 +495,21 @@ int WirelessController::listRows() const {
   return m_entryCount + (listHasRefreshRow() ? 1 : 0);
 }
 
+bool WirelessController::loading() const {
+  if (!m_session->isConnected()) {
+    return false;
+  }
+  if (m_mode == Mode::Audio) {
+    return !m_audio.valid;
+  }
+  return (m_mode == Mode::Home || m_mode == Mode::ModuleMenu) && !m_status.valid;
+}
+
 int WirelessController::items(Item * out) const {
   int n = 0;
+  if (loading()) {
+    return 0;                    // valeurs du Pi pas encore arrivées : rien de faux à l'écran
+  }
   bool linked = m_status.valid && (m_status.flags & k_statusLinked);
   if (m_mode == Mode::ModuleMenu) {
     out[n++] = Item::PiState;
@@ -523,11 +536,17 @@ int WirelessController::items(Item * out) const {
     if (m_audio.valid && (m_audio.name[0] != 0 || m_audio.last[0] != 0)) {
       out[n++] = Item::AudioForget;
     }
-    out[n++] = Item::AudioVolume;
+    // Réglages par casque : seulement s'il y a un casque (connecté ou dernier)
+    bool headset = m_audio.valid && ((m_audio.flags & k_audioConnected) || m_audio.last[0] != 0);
+    if (headset) {
+      out[n++] = Item::AudioVolume;
+    }
     if (m_audio.valid && (m_audio.flags & k_audioConnected)) {
       out[n++] = Item::AudioCalibrate;
     }
-    out[n++] = Item::AudioOffset;
+    if (headset) {
+      out[n++] = Item::AudioOffset;
+    }
     return n;
   }
   if (linked) {
@@ -790,6 +809,10 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
     case Mode::Audio: {
       Item list[k_maxItems];
       int count = items(list);
+      if (count == 0 && (ok || event == Ion::Events::Up || event == Ion::Events::Down
+                         || event == Ion::Events::Left || event == Ion::Events::Right)) {
+        return true;             // chargement : rien à choisir encore
+      }
       if (event == Ion::Events::Up || event == Ion::Events::Down) {
         int next = m_selection + (event == Ion::Events::Down ? 1 : -1);
         if (next >= 0 && next < count) {
@@ -1343,6 +1366,13 @@ static NumIcons::Icon BusyIcon(uint8_t request) {
 }
 
 void WirelessController::render() {
+  if (m_mode == Mode::Home || m_mode == Mode::ModuleMenu || m_mode == Mode::Audio) {
+    Item list[k_maxItems];
+    int count = items(list);
+    if (count > 0 && m_selection >= count) {
+      m_selection = count - 1;   // une action a disparu (casque oublié…)
+    }
+  }
   m_activityFirst = -1;
   renderScreen();
   m_view.setActivity(m_activityFirst, m_activityLast, m_activityIcon);
@@ -1565,8 +1595,23 @@ void WirelessController::renderItems(int firstLine, int lastLine) {
   }
 }
 
+/* Valeurs du Pi pas encore arrivées : un chargement à la place des lignes
+ * (jamais de « 0 % » ni d'actions qui ne s'appliquent pas) */
+void WirelessController::renderLoading(int first, LinesView::Icon icon) {
+  m_view.setLine(first, I18n::translate(I18n::Message::WirelessLoading), LinesView::Style::Card, icon);
+  showActivity(first + 1, first + 6, icon);
+  for (int i = first + 7; i <= 10; i++) {
+    m_view.setLine(i, "");
+  }
+}
+
 void WirelessController::renderHome() {
   m_view.setLine(0, I18n::translate(I18n::Message::WirelessApp), LinesView::Style::Title);
+  if (loading()) {
+    renderLoading(1, LinesView::Icon::Board);
+    m_view.setLine(11, I18n::translate(I18n::Message::WirelessHomeHint), LinesView::Style::Dim);
+    return;
+  }
   renderStatusCard(1);
   m_view.setLine(5, I18n::translate(I18n::Message::WirelessActions), LinesView::Style::Section);
   renderItems(6, 10);
@@ -1579,6 +1624,11 @@ void WirelessController::renderModuleMenu() {
   strlcpy(line, I18n::translate(I18n::Message::WirelessModuleMenuTitle), k_size);
   m_view.setLine(0, line, LinesView::Style::Title, LinesView::Icon::None, 255, false,
                  m_status.valid ? m_status.name : nullptr);
+  if (loading()) {
+    renderLoading(1, LinesView::Icon::Gear);
+    m_view.setLine(11, I18n::translate(I18n::Message::WirelessSubHint), LinesView::Style::Dim);
+    return;
+  }
   m_view.setLine(1, I18n::translate(I18n::Message::WirelessModuleMenuHelp), LinesView::Style::Dim);
   renderItems(2, 10);
   m_view.setLine(11, I18n::translate(I18n::Message::WirelessSubHint), LinesView::Style::Dim);
@@ -1594,8 +1644,9 @@ void WirelessController::renderAudio() {
     m_view.setLine(1, I18n::translate(I18n::Message::WirelessWaiting), Style::Card, Icon::Plug);
     m_view.setLine(2, "");
   } else if (!m_audio.valid) {
-    m_view.setLine(1, I18n::translate(I18n::Message::WirelessAsking), Style::Card, Icon::Headphones);
-    m_view.setLine(2, "");
+    renderLoading(1, Icon::Headphones);
+    m_view.setLine(11, I18n::translate(I18n::Message::WirelessAudioKeys), Style::Dim);
+    return;
   } else if (!(m_audio.flags & k_audioAvailable)) {
     m_view.setLine(1, I18n::translate(I18n::Message::WirelessAudioUnavailable), Style::Error, Icon::Warning);
     m_view.setLine(2, "");

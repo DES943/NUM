@@ -1,6 +1,7 @@
 WirelessApp = "Connexions"
 WirelessAppCapital = "CONNEXIONS"
 WirelessWaiting = "Branchez le module NUM..."
+WirelessLoading = "Chargement des réglages du Pi..."
 WirelessAsking = "Le module répond..."
 WirelessNoAnswer = "Le module ne répond pas : mettez-le à jour"
 WirelessNotConnected = "Module non connecté : branchez-le et attendez un instant."

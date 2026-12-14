@@ -123,6 +123,8 @@ private:
   int items(Item * out) const;
   void render();
   void renderScreen();
+  bool loading() const;
+  void renderLoading(int first, NumIcons::Icon icon);
   void showActivity(int first, int last, NumIcons::Icon icon);
   void renderHome();
   void renderModuleMenu();
