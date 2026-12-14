@@ -522,7 +522,7 @@ void VideoView::drawPreparation(KDContext * ctx, KDRect rect) const {
   ctx->drawString(t.text(), KDPoint((width - size.width()) / 2, center.y() + 8), KDFont::LargeFont, k_accent, KDColorBlack);
   paintBand(ctx, KDRect(0, center.y() + 34, width, center.height() - 34), KDColorBlack, 0,
             {nullptr, nullptr, KDColorBlack});
-  const char * hint = "pi-sim convertit la vidéo";
+  const char * hint = "Le Pi prépare la vidéo";
   size = KDFont::SmallFont->stringSize(hint);
   ctx->drawString(hint, KDPoint((width - size.width()) / 2, center.y() + 38), KDFont::SmallFont, k_dim, KDColorBlack);
 }
@@ -532,10 +532,8 @@ void VideoView::drawWaiting(KDContext * ctx) const {
   const KDFont * large = KDFont::LargeFont;
   const KDFont * small = KDFont::SmallFont;
   drawCentered(ctx, "Vidéo", 40, width, large, k_accent);
-  drawCentered(ctx, m_status->connected ? "pi-sim connecté, en attente du flux" : "En attente de pi-sim...", 90, width, small, k_text);
-  drawCentered(ctx, "py -m pisim library", 130, width, small, k_dim);
-  drawCentered(ctx, "py -m pisim video FICHIER", 148, width, small, k_dim);
-  drawCentered(ctx, "py -m pisim stream", 166, width, small, k_dim);
+  drawCentered(ctx, "Module relié", 90, width, small, k_text);
+  drawCentered(ctx, "La vidéo démarre dans un instant.", 120, width, small, k_dim);
   const char * keys[] = {"OK : pause", "<- -> : 5 s", "haut/bas : mesures"};
   drawPieces(ctx, keys, 3, "   ", KDRect(0, 200, width, 34), 12, 17, small, k_dim, k_background, true, 2);
 }
@@ -574,7 +572,7 @@ void VideoView::drawHome(KDContext * ctx, KDRect rect) const {
   KDRect header(0, 0, width, k_headerHeight);
   if (rect.intersects(header)) {
     paintBand(ctx, header, k_background, 12, {"Vidéo", KDFont::LargeFont, k_accent},
-              {"pi-sim connecté", small, k_dim});
+              {"module relié", small, k_dim});
   }
   for (int line = 0; line < k_homeRows; line++) {
     KDRect frame = rowFrame(line);
@@ -590,7 +588,7 @@ void VideoView::drawHome(KDContext * ctx, KDRect rect) const {
       if (!m_status->listComplete) {
         info.add("Réception de la liste...");
       } else {
-        info.number(m_status->entryCount).add(m_status->entryCount > 1 ? " vidéos sur pi-sim" : " vidéo sur pi-sim");
+        info.number(m_status->entryCount).add(m_status->entryCount > 1 ? " vidéos sur le module" : " vidéo sur le module");
       }
     } else {
       title = "Réglages";
@@ -796,11 +794,11 @@ void VideoView::drawList(KDContext * ctx, KDRect rect) const {
       t.add("Ouverture de la vidéo...");
       color = k_text;
     } else if (!m_status->connected) {
-      t.add("En attente de pi-sim...");
+      t.add("Connexion au module...");
     } else if (!m_status->listComplete) {
       t.add("Réception de la liste...");
     } else if (m_status->entryCount == 0) {
-      t.add("Ajouter des vidéos dans videos/ de pi-sim");
+      t.add("Aucune vidéo : copiez-en dans le dossier videos du Pi");
     } else {
       t.add("OK : lire     Retour : accueil");
     }
@@ -931,7 +929,7 @@ static void summaryText(const Status * status, SummaryText * out) {
   if (status->hasUsage) {
     uint32_t cpu10 = status->usageCount == 0 ? 0 : status->cpuSum10 / status->usageCount;
     p = paragraph(k_text);
-    p[0].add("pi-sim : CPU ").number((cpu10 + 5) / 10).add(" %");
+    p[0].add("Pi : CPU ").number((cpu10 + 5) / 10).add(" %");
     if (status->memoryMaxMb == 0) {
       p[1].add("? Mo");                  // mémoire non mesurée (0xFFFF dans CONSO)
     } else {
@@ -992,8 +990,8 @@ void VideoView::drawSummary(KDContext * ctx) const {
     }
   }
   const char * hint = m_status->libraryPresent
-    ? (m_status->summarySent ? "Bilan envoyé à pi-sim. Touche : liste" : "Une touche : retour à la liste")
-    : (m_status->summarySent ? "Bilan envoyé à pi-sim. Touche : continuer" : "Une touche pour continuer");
+    ? (m_status->summarySent ? "Bilan envoyé au Pi. Touche : liste" : "Une touche : retour à la liste")
+    : (m_status->summarySent ? "Bilan envoyé au Pi. Touche : continuer" : "Une touche pour continuer");
   drawCentered(ctx, hint, hintTop, width, small, k_dim);
 }
 

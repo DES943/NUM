@@ -2,6 +2,7 @@
 #define FILES_FILES_CONTROLLER_H
 
 #include <escher.h>
+#include <apps/shared/link/waiting_view.h>
 #include <apps/shared/link/session.h>
 #include <apps/shared/link/file_service.h>
 
@@ -28,7 +29,7 @@ private:
 class FilesController : public ViewController, public Timer {
 public:
   FilesController(Responder * parentResponder, Link::Session * session, Link::FileService * files);
-  View * view() override { return &m_view; }
+  View * view() override { return &m_frame; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
   void viewDidDisappear() override;
@@ -38,6 +39,8 @@ private:
   Link::Session * m_session;
   Link::FileService * m_files;
   FilesView m_view;
+  Link::WaitingView m_waiting;
+  Link::WaitingFrame m_frame;
 };
 
 }

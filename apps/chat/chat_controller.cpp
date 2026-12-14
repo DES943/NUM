@@ -1,6 +1,7 @@
 #include "chat_controller.h"
 #include "utf8.h"
 #include <apps/apps_container.h>
+#include <ion/timing.h>
 #include <string.h>
 
 namespace Chat {
@@ -10,6 +11,8 @@ ChatController::ChatController(Responder * parentResponder, Transport * transpor
   Timer(1),                             // 1 tick = 300 ms
   m_state(),
   m_view(&m_state),
+  m_waiting(NumIcons::Icon::Chat),
+  m_frame(&m_view, &m_waiting),
   m_transport(transport)
 {
 }
@@ -24,6 +27,7 @@ void ChatController::viewWillAppear() {
    * invalide et plante dans Timer::tick(). */
   setNext(nullptr);
   AppsContainer::sharedAppsContainer()->addTimer(this);
+  fire();                               // fil ou écran d'attente dès l'ouverture
 }
 
 void ChatController::viewDidDisappear() {
@@ -43,6 +47,11 @@ bool ChatController::fire() {
     m_view.reloadHistory();
   }
   Connection connection = m_transport->connection();
+  // Rien à lire et pas encore de module : l'écran d'attente commun
+  bool disconnected = connection == Connection::Disconnected;
+  m_waiting.setLinkState(!disconnected);
+  m_waiting.tick(Ion::Timing::millis());
+  m_frame.setWaiting(disconnected && m_state.count == 0);
   bool statusChanged = connection != m_state.connection;
   if (statusChanged) {                   // la connexion a change d'etat
     m_state.connection = connection;

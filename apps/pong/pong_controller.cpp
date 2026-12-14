@@ -1,6 +1,7 @@
 #include "pong_controller.h"
 #include "protocol.h"
 #include <apps/apps_container.h>
+#include <escher/palette.h>
 #include <ion/keyboard.h>
 #include <ion/timing.h>
 
@@ -12,6 +13,8 @@ PongController::PongController(Responder * parentResponder, Link::Session * sess
   m_game(),
   m_status{false, 0, -1, 0, 0, false},
   m_view(&m_game, &m_status),
+  m_waiting(NumIcons::Icon::Game),
+  m_frame(&m_view, &m_waiting),
   m_session(session),
   m_lastFrame(0),
   m_lastState(0),
@@ -165,6 +168,9 @@ void PongController::frame() {
   uint64_t now = Ion::Timing::millis();
   m_session->update(now);      // non bloquant : lit et écrit ce qui peut l'être
   bool connected = m_session->isConnected();
+  m_waiting.setLinkState(connected);
+  m_waiting.tick(now);
+  m_frame.setWaiting(!connected);
   bool statusChanged = connected != m_status.connected;
   if (connected != m_status.connected || (m_status.guest && now - m_lastHostState > 3000)) {
     // Plus d'hôte depuis 3 s (ou nouvelle session) : on mène de nouveau la partie

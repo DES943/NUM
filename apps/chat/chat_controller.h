@@ -2,6 +2,7 @@
 #define CHAT_CHAT_CONTROLLER_H
 
 #include <escher.h>
+#include <apps/shared/link/waiting_view.h>
 #include "chat_state.h"
 #include "chat_view.h"
 #include "transport.h"
@@ -14,7 +15,7 @@ namespace Chat {
 class ChatController : public ViewController, public Timer {
 public:
   ChatController(Responder * parentResponder, Transport * transport);
-  View * view() override { return &m_view; }
+  View * view() override { return &m_frame; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
   void viewDidDisappear() override;
@@ -31,6 +32,8 @@ private:
 
   ChatState m_state;
   ChatView m_view;
+  Link::WaitingView m_waiting;   // fil vide et pas de module : écran d'attente commun
+  Link::WaitingFrame m_frame;
   Transport * m_transport;
 };
 

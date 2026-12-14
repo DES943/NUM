@@ -15,6 +15,8 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_stats(),
   m_palette(),
   m_view(&m_status),
+  m_waiting(NumIcons::Icon::Video, KDColor::RGB24(0x101820), KDColorWhite, KDColor::RGB24(0x9AA5B1)),
+  m_frame(&m_view, &m_waiting),
   m_session(session),
   m_link(link),
   m_usbBusyAtStart(0),
@@ -882,6 +884,8 @@ void VideoController::frame() {
   }
   receiveMessages(now);
   bool connected = m_session->isConnected();
+  m_waiting.setLinkState(connected);
+  m_waiting.tick(now);
   if (connected != m_status.connected) {
     m_status.connected = connected;
     if (!connected) {
@@ -901,6 +905,7 @@ void VideoController::frame() {
       m_view.reload();
     }
   }
+  m_frame.setWaiting(!connected && m_status.mode == Mode::Waiting);
   if (connected && m_status.mode == Mode::Summary && !m_status.summarySent
       && m_status.endReason != EndReason::LinkClosed) {
     sendSummary();             // la file du canal 2 était pleine à la fin du flux

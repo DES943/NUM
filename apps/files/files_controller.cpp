@@ -1,6 +1,7 @@
 #include "files_controller.h"
 #include "../apps_container.h"
 #include "apps/i18n.h"
+#include <apps/shared/link/module_info.h>
 #include <escher/palette.h>
 #include <ion/timing.h>
 #include <string.h>
@@ -53,7 +54,9 @@ FilesController::FilesController(Responder * parentResponder, Link::Session * se
   Timer(1),                    // 300 ms : filet de sécurité, LinkData suffit
   m_session(session),
   m_files(files),
-  m_view()
+  m_view(),
+  m_waiting(NumIcons::Icon::Files),
+  m_frame(&m_view, &m_waiting)
 {
 }
 
@@ -98,7 +101,13 @@ static void AppendNumber(char * buffer, size_t size, unsigned value) {
 }
 
 void FilesController::update() {
-  m_session->update(Ion::Timing::millis());
+  uint64_t now = Ion::Timing::millis();
+  m_session->update(now);
+  // Pas encore de module : l'écran d'attente commun
+  bool connected = m_session->isConnected();
+  m_waiting.setLinkState(connected);
+  m_waiting.tick(now);
+  m_frame.setWaiting(!connected);
   // Messages du canal 2 qui ne sont pas pour nous (chat…) : jetés
   uint8_t port;
   uint8_t buffer[64];
@@ -108,7 +117,9 @@ void FilesController::update() {
   constexpr size_t k_size = FilesView::k_lineLength;
   char line[k_size];
 
-  m_view.setLine(0, I18n::translate(m_session->isConnected() ? I18n::Message::FilesConnected : I18n::Message::FilesWaiting));
+  strlcpy(line, I18n::translate(I18n::Message::FilesConnected), k_size);
+  strlcat(line, Link::ModuleName()[0] != 0 ? Link::ModuleName() : I18n::translate(I18n::Message::FilesModule), k_size);
+  m_view.setLine(0, line);
   const char * transfer = m_files->transferName();
   if (transfer != nullptr) {
     strlcpy(line, I18n::translate(m_files->isReceiving() ? I18n::Message::FilesReceiving : I18n::Message::FilesSending), k_size);
@@ -145,10 +156,10 @@ void FilesController::update() {
   }
   m_view.setLine(4, line);
   m_view.setLine(5, "");
-  m_view.setLine(6, I18n::translate(I18n::Message::FilesOnComputer));
-  m_view.setLine(7, "pisim send script.py");
-  m_view.setLine(8, "pisim get script.py");
-  m_view.setLine(9, "pisim ls   pisim rm script.py");
+  m_view.setLine(6, I18n::translate(I18n::Message::FilesHow1));
+  m_view.setLine(7, I18n::translate(I18n::Message::FilesHow2));
+  m_view.setLine(8, I18n::translate(I18n::Message::FilesHow3));
+  m_view.setLine(9, "");
   m_view.setLine(10, I18n::translate(I18n::Message::FilesBack));
 }
 

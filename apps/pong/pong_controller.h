@@ -3,6 +3,7 @@
 
 #include <escher.h>
 #include <apps/shared/link/session.h>
+#include <apps/shared/link/waiting_view.h>
 #include "game.h"
 #include "paddle_track.h"
 #include "pong_view.h"
@@ -20,7 +21,7 @@ namespace Pong {
 class PongController : public ViewController, public Timer {
 public:
   PongController(Responder * parentResponder, Link::Session * session);
-  View * view() override { return &m_view; }
+  View * view() override { return &m_frame; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
   void viewDidDisappear() override;
@@ -40,6 +41,8 @@ private:
   Game m_game;
   Status m_status;
   PongView m_view;
+  Link::WaitingView m_waiting;   // pas encore de module : écran d'attente commun
+  Link::WaitingFrame m_frame;
   Link::Session * m_session;
   uint64_t m_lastFrame;
   uint64_t m_lastState;        // dernier ÉTAT envoyé

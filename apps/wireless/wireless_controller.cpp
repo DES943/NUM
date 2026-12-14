@@ -233,6 +233,8 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   ViewController(parentResponder),
   Timer(1),                    // 300 ms : filet de sécurité, LinkData suffit
   m_view(),
+  m_waiting(NumIcons::Icon::Wifi),
+  m_frame(&m_view, &m_waiting),
   m_session(session),
   m_mode(Mode::Home),
   m_previousMode(Mode::Home),
@@ -937,6 +939,10 @@ void WirelessController::update() {
   uint64_t now = Ion::Timing::millis();
   m_session->update(now);
   bool connected = m_session->isConnected();
+  // Écran d'attente commun, sauf après « Éteindre le Pi » (consigne de débrancher)
+  m_waiting.setLinkState(connected);
+  m_waiting.tick(now);
+  m_frame.setWaiting(!connected && m_mode != Mode::Shutdown);
   if (connected && !m_wasConnected) {
     m_connectedSince = now;
     m_noAnswer = false;
@@ -1066,7 +1072,7 @@ void WirelessController::renderStatusCard(int first) {
   }
   if (!m_status.valid) {
     m_view.setLine(first, I18n::translate(m_noAnswer ? I18n::Message::WirelessNoAnswer : I18n::Message::WirelessAsking),
-                   m_noAnswer ? Style::Error : Style::Card, Icon::Module);
+                   m_noAnswer ? Style::Error : Style::Card, Icon::Board);
     for (int i = 1; i < 4; i++) {
       m_view.setLine(first + i, "");
     }
@@ -1139,7 +1145,7 @@ static NumIcons::Icon ItemIcon(int item) {
     case 1: return Icon::Share;       // Create
     case 2: return Icon::Share;       // Stop
     case 3: return Icon::Forget;      // Forget
-    case 4: return Icon::Module;      // Modules
+    case 4: return Icon::Board;       // Modules
     case 5: return Icon::Link;        // Unlink
     case 6: return Icon::Bluetooth;   // Bluetooth
     case 7: return Icon::Pulse;       // PiState
@@ -1358,7 +1364,7 @@ void WirelessController::renderList() {
     if (m_listKind == ListKind::Audio) {
       icon = Icon::Headphones;
     } else if (m_listKind == ListKind::Modules) {
-      icon = (entry.flags & k_entryBluetooth) ? Icon::Bluetooth : Icon::Module;
+      icon = (entry.flags & k_entryBluetooth) ? Icon::Bluetooth : Icon::Board;
     } else if (m_listKind == ListKind::Known) {
       icon = Icon::Forget;
     }

@@ -65,7 +65,7 @@ void PongView::statusText(char * buffer, int size) const {
   char * end = buffer + size;
   *p = 0;
   if (!m_status->connected) {
-    appendText(p, end, "En attente de pi-sim...");
+    appendText(p, end, "Connexion au module...");   // caché par l'écran d'attente
     return;
   }
   if (m_status->guest) {
@@ -135,17 +135,6 @@ void PongView::drawRect(KDContext * ctx, KDRect rect) const {
   appendNumber(score, score + sizeof(score), m_game->rightScore());
   ctx->drawString(score, KDPoint(width / 2 + 14, k_barHeight + 4), KDFont::LargeFont, k_right, k_background);
 
-  if (!m_status->connected) {
-    const char * lines[] = {
-      "Lancer pi-sim sur le PC :",
-      "py -m pisim pong",
-      "(--auto : il joue seul)",
-    };
-    for (int i = 0; i < 3; i++) {
-      KDSize s = KDFont::SmallFont->stringSize(lines[i]);
-      ctx->drawString(lines[i], KDPoint((width - s.width()) / 2, k_barHeight + 70 + 20 * i), KDFont::SmallFont, k_foreground, k_background);
-    }
-  }
   ctx->fillRect(leftRect(), k_left);
   ctx->fillRect(rightRect(), k_right);
   if (m_status->connected) {

@@ -305,6 +305,10 @@ def describe_item(item: Item) -> str:
     return f"{item.name} : {duration}{images}, {item.fmt.name}, {item.decoder}"
 
 
+
+# Nom annoncé dans le HELLO de l'app Pong (apps/pong/app.cpp)
+PONG_HELLO_NAME = "NUM Pong"
+
 class Server:
     """Répond au catalogue pendant que la calculatrice est connectée."""
 
@@ -313,6 +317,15 @@ class Server:
         self.delta, self.fps = delta, fps
         self.cache = cache if cache is not None else convert.Cache(log=log)
         self.precalc = precalc          # precalc.Precalc (--precalc), ou None
+
+    def _pong_opponent(self):
+        remote = getattr(self.session, "remote_hello", None)
+        if remote is None or remote.name != PONG_HELLO_NAME:
+            return None
+        from .pong import PongPlayer
+        self.log("Pong : le module joue la raquette de droite")
+        self.link.always_active = True          # interroger vite pendant la partie
+        return PongPlayer(self.session, auto=True)
 
     def _service(self):
         # Sans lire les messages reçus : ils restent dans la file
@@ -436,9 +449,14 @@ class Server:
                  f"décalage {offset} ms, volume {volume} %")
 
     def serve(self) -> bool:
-        """Jusqu'à la déconnexion (True) ou Ctrl+C (False)."""
+        """Jusqu'à la déconnexion (True) ou Ctrl+C (False). Si c'est l'app
+        Pong qui a ouvert la session (et qu'aucun pair sans fil ne la tient),
+        le module joue la raquette de droite : pas de commande à lancer."""
+        opponent = self._pong_opponent()
         while self.session.connected:
             self._service()
+            if opponent is not None:
+                opponent.step()
             while (message := self.session.receive_normal()) is not None:
                 port, data = message
                 if port != PORT_CATALOG or not data:
@@ -450,7 +468,9 @@ class Server:
                     if not self.play(name, settings):
                         return False
                 # PAUSE, REPRENDRE, AVANCE, STOP hors lecture : rien à faire
-            time.sleep(0.002)
+            time.sleep(0.001 if opponent is not None else 0.002)
+        if opponent is not None:
+            self.link.always_active = False
         return True
 
 

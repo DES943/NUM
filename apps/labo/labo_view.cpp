@@ -62,9 +62,9 @@ static NumIcons::Icon EntryIcon(Entry entry) {
     case Entry::ChatGPT: return Icon::Chat;
     case Entry::YouTube: return Icon::Video;
     case Entry::WirelessNetworks: return Icon::Wifi;
-    case Entry::WirelessModules: return Icon::Module;
+    case Entry::WirelessModules: return Icon::Board;
     case Entry::WirelessBluetooth: return Icon::Bluetooth;
-    case Entry::WirelessPiState: return Icon::Module;
+    case Entry::WirelessPiState: return Icon::Board;
     case Entry::WirelessAudio: return Icon::Headphones;
   }
   return Icon::None;
@@ -397,7 +397,7 @@ void LaboView::drawNoModule(KDContext * ctx, KDRect rect) const {
   KDRect scene = sceneRect();
   ctx->fillRect(KDRect(0, title.bottom() + 1, width, scene.y() - title.bottom() - 1).intersectedWith(rect), background);
   if (rect.intersects(scene)) {
-    NumIcons::DrawScene(ctx, scene, NumIcons::Icon::Plug, NumIcons::Icon::Module, m_screen->phase,
+    NumIcons::DrawScene(ctx, scene, NumIcons::Icon::Board, NumIcons::Icon::Module, m_screen->phase,
                         NumIcons::k_accent, background);
   }
   KDRect line1(0, scene.bottom() + 3, width, 18);

@@ -561,3 +561,27 @@ def test_summary_request_recovers_a_lost_summary(monkeypatch):
     result = streamer.run(source, "fin", duration=0.3, report=False)
     assert result["summary"] is not None and result["end_note"] is None
     assert asked and any("BILAN ?" in line for line in lines)
+
+
+def test_service_plays_pong_against_the_calculator(tmp_path):
+    """Pong ouvert sur la calculatrice : le service joue la raquette de
+    droite (pas de « pisim pong » à lancer)."""
+    from pisim import pong
+    from types import SimpleNamespace
+
+    class FakeSession:
+        def __init__(self, name):
+            self.remote_hello = SimpleNamespace(name=name)
+            self.latest = None
+
+        def set_fast_latest_only(self, port):
+            self.latest = port
+
+    link = SimpleNamespace(always_active=False)
+    lib = library.Library([str(tmp_path)], log=lambda _: None)
+    server = library.Server(link, FakeSession("NUM Pong"), lib, lambda _: None)
+    player = server._pong_opponent()
+    assert isinstance(player, pong.PongPlayer) and player.auto and link.always_active
+    assert server.session.latest == pong.PORT_GAME
+    server.session = FakeSession("NUM Vidéo")
+    assert server._pong_opponent() is None

@@ -2,6 +2,7 @@
 #define VIDEO_VIDEO_CONTROLLER_H
 
 #include <escher.h>
+#include <apps/shared/link/waiting_view.h>
 #include <ion/keyboard.h>
 #include <apps/shared/link/session.h>
 #include "progress.h"
@@ -39,7 +40,7 @@ public:
 
   VideoController(Responder * parentResponder, Link::Session * session, const Link::ByteLink * link,
                   Settings * settings);
-  View * view() override { return &m_view; }
+  View * view() override { return &m_frame; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
   void viewDidDisappear() override;
@@ -87,6 +88,8 @@ private:
   Stats m_stats;
   Palette m_palette;
   VideoView m_view;
+  Link::WaitingView m_waiting;   // pas encore de module : écran d'attente commun
+  Link::WaitingFrame m_frame;
   Link::Session * m_session;
   const Link::ByteLink * m_link;
   uint32_t m_usbBusyAtStart;
