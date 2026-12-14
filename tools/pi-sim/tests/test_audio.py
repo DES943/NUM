@@ -221,3 +221,27 @@ def test_streamer_volume_command():
     streamer._command(bytes([video.VOLUME, 70, 0]))
     streamer._command(bytes([video.VOLUME, 70, 1]))
     assert streamer.audio.calls == [(70, False, False), (70, True, False)]
+
+
+def test_sync_test_command_flashes_and_beeps_together():
+    argv = audio.sync_test_command("/x/mire.mp4", seconds=10)
+    video = argv[argv.index("-i") + 1]
+    sound = argv[argv.index("-i", argv.index("-i") + 1) + 1]
+    assert "lt(mod(t\\,1)\\,0.1)" in video and "lt(mod(t\\,1)\\,0.1)" in sound
+    assert "d=10" in video and "d=10" in sound and argv[-1] == "/x/mire.mp4"
+
+
+def test_player_pids_follow_the_pipe():
+    class FakePipe:
+        def stop(self):
+            pass
+
+        def pids(self):
+            return [11, 12]
+
+    player = audio.AudioPlayer("/x/a.mp4", 150, spawn=lambda d, p: FakePipe())
+    assert player.pids() == []
+    player.follow(0.0, 0.0, True)
+    assert player.pids() == [11, 12]
+    player.close()
+    assert player.pids() == []

@@ -36,9 +36,11 @@ import argparse
 import os
 import queue
 import shlex
+import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from .link_tcp import DEFAULT_HOST, DEFAULT_PORT, TcpServerLink
 from .link_usb import UsbHostLink
@@ -933,9 +935,10 @@ def build_parser() -> argparse.ArgumentParser:
     sound = sub.add_parser("audio", help="casque Bluetooth du Pi (son des vidéos) : recherche, appairer, "
                                          "connecter, deconnecter, oublier, etat, volume")
     sound.add_argument("action", choices=["recherche", "scan", "appairer", "connecter", "deconnecter", "oublier",
-                                          "etat", "volume", "decalage"])
+                                          "etat", "volume", "decalage", "mire"])
     sound.add_argument("valeur", nargs="?", metavar="ADRESSE_OU_VALEUR",
-                       help="adresse du casque (AA:BB:…), volume en %% ou décalage en ms")
+                       help="adresse du casque (AA:BB:…), volume en %%, décalage en ms, "
+                            "ou fichier de la mire (mire : videos/synchro-320x240-16bits.mp4)")
     checking = sub.add_parser("selftest", parents=[engine_options],
                               help="vérifier l'installation sans calculatrice (modules, moteurs, décodage "
                                    "matériel, conversion de chaque format, mémoire, USB)")
@@ -951,6 +954,16 @@ def build_parser() -> argparse.ArgumentParser:
 def run_audio(args) -> int:
     """pisim audio … (num audio sur le Pi) : le casque du son des vidéos."""
     from . import audio
+    if args.action == "mire":
+        target = Path(args.valeur or Path(__file__).resolve().parent.parent / "videos" / "synchro-320x240-16bits.mp4")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.run(audio.sync_test_command(target), check=True)
+        except (OSError, subprocess.CalledProcessError) as error:
+            _log(f"mire : ffmpeg a échoué ({error})")
+            return 1
+        print(f"mire écrite : {target} (éclair + bip chaque seconde)")
+        return 0
     backend = audio.default_audio(log=_log)
     if backend is None:
         _log("audio : pas de Bluetooth (bluetoothctl absent)")

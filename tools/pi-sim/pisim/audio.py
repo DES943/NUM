@@ -874,6 +874,11 @@ class AudioPlayer:
         self.sync.running = False
         self._stop_process()
 
+    def pids(self) -> list:
+        """Processus du son (ffmpeg, aplay) : comptés dans la charge du Pi."""
+        process = self._process
+        return [] if process is None or not hasattr(process, "pids") else process.pids()
+
     def _spawn_pipe(self, decode, play):
         return _Pipe(decode, play, self._log)
 
@@ -894,6 +899,9 @@ class _Pipe:
     def poll(self):
         return None if self.player is None else self.player.poll()
 
+    def pids(self):
+        return [p.pid for p in (self.decoder, self.player) if p is not None and p.poll() is None]
+
     def stop(self):
         for process in (self.decoder, self.player):
             if process is not None and process.poll() is None:
@@ -904,3 +912,16 @@ class _Pipe:
                     process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     process.kill()
+
+
+def sync_test_command(path, seconds=60, width=320, height=240, fps=30) -> list:
+    """Mire de synchronisation : un éclair blanc de 100 ms et un bip de
+    1 kHz au même instant, chaque seconde. Filmée au téléphone (écran de la
+    calculatrice et casque près du micro), l'écart éclair → bip donne le
+    décalage réel ; on le corrige avec num audio decalage."""
+    flash = f"lt(mod(t\\,1)\\,0.1)"
+    video = (f"color=c=black:s={width}x{height}:r={fps}:d={seconds},"
+             f"drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='{flash}'")
+    sound = f"aevalsrc=if({flash}\\,0.5*sin(2*PI*1000*t)\\,0):s=48000:d={seconds}"
+    return ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", video, "-f", "lavfi", "-i", sound,
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)]

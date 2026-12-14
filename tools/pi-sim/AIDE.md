@@ -400,7 +400,7 @@ pisim tcp --sans-fil --nom-module NUM-0F0F --relier NUM-2423 --par-bluetooth
 **Son des vidéos** (casque Bluetooth du Pi : AirPods…). Le Pi cherche en
 Bluetooth classique, marque le casque de confiance, l'appaire et le
 connecte ; il reconnecte le dernier casque à son démarrage. Aussi depuis
-la calculatrice : Labo > Bluetooth > Appareils audio. Sans casque, la
+la calculatrice : Labo > Connexions > Casque audio. Sans casque, la
 vidéo reste muette.
 
 - `pisim audio recherche` : casques à portée (en mode appairage) ;
@@ -409,6 +409,8 @@ vidéo reste muette.
 - `pisim audio etat` : casque, retard annoncé, volume, décalage ;
 - `pisim audio volume 60`, `pisim audio decalage 80` (ms, positif : son
   plus tôt) : réglages par défaut ;
+- `pisim audio mire` : vidéo de synchronisation (éclair + bip chaque
+  seconde) dans `videos/`, pour mesurer le décalage réel ;
 - `pisim prepare` garde la piste son à côté du `.numv` (`NOM.son.mka`),
   `--sans-son` pour ne pas la garder.
 

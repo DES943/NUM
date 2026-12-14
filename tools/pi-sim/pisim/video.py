@@ -1746,7 +1746,10 @@ class Streamer:
         from . import priority
         priority.set_thread("haute")    # l'envoi passe avant la conversion (Windows)
         cache = getattr(source, "cache", None)
-        self.meter = ProcessMeter(children=cache.worker_pids if cache is not None else None)
+        workers = cache.worker_pids if cache is not None else (lambda: [])
+        # Conversion et son (ffmpeg | aplay) comptés dans la charge du Pi
+        self.meter = ProcessMeter(children=lambda: list(workers()) + (
+            self.audio.pids() if self.audio is not None else []))
         self._usage_sums, self._ahead_min, self._source_ms, self.usage = [0.0, 0.0, 0], None, None, None
         live = isinstance(source, FrameTiles) and not isinstance(source.source, TestPattern)
         start = clock()
@@ -2043,6 +2046,10 @@ def print_result(result: dict, log) -> None:
         if result.get("preparations"):
             parts.append(f"préparation {result['prepare_seconds']:.1f} s ({result['preparations']} fois)")
         log("         charge : " + ", ".join(parts))
+    a = result.get("audio")
+    if a:
+        log(f"         son : retard compensé {a['latency_ms']} ms (casque + aplay + vidéo - décalage), "
+            f"lancé {a['starts']} fois (départ, reprise, avance)")
     stages = stage_text(result.get("stages"))
     if stages:
         log(f"         par image envoyée : {stages} ; écart final {stride_text(result.get('stride', 1))}")

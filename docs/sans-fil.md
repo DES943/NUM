@@ -446,6 +446,28 @@ est armé et le gardien répare le Wi-Fi s'il se bloque. Tout se fait en SSH
 Rien n'empêche la puce CYW43436 de se bloquer (voir 5.1) : le protocole
 limite la durée de la coupure, il ne la rend pas impossible.
 
+### 5.3 Son des vidéos : mesure de charge et de décalage (point 4)
+
+À faire sur le vrai Pi (non mesurable sur le Mac : `PISIM_AUDIO=simule`
+ne joue rien). La charge affichée par pi-sim compte maintenant ffmpeg et
+aplay du son avec les processus de conversion (`AudioPlayer.pids`).
+
+1. Mire : `num audio mire` (ou `pisim audio mire`) écrit
+   `videos/synchro-320x240-16bits.mp4` (60 s, éclair blanc de 100 ms et
+   bip de 1 kHz au même instant, chaque seconde).
+2. Casque connecté (`num audio etat` : « connecté ; retard annoncé N ms »),
+   lancer la mire en 320x240 16 bits depuis Vidéo.
+3. Filmer au téléphone, à 60 images/s si possible, l'écran de la
+   calculatrice avec un écouteur collé au micro. Dans la vidéo, compter
+   les images entre l'éclair et le bip (à 60 i/s, une image = 16,7 ms) :
+   bip après l'éclair = son en retard → augmenter le décalage
+   (`num audio decalage +N`, ou Vidéo > Réglages > Décalage du son).
+4. Relever en fin de lecture la ligne « charge : CPU … mémoire … » et la
+   ligne « son : retard compensé … » du journal (`num journal`), avec et
+   sans casque, et après une pause, une reprise et une avance de 5 s
+   (chacune relance ffmpeg à la bonne position : « lancé N fois »).
+5. Reporter les chiffres dans `docs/performances.md`.
+
 ## 6. Pi à Pi : deux calculatrices reliées
 
 ```
