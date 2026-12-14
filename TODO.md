@@ -88,6 +88,9 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **BLE Pi ↔ Pi** (22) — fait : start_notify réessayé, cause claire ; à refaire en vrai.
 - [x] **Historique de Discussion** (17) — fait, à reflasher : gardé en RAM jusqu'au reset, un fil par correspondant (4 fils de 768 octets, ~3,2 Ko de RAM), les plus anciens messages tombent en premier.
 - [x] **Heure du Pi supprimée** (24) — fait, à reflasher.
+- [x] **Recherches en point d'accès** (20) — réglé par le point 14 : le Pi dit qu'il partage son réseau au lieu de relancer des recherches vouées à l'échec.
+- [x] **Bascules de la box** (21) — fait : `num wifi etat` montre la borne, notification « Wi-Fi : autre borne de X » (à reflasher), `num wifi scan --bornes`, `sudo num wifi fixer-borne "Livebox-XXXX"` / `liberer-borne`. À essayer à la maison : plus de pics du canal 3 une fois la borne fixée ?
+- [x] **Historique Wi-Fi** (23) — fait : `num wifi historique [--jours N]`, causes et réparations ; vérifié sur le journal du 14 décembre (points 18 à 21 retrouvés, aucune réparation du gardien).
 
 ### P10 — À faire plus tard (retours de tests de 688549e57)
 - [x] **YUV 320x240 sur la calculatrice** (3) — fait (13 décembre 2026, voir « Améliorations de performances » plus bas), à mesurer sur la calculatrice. Avant : décodage à ramener sous 15 ms par image (mesuré 17,4 à 26,5 ms ; 320x240-16bits : 3,0 ms).

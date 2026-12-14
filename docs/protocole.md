@@ -269,7 +269,8 @@ venu d'un pair sans fil : seul le Pi branché donne son nom.
 le Pi branché lui envoie ses notifications : identifiant (4 octets,
 choisi par le Pi), genre u8 (1 message reçu, 2 demande d'appairage, 3 pair
 relié, 4 pair parti, 5 casque connecté, 6 Wi-Fi perdu, 7 Wi-Fi retrouvé,
-8 casque déconnecté), puis le texte (UTF-8, 47 octets au plus, sans `\0`).
+8 casque déconnecté, 9 le Pi a changé de borne sur le même réseau :
+bascule demandée par la box), puis le texte (UTF-8, 47 octets au plus, sans `\0`).
 La calculatrice répond `NOTIFY_ACK` avec l'identifiant, ignore un
 identifiant déjà reçu (retransmission) et garde les 6 dernières en RAM.
 Sans accusé, pi-sim renvoie chaque seconde, 10 fois au plus. Comme

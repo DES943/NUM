@@ -5,7 +5,7 @@
 #
 #   num            ou  num aide | num help
 #   num etat       service, nom, Wi-Fi, mémoire, température, calculatrice
-#   num wifi …     num-wifi (scan, connecter, oublier, creer, arreter, etat)
+#   num wifi …     num-wifi (scan, connecter, oublier, creer, arreter, etat, historique…)
 #   num appairage  pairs mémorisés, et comment en ajouter un
 #   num oublier NOM_OU_ID   retire un pair
 #   num journal    journal du service en direct (Ctrl+C pour sortir)
@@ -56,6 +56,10 @@ Wi-Fi (le mot de passe est toujours demandé, jamais tapé dans la commande)
   num wifi etat                 mode (client, point d'accès, aucun), adresse
   sudo num wifi diagnostic      réseau du Pi refusé par un Mac ou un iPhone : pays, canal, sécurité, journal
   num wifi sante                interface, radio, erreurs du pilote, gardien
+  num wifi historique [--jours N]  incidents Wi-Fi (mot de passe, rôle, bascule de borne, puce) et réparations
+  num wifi scan --bornes        points d'accès (BSSID) de chaque réseau
+  sudo num wifi fixer-borne "RÉSEAU" [BSSID]  rester sur une borne : la box ne fait plus basculer le Pi
+  sudo num wifi liberer-borne "RÉSEAU"
   sudo num wifi redemarrer-wifi Wi-Fi bloqué : radio, interface, pilote, puce (le gardien le fait seul)
   Sans réseau connu au démarrage, le Pi crée seul son réseau $name (45 s).
 

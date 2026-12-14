@@ -246,6 +246,27 @@ def parse_scan(text):
     return sorted(networks.values(), key=lambda n: (-n["signal"], n["ssid"].lower()))
 
 
+def parse_bssids(text):
+    """nmcli -t -f IN-USE,BSSID,SSID,SIGNAL,CHAN device wifi list ->
+    {ssid: [{borne, signal, canal, actif}]}, bornes triées par signal : une
+    box (Livebox) a souvent deux points d'accès du même nom."""
+    result = {}
+    for line in text.splitlines():
+        fields = split_terse(line)
+        if len(fields) < 5 or not fields[2]:
+            continue
+        try:
+            strength = int(fields[3])
+        except ValueError:
+            strength = 0
+        result.setdefault(fields[2], []).append({
+            "borne": fields[1].lower(), "signal": strength, "canal": fields[4],
+            "actif": fields[0].strip() == "*"})
+    for bornes in result.values():
+        bornes.sort(key=lambda b: -b["signal"])
+    return result
+
+
 def parse_connections(text):
     """nmcli -t -f NAME,UUID,TYPE,DEVICE connection show -> [(nom, uuid, type, interface)]"""
     rows = []
@@ -776,6 +797,171 @@ def watch(period=GUARD_PERIOD_S, guard=None, rounds=None):
         time.sleep(period)
 
 
+# --- Historique des incidents (point 23) ---
+
+INCIDENT_MERGE_S = 90       # incidents de même cause rapprochés : une seule ligne
+CAUSE_ROAM = "bascule de point d'accès"
+CAUSE_ROLE = "rôle (point d'accès lancé)"
+CAUSE_SCAN = "recherche refusée (point d'accès actif)"
+CAUSE_CHIP = "puce bloquée"
+CAUSE_REJECT = "association refusée"
+CAUSE_KEY = "mot de passe refusé"
+_MAC = r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}"
+_LINE_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
+_PATTERNS = [
+    (re.compile(r"reason=WRONG_KEY|4-Way Handshake failed"), CAUSE_KEY),
+    (re.compile(r"Activation: starting connection '" + AP_CONNECTION + "'"), CAUSE_ROLE),
+    (re.compile(r"CTRL-EVENT-ASSOC-REJECT"), CAUSE_REJECT),
+    (re.compile(r"Reject scan trigger|brcmf_escan_timeout|Failed to initiate AP scan"), CAUSE_SCAN),
+    # Vraies pannes de la puce seulement : « err:-52 », « txcap_blob »,
+    # « power save » et « vndr ie set error » sont du bruit ordinaire.
+    (re.compile(r"brcmf.*(?:\(-110\)|err[=:] ?-110|bus is down|firmware has halted|Firmware trap"
+                r"|rxctl: resumed on timeout|sdio\w*: .*(?:failed|error))"), CAUSE_CHIP),
+]
+_AP_STARTED = re.compile(r"AP-ENABLED|Activation: starting connection '" + AP_CONNECTION + "'")
+_OWN_AP = "\0point-d-acces"      # ssid fictif : le Pi héberge, ses BSSID ne sont pas des bascules
+
+
+def _stamp(line):
+    """Heure d'une ligne de journalctl -o short-iso (2026-12-14T08:16:10+0100)."""
+    match = _LINE_TIME.match(line)
+    if not match:
+        return None
+    try:
+        return time.mktime(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def summarize_incidents(lines, own_name=None):
+    """Incidents Wi-Fi d'un journal (journalctl -o short-iso), pur :
+    [{date, cause, detail, nombre, reparation}], triés par date. Bascule =
+    changement de BSSID sur le même réseau (« demandé par la box » après un
+    « WNM: Disassociation Imminent »), jamais sur le réseau du Pi lui-même ;
+    réparations du gardien rattachées à l'incident en cours."""
+    incidents = []
+    ssid = None
+    bssid = {}                      # ssid -> dernier point d'accès
+    box_request = None              # heure du dernier « WNM: Disassociation Imminent »
+    last = {}                       # cause -> incident (fusion)
+
+    def add(when, cause, detail):
+        previous = last.get(cause)
+        same = previous is not None and (previous["detail"] == detail or cause == CAUSE_ROAM)
+        if same and when is not None and previous["_t"] is not None \
+                and when - previous["_t"] <= INCIDENT_MERGE_S:
+            previous["nombre"] += 1
+            previous["_t"] = when
+            if cause == CAUSE_ROAM and "box" in detail and "box" not in previous["detail"]:
+                previous["detail"] = detail
+            return previous
+        incident = {"date": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when)) if when else "?",
+                    "cause": cause, "detail": detail, "nombre": 1, "reparation": "", "_t": when, "_t0": when or 0}
+        incidents.append(incident)
+        last[cause] = incident
+        return incident
+
+    for line in lines:
+        when = _stamp(line)
+        if _AP_STARTED.search(line):
+            ssid = _OWN_AP
+        temp = re.search(r'ssid="([^"]*)"', line)
+        if temp:
+            ssid = temp.group(1)
+        trying = re.search(r"Trying to associate with " + _MAC + r" \(SSID='([^']*)'", line)
+        if trying:
+            ssid = trying.group(1)
+            continue
+        connected = re.search(r'Connected to wireless network "([^"]*)"', line)
+        if connected:
+            ssid = connected.group(1)
+            continue
+        joined = re.search(r"CTRL-EVENT-CONNECTED - Connection to (" + _MAC + ")", line)
+        if joined:
+            new = joined.group(1).lower()
+            old = bssid.get(ssid)
+            if ssid and old and old != new and ssid not in (own_name, _OWN_AP):
+                asked = box_request is not None and when is not None and when - box_request <= 30
+                add(when, CAUSE_ROAM, f"« {ssid} » : {old} -> {new}" + (" (demandé par la box)" if asked else ""))
+            if ssid:
+                bssid[ssid] = new
+            continue
+        if "num-wifi garde" in line and ("…" in line or "impossible" in line or "conseillé" in line):
+            repair = line.split("num-wifi garde : ", 1)[-1].strip()
+            target = incidents[-1] if incidents else add(when, CAUSE_CHIP, "")
+            target["reparation"] = (target["reparation"] + " ; " if target["reparation"] else "") + repair
+            continue
+        if "WNM: Disassociation Imminent" in line:
+            box_request = when
+            continue
+        for pattern, cause in _PATTERNS:
+            if pattern.search(line):
+                detail = ""
+                if cause == CAUSE_KEY:
+                    detail = f"« {ssid} »" if ssid else ""
+                elif cause == CAUSE_REJECT:
+                    code = re.search(r"status_code=(\d+)", line)
+                    detail = f"code {code.group(1)}" if code else ""
+                add(when, cause, detail)
+                break
+    incidents.sort(key=lambda incident: incident["_t0"])
+    for incident in incidents:
+        incident.pop("_t", None)
+        incident.pop("_t0", None)
+    return incidents
+
+
+def history(days=7):
+    since = f"-{max(1, int(days))}d"
+    result = _run(["journalctl", "-o", "short-iso", "--no-pager", "--since", since, "-k",
+                   "-u", "NetworkManager", "-u", "wpa_supplicant", "-u", "num-wifi-garde", "-u", "num-link"],
+                  timeout=60)
+    return {"jours": days, "incidents": summarize_incidents(result.stdout.splitlines(), own_name=unique_name())}
+
+
+# --- Point d'accès fixé (point 21 : la Livebox faisait basculer le Pi) ---
+
+def current_bssid():
+    out = nmcli("-t", "-f", "ACTIVE,BSSID", "device", "wifi", "list", "--rescan", "no", check=False)
+    for line in out.splitlines():
+        fields = split_terse(line)
+        if len(fields) >= 2 and fields[0] == "yes":
+            return ":".join(fields[1:]).lower()
+    return None
+
+
+def pin_bssid(ssid, bssid=None):
+    """Fixe le point d'accès (BSSID) d'un réseau connu : NetworkManager ne
+    suit plus les demandes de bascule (WNM) de la box. Sans bssid : celui
+    auquel le Pi est relié maintenant."""
+    touch_action_stamp()
+    profiles = [p for p in wifi_profiles() if p["ssid"] == ssid]
+    if not profiles:
+        raise WifiError(f"« {ssid} » n'est pas mémorisé")
+    if bssid is None:
+        active = [p for p in profiles if p["interface"]]
+        if not active:
+            raise WifiError(f"« {ssid} » n'est pas le réseau actuel : donner le BSSID (num-wifi scan --bornes)")
+        bssid = current_bssid()
+        if not bssid:
+            raise WifiError("point d'accès actuel inconnu : donner le BSSID")
+    if not re.fullmatch(_MAC, bssid):
+        raise WifiError(f"BSSID « {bssid} » invalide (forme aa:bb:cc:dd:ee:ff)")
+    for profile in profiles:
+        nmcli("connection", "modify", "uuid", profile["uuid"], "802-11-wireless.bssid", bssid.lower())
+    return {"reseau": ssid, "borne": bssid.lower()}
+
+
+def unpin_bssid(ssid):
+    touch_action_stamp()
+    profiles = [p for p in wifi_profiles() if p["ssid"] == ssid]
+    if not profiles:
+        raise WifiError(f"« {ssid} » n'est pas mémorisé")
+    for profile in profiles:
+        nmcli("connection", "modify", "uuid", profile["uuid"], "802-11-wireless.bssid", "")
+    return {"reseau": ssid, "borne": None}
+
+
 # --- Commandes ---
 
 def wifi_connections():
@@ -847,8 +1033,9 @@ def hosting():
     return any(name == AP_CONNECTION and device == interface for name, _, device in wifi_connections())
 
 
-def scan():
-    """Réseaux visibles. En point d'accès, la puce (CYW43436) refuse de
+def scan(bornes=False):
+    """Réseaux visibles (bornes=True : avec leurs points d'accès, BSSID).
+    En point d'accès, la puce (CYW43436) refuse de
     chercher (« Reject scan trigger since one is already pending »,
     brcmf_escan_timeout, journal du 14 décembre) : on le dit une fois au lieu
     de relancer des recherches qui échouent en boucle."""
@@ -863,6 +1050,11 @@ def scan():
     known_ssids = {profile["ssid"] for profile in wifi_profiles()}
     for network in networks:
         network["connu"] = network["ssid"] in known_ssids
+    if bornes:
+        detail = parse_bssids(nmcli("-t", "-f", "IN-USE,BSSID,SSID,SIGNAL,CHAN", "device", "wifi", "list",
+                                    "--rescan", "no"))
+        for network in networks:
+            network["bornes"] = detail.get(network["ssid"], [])
     return networks
 
 
@@ -1110,8 +1302,15 @@ def _status():
                                     "--rescan", "no", check=False)):
         if network["actif"]:
             signal = network["signal"]
-    return {"mode": "client", "nom": name, "reseau": connection, "adresse": ips[0] if ips else None,
-            "signal": signal, "interface": interface}
+    result = {"mode": "client", "nom": name, "reseau": connection, "adresse": ips[0] if ips else None,
+              "signal": signal, "interface": interface, "borne": current_bssid()}
+    for profile in wifi_profiles():
+        if profile["interface"] == interface:
+            pinned = nmcli("-g", "802-11-wireless.bssid", "connection", "show", "uuid", profile["uuid"],
+                           check=False).strip().replace("\\", "").lower()
+            if pinned:
+                result["borne_fixee"] = pinned
+    return result
 
 
 MODULE_SSID = re.compile(r"^NUM-[0-9A-F]{4}$")
@@ -1195,12 +1394,20 @@ def show(command, result):
         for n in result:
             marks = ("  (connecté)" if n["actif"] else "") + ("  (mémorisé)" if n.get("connu") else "")
             print(f"{n['signal']:3d} %  {n['ssid']}  [{n['securite'] or 'ouvert'}]{marks}")
+            for b in n.get("bornes", []):
+                print(f"         borne {b['borne']}  {b['signal']:3d} %  canal {b['canal']}"
+                      + ("  (actuelle)" if b["actif"] else ""))
     elif command in ("etat", "connecter"):
         if result.get("profil") == "enregistré":
             print("profil enregistré utilisé (aucun mot de passe demandé)")
         if result["mode"] == "client":
             print(f"client du réseau « {result['reseau']} », adresse {result.get('adresse') or '?'}"
                   + (f", signal {result['signal']} %" if result.get("signal") is not None else ""))
+            if result.get("borne"):
+                print(f"point d'accès (borne) {result['borne']}"
+                      + ("  (fixé)" if result.get("borne_fixee") == result["borne"] else "")
+                      + (f"  ; fixé sur {result['borne_fixee']}" if result.get("borne_fixee")
+                         and result.get("borne_fixee") != result["borne"] else ""))
         elif result["mode"] == "point d'accès":
             clients = result.get("clients")
             print(f"point d'accès « {result['reseau']} », adresse {result['adresse']}"
@@ -1225,6 +1432,23 @@ def show(command, result):
             print("aucun réseau mémorisé")
         for n in result:
             print(n["ssid"] + ("  (connecté)" if n["actif"] else ""))
+    elif command == "historique":
+        incidents = result.get("incidents") or []
+        if not incidents:
+            print(f"aucun incident Wi-Fi depuis {result['jours']} jour(s)")
+        for i in incidents:
+            count = f" (x{i['nombre']})" if i["nombre"] > 1 else ""
+            line = f"{i['date']}  {i['cause']}{count}"
+            if i["detail"]:
+                line += f" : {i['detail']}"
+            print(line)
+            if i["reparation"]:
+                print(f"    réparation : {i['reparation']}")
+    elif command in ("fixer-borne", "liberer-borne"):
+        if result.get("borne"):
+            print(f"« {result['reseau']} » : point d'accès fixé sur {result['borne']} (bascules de la box ignorées)")
+        else:
+            print(f"« {result['reseau']} » : point d'accès libre (le Pi suit de nouveau la box)")
     elif command == "nettoyer":
         gone = result.get("supprimes") or []
         if not gone:
@@ -1289,7 +1513,8 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="num-wifi", description=__doc__.split("\n")[0])
     parser.add_argument("--json", action="store_true", help="réponse en JSON")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("scan", help="réseaux visibles")
+    scan_parser = sub.add_parser("scan", help="réseaux visibles")
+    scan_parser.add_argument("--bornes", action="store_true", help="avec les points d'accès (BSSID) de chaque réseau")
     connecting = sub.add_parser("connecter", help="rejoindre un réseau (mot de passe demandé)")
     connecting.add_argument("ssid")
     connecting.add_argument("--stdin", action="store_true", help="mot de passe sur l'entrée standard")
@@ -1303,6 +1528,13 @@ def build_parser():
     sub.add_parser("etat", help="mode, réseau, adresse")
     sub.add_parser("connus", help="réseaux mémorisés")
     sub.add_parser("nettoyer", help="un seul profil par réseau : supprime les doublons")
+    hist = sub.add_parser("historique", help="incidents Wi-Fi des derniers jours (cause, réparation)")
+    hist.add_argument("--jours", type=int, default=7)
+    pin = sub.add_parser("fixer-borne", help="fixer le point d'accès d'un réseau connu (ignore les bascules de la box)")
+    pin.add_argument("ssid")
+    pin.add_argument("bssid", nargs="?")
+    unpin = sub.add_parser("liberer-borne", help="ne plus fixer le point d'accès de ce réseau")
+    unpin.add_argument("ssid")
     sub.add_parser("occupe", help="liaison entre modules en cours : ni gardien ni point d'accès de secours (2 min)")
     sub.add_parser("nom", help="nom unique du Pi")
     sub.add_parser("diagnostic", help="point d'accès : pays, canal, sécurité, journal")
@@ -1324,10 +1556,10 @@ def main(argv=None):
     try:
         if args.command == "son" and args.action == "etat":
             pass
-        elif args.command not in ("nom", "etat", "scan", "connus", "sante") and os.geteuid() != 0:
+        elif args.command not in ("nom", "etat", "scan", "connus", "sante", "historique") and os.geteuid() != 0:
             raise WifiError("à lancer avec sudo (sudo num-wifi " + args.command + " …)")
         if args.command == "scan":
-            result = scan()
+            result = scan(bornes=args.bornes)
         elif args.command == "connecter":
             if args.stdin or args.json:
                 result = connect(args.ssid, read_password(True))
@@ -1351,6 +1583,12 @@ def main(argv=None):
             result = {"nom": unique_name()}
         elif args.command == "connus":
             result = known()
+        elif args.command == "historique":
+            result = history(args.jours)
+        elif args.command == "fixer-borne":
+            result = pin_bssid(args.ssid, args.bssid)
+        elif args.command == "liberer-borne":
+            result = unpin_bssid(args.ssid)
         elif args.command == "occupe":
             touch_action_stamp()
             result = {"occupe": True}

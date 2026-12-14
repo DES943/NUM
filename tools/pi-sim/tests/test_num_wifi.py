@@ -591,3 +591,94 @@ def test_auto_hosts_when_nothing_known_is_visible(nm, monkeypatch):
     monkeypatch.setattr(num_wifi.time, "monotonic", lambda: clock[0])
     result = num_wifi.auto(wait_s=6, sleep=lambda s: clock.__setitem__(0, clock[0] + s), jitter=0)
     assert result["secours"] is True and result["role"] == "hôte"
+
+
+# --- Historique des incidents et point d'accès fixé (points 21 et 23) ---
+
+_LOG = """\
+2026-01-05T08:00:00+0100 pi NetworkManager[1]: <info> device (wlan0): Activation: starting connection 'NUM-secours' (u1)
+2026-01-05T08:00:01+0100 pi wpa_supplicant[2]: wlan0: AP-ENABLED
+2026-01-05T08:00:01+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:aa completed
+2026-01-05T08:00:20+0100 pi wpa_supplicant[2]: wlan0: Reject scan trigger since one is already pending
+2026-01-05T08:00:21+0100 pi wpa_supplicant[2]: wlan0: Failed to initiate AP scan
+2026-01-05T08:00:30+0100 pi kernel: brcmfmac: brcmf_c_process_txcap_blob: no txcap_blob available (err=-2)
+2026-01-05T08:00:31+0100 pi kernel: brcmfmac: brcmf_cfg80211_set_power_mgmt: power save enabled
+2026-01-05T08:00:32+0100 pi kernel: ieee80211 phy0: brcmf_vif_set_mgmt_ie: vndr ie set error : -52
+2026-01-05T08:01:00+0100 pi wpa_supplicant[2]: wlan0: Trying to associate with 02:00:00:00:00:bb (SSID='NUM-0F0F' freq=2437 MHz)
+2026-01-05T08:01:02+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="NUM-0F0F" auth_failures=1 duration=10 reason=WRONG_KEY
+2026-01-05T08:01:05+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="NUM-0F0F" auth_failures=2 duration=20 reason=WRONG_KEY
+2026-01-05T08:02:00+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-ASSOC-REJECT bssid=02:00:00:00:00:bb status_code=16
+2026-01-05T18:00:00+0100 pi NetworkManager[1]: <info> device (wlan0): Connected to wireless network "Box"
+2026-01-05T18:00:00+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:01 completed
+2026-01-05T18:10:00+0100 pi wpa_supplicant[2]: wlan0: WNM: Disassociation Imminent - Disassociation Timer 15
+2026-01-05T18:10:02+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:02 completed
+2026-01-05T18:10:04+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:01 completed
+2026-01-05T19:00:00+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:02 completed
+2026-01-05T19:30:00+0100 pi kernel: brcmfmac: brcmf_sdio_bus_rxctl: resumed on timeout
+2026-01-05T19:30:40+0100 pi num-wifi[3]: num-wifi garde : redémarrage de la radio…
+"""
+
+
+def test_incident_history_from_journal():
+    incidents = num_wifi.summarize_incidents(_LOG.splitlines(), own_name="NUM-1DF3")
+    causes = [(i["cause"], i["nombre"]) for i in incidents]
+    assert causes == [
+        (num_wifi.CAUSE_ROLE, 1),           # NUM-secours (AP-ENABLED dans la même minute)
+        (num_wifi.CAUSE_SCAN, 2),           # recherches refusées en point d'accès, fusionnées
+        (num_wifi.CAUSE_KEY, 2),
+        (num_wifi.CAUSE_REJECT, 1),
+        (num_wifi.CAUSE_ROAM, 2),           # aller-retour demandé par la box
+        (num_wifi.CAUSE_ROAM, 1),           # bascule spontanée, une heure plus tard
+        (num_wifi.CAUSE_CHIP, 1),           # le bruit brcmfmac ordinaire n'est pas une panne
+    ]
+    assert incidents[2]["detail"] == "« NUM-0F0F »"
+    assert incidents[3]["detail"] == "code 16"
+    assert incidents[4]["detail"].endswith("(demandé par la box)")
+    assert "Box" in incidents[4]["detail"] and "->" in incidents[4]["detail"]
+    assert "box" not in incidents[5]["detail"]
+    assert incidents[6]["reparation"] == "redémarrage de la radio…"
+    assert incidents == sorted(incidents, key=lambda i: i["date"])
+
+
+def test_own_access_point_is_never_a_switch():
+    lines = [
+        "2026-01-05T08:00:00+0100 pi wpa_supplicant[2]: wlan0: AP-ENABLED",
+        "2026-01-05T08:00:01+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:aa completed",
+        "2026-01-05T08:05:00+0100 pi wpa_supplicant[2]: wlan0: AP-ENABLED",
+        "2026-01-05T08:05:01+0100 pi wpa_supplicant[2]: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:ab completed",
+    ]
+    assert num_wifi.summarize_incidents(lines) == []
+
+
+def test_historique_command_prints_incidents(capsys):
+    num_wifi.show("historique", {"jours": 3, "incidents": []})
+    assert "aucun incident Wi-Fi depuis 3 jour(s)" in capsys.readouterr().out
+    num_wifi.show("historique", {"jours": 3, "incidents": num_wifi.summarize_incidents(_LOG.splitlines())})
+    out = capsys.readouterr().out
+    assert "bascule de point d'accès (x2)" in out and "réparation : redémarrage de la radio" in out
+
+
+def test_parse_bssids_lists_each_access_point():
+    text = ("*:02\\:00\\:00\\:00\\:00\\:01:Box:70:6\n"
+            " :02\\:00\\:00\\:00\\:00\\:02:Box:82:44\n"
+            " :02\\:00\\:00\\:00\\:00\\:03::40:11\n")
+    bornes = num_wifi.parse_bssids(text)
+    assert list(bornes) == ["Box"]                  # réseau caché ignoré
+    assert [b["borne"] for b in bornes["Box"]] == ["02:00:00:00:00:02", "02:00:00:00:00:01"]
+    assert bornes["Box"][1]["actif"] and bornes["Box"][0]["canal"] == "44"
+
+
+def test_pin_bssid_checks_the_address(monkeypatch):
+    monkeypatch.setattr(num_wifi, "touch_action_stamp", lambda: None)
+    monkeypatch.setattr(num_wifi, "wifi_profiles",
+                        lambda: [{"nom": "Box", "uuid": "u1", "interface": "wlan0", "ssid": "Box"}])
+    calls = []
+    monkeypatch.setattr(num_wifi, "nmcli", lambda *args, **kw: calls.append(args) or "")
+    with pytest.raises(num_wifi.WifiError):
+        num_wifi.pin_bssid("Box", "pas-une-adresse")
+    with pytest.raises(num_wifi.WifiError):
+        num_wifi.pin_bssid("Inconnu", "02:00:00:00:00:01")
+    assert num_wifi.pin_bssid("Box", "02:00:00:00:00:0A") == {"reseau": "Box", "borne": "02:00:00:00:00:0a"}
+    assert calls[-1] == ("connection", "modify", "uuid", "u1", "802-11-wireless.bssid", "02:00:00:00:00:0a")
+    assert num_wifi.unpin_bssid("Box") == {"reseau": "Box", "borne": None}
+    assert calls[-1][-1] == ""

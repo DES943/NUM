@@ -21,9 +21,10 @@ enum class NoticeKind : uint8_t {
   Headset = 5,       // casque audio connecté
   WifiLost = 6,      // Wi-Fi perdu
   WifiBack = 7,      // Wi-Fi retrouvé
-  HeadsetLost = 8    // casque audio déconnecté
+  HeadsetLost = 8,   // casque audio déconnecté
+  WifiRoam = 9       // le Pi a changé de point d'accès (borne) sur le même réseau
 };
-constexpr uint8_t k_lastNoticeKind = 8;
+constexpr uint8_t k_lastNoticeKind = 9;
 
 constexpr int k_noticeCount = 6;
 constexpr size_t k_noticeIdSize = 4;

@@ -467,7 +467,8 @@ static NumIcons::Icon NoticeIcon(Link::NoticeKind kind) {
     case Link::NoticeKind::Headset:
     case Link::NoticeKind::HeadsetLost: return Icon::Headphones;
     case Link::NoticeKind::WifiLost:
-    case Link::NoticeKind::WifiBack: return Icon::Wifi;
+    case Link::NoticeKind::WifiBack:
+    case Link::NoticeKind::WifiRoam: return Icon::Wifi;
     default: return Icon::Bell;
   }
 }

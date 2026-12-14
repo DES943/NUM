@@ -2,7 +2,7 @@
 
 from pisim import presence
 from pisim.presence import (F_BLUETOOTH, F_HEADSET, F_HOTSPOT, F_NEARBY, F_PEER, F_PEER_BLUETOOTH, F_WIFI,
-                            N_HEADSET, N_PEER_JOINED, N_PEER_LEFT, N_WIFI_BACK, N_WIFI_LOST)
+                            N_HEADSET, N_PEER_JOINED, N_PEER_LEFT, N_WIFI_BACK, N_WIFI_LOST, N_WIFI_ROAM)
 
 
 def test_compute_state():
@@ -26,6 +26,12 @@ def test_notices_between():
     assert presence.notices_between(base, dict(base, peer="NUM-061C")) == [(N_PEER_JOINED, "NUM-061C est relié")]
     assert presence.notices_between(dict(base, peer="NUM-061C"), base) == [(N_PEER_LEFT, "NUM-061C est parti")]
     assert presence.notices_between(base, dict(base, headset="AirPods")) == [(N_HEADSET, "Casque connecté : AirPods")]
+    # Bascule de la box vers une autre borne du même réseau (point 21)
+    roam = dict(base, borne="aa:aa:aa:aa:aa:01")
+    assert presence.notices_between(roam, dict(roam, borne="aa:aa:aa:aa:aa:02")) \
+        == [(N_WIFI_ROAM, "Wi-Fi : autre borne de Box")]
+    assert presence.notices_between(dict(base, borne=None), roam) == []        # borne inconnue avant : rien
+    assert presence.notices_between(roam, dict(roam, reseau="Autre", borne="aa:aa:aa:aa:aa:02")) == []
 
 
 def test_notice_payload_cut_without_breaking_utf8():

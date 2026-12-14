@@ -30,6 +30,7 @@ N_HEADSET = 5
 N_WIFI_LOST = 6
 N_WIFI_BACK = 7
 N_HEADSET_LOST = 8
+N_WIFI_ROAM = 9               # même réseau, autre point d'accès (bascule de la box, point 21)
 
 NOTICE_TEXT_MAX = 47          # octets UTF-8 (la calculatrice en garde 47)
 POLL_S = 3.0                  # Wi-Fi et casque interrogés toutes les 3 s
@@ -74,6 +75,9 @@ def notices_between(old: dict, new: dict):
         out.append((N_WIFI_LOST, f"Wi-Fi perdu : {old['reseau']}"))
     elif new.get("reseau") and not old.get("reseau"):
         out.append((N_WIFI_BACK, f"Wi-Fi retrouvé : {new['reseau']}"))
+    elif new.get("reseau") and new.get("reseau") == old.get("reseau") and new.get("borne") \
+            and old.get("borne") and new.get("borne") != old.get("borne"):
+        out.append((N_WIFI_ROAM, f"Wi-Fi : autre borne de {new['reseau']}"))
     if new.get("peer") and new.get("peer") != old.get("peer"):
         out.append((N_PEER_JOINED, f"{new['peer']} est relié"))
     elif old.get("peer") and not new.get("peer"):
@@ -160,6 +164,7 @@ class ModuleWatcher:
             wifi_state, headset = dict(self._wifi_state), self._headset
         peer, transport = self._peer()
         return {"wifi": wifi_state, "reseau": wifi_state.get("reseau") if wifi_state.get("mode") == "client" else None,
+                "borne": wifi_state.get("borne") if wifi_state.get("mode") == "client" else None,
                 "hotspot": wifi_state.get("mode") == "point d'accès", "peer": peer, "transport": transport,
                 "headset": headset, "bluetooth": bool(getattr(self.bluetooth, "active", False)),
                 "nearby": self._nearby()}

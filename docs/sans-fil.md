@@ -416,6 +416,37 @@ bloquée (erreurs du pilote, interface inutilisable, aucun réseau vu) donne
 toujours la troisième, même si nmcli parle de mot de passe, et le mot de
 passe enregistré n'est alors plus redemandé.
 
+**Historique des incidents (point 23).** `num wifi historique [--jours N]`
+(7 jours par défaut, sans sudo) lit le journal du noyau, de NetworkManager,
+de wpa_supplicant, du gardien et de num-link (`journalctl -o short-iso`) et
+résume chaque incident sur une ligne : date, cause, nombre (incidents de
+même cause à moins de 90 s fusionnés), détail, réparation du gardien
+rattachée. Causes : mot de passe refusé (WRONG_KEY, avec le réseau),
+association refusée (code), rôle (le Pi lance son réseau), recherche refusée
+(point d'accès actif), bascule de point d'accès, puce bloquée. Le bruit
+ordinaire de brcmfmac (`err:-52`, `txcap_blob`, `power save`, `vndr ie set
+error`) n'est pas une panne ; seuls `-110`, `bus is down`, `firmware has
+halted`, `rxctl: resumed on timeout` ou une erreur SDIO comptent. Sur le
+journal du 14 décembre il retrouve les points 18 (mot de passe NUM-061C, ×4,
+×2, ×2), 19 (deux lancements du réseau à 08:11 et 08:16, association refusée
+code 16 ×3), 20 (recherches refusées ×21) et 21 (quatre allers-retours
+demandés par la Livebox entre 18:19 et 18:43) ; le gardien n'a rien réparé.
+
+**Bascules de la box (point 21).** Une box à deux points d'accès du même
+nom (Livebox) envoie des « WNM: Disassociation Imminent » : le Pi part sur
+l'autre borne et revient, avec une coupure et un DHCP à chaque fois, d'où
+des pics sur le canal 3. Le Pi les signale : `num wifi etat` montre la borne
+actuelle (BSSID), l'historique les compte (« demandé par la box » quand un
+WNM précède), et la calculatrice reçoit la notification « Wi-Fi : autre
+borne de X » (NOTIFY genre 9, icône Wi-Fi, ouvre Sans-fil). Pour les
+supprimer : `num wifi scan --bornes` liste les bornes de chaque réseau
+(signal, canal), puis `sudo num wifi fixer-borne "Livebox-XXXX" [BSSID]`
+(sans BSSID : la borne actuelle) écrit `802-11-wireless.bssid` dans le
+profil NetworkManager : le Pi ne s'associe plus qu'à cette borne et ignore
+les demandes de bascule. `sudo num wifi liberer-borne "Livebox-XXXX"`
+revient au comportement normal. Revers : loin de la borne fixée, le Pi ne
+prend plus l'autre ; à réserver à un lieu fixe (maison).
+
 ### 5.2 Protocole d'essai radio (casque Bluetooth classique), avant le point 10
 
 À suivre avant de réessayer les AirPods. Il protège le Pi sans rien coder :
