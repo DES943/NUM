@@ -28,9 +28,12 @@ static void PeerKey(const char * name, char * key, size_t size) {
   strlcpy(key, name, size);
   size_t length = strlen(key);
   if (length > 0 && key[length - 1] == ')') {
-    char * open = strstr(key, " (");
-    if (open != nullptr && open != key) {
-      *open = 0;
+    // Premier « ( » (liba n'a pas strstr sur la calculatrice)
+    for (size_t i = 1; i + 1 < length; i++) {
+      if (key[i] == ' ' && key[i + 1] == '(') {
+        key[i] = 0;
+        break;
+      }
     }
   }
 }
