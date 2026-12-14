@@ -668,16 +668,17 @@ def run_wireless_admin(args) -> int:
             if not store.pairs():
                 print("  aucun pair")
         elif args.action == "nettoyer":
-            for ident, name in store.tidy():
+            for ident, name in store.tidy(stale_days=args.jours):
                 removed += 1
-                _log(f"{label} : ancien pair « {name} » oublié ({ident[:8]}…), le plus récent est gardé")
+                _log(f"{label} : pair « {name} » oublié ({ident[:8]}…) : doublon, ou pas vu depuis "
+                     f"{args.jours:g} jours alors qu'un autre l'a été depuis")
         elif args.nom:
             gone = store.forget(args.nom)
             removed += len(gone)
             for ident in gone:
                 _log(f"{label} : {args.nom} oublié ({ident[:8]}…)")
     if args.action == "nettoyer" and not removed:
-        _log("aucun pair en double")
+        _log("aucun pair en double ni oublié")
     if args.action == "oublier" and not removed:
         _log("oublier NOM : nom ou identifiant inconnu (python -m pisim sans-fil liste)")
         return 1
@@ -947,8 +948,11 @@ def build_parser() -> argparse.ArgumentParser:
     scanning.add_argument("--bluetooth", action="store_true", help="appareils Bluetooth vus par le Mac")
     scanning.add_argument("--tout", action="store_true", help="--bluetooth : tous les appareils, pas seulement NUM")
     scanning.add_argument("--secondes", type=float, default=5.0, help="durée de la recherche (5)")
-    admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM, nettoyer (doublons)")
+    admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM, nettoyer (doublons, pairs disparus)")
     admin.add_argument("action", choices=["liste", "oublier", "nettoyer"])
+    admin.add_argument("--jours", type=float, default=14.0,
+                       help="nettoyer : oublie aussi les pairs pas vus depuis N jours (défaut 14) si un autre "
+                            "a été vu depuis")
     admin.add_argument("nom", nargs="?", metavar="NOM", help="oublier : nom ou identifiant du pair")
     sound = sub.add_parser("audio", help="casque Bluetooth du Pi (son des vidéos) : recherche, appairer, "
                                          "connecter, deconnecter, oublier, etat, volume")

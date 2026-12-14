@@ -491,7 +491,10 @@ class PairStore:
     """Identité de cette machine et clés d'appairage de ses pairs, dans un
     fichier JSON en mode 600 (dossier 700), hors du dépôt."""
 
-    def __init__(self, path: str, default_name: str):
+    def __init__(self, path: str, default_name: str, default_ident: bytes = None):
+        """default_ident : identifiant d'une identité créée ici (le Pi le tire
+        de son numéro de série : le même après une réinstallation ou un
+        renommage) ; sinon tiré au hasard."""
         self.path = path
         self.data = {"moi": None, "pairs": {}}
         try:
@@ -502,7 +505,9 @@ class PairStore:
         except (OSError, ValueError):
             pass
         if not self.data.get("moi"):
-            self.data["moi"] = {"id": secrets.token_hex(ID_SIZE), "nom": default_name}
+            ident = default_ident.hex() if default_ident and len(default_ident) == ID_SIZE \
+                else secrets.token_hex(ID_SIZE)
+            self.data["moi"] = {"id": ident, "nom": default_name}
             self._save()
 
     @property
@@ -550,17 +555,30 @@ class PairStore:
         self._save()
         return old if name and old != name else None
 
-    def tidy(self) -> list:
-        """Plusieurs pairs du même nom (appairé à nouveau après une
-        réinstallation) : garde le plus récent -> [(identifiant hex, nom)]
-        oubliés."""
-        def recent(item):
-            return item[1].get("vu") or item[1].get("depuis") or ""
+    @staticmethod
+    def _recent(entry) -> str:
+        return entry.get("vu") or entry.get("depuis") or ""
+
+    def tidy(self, stale_days: float = None, now: float = None) -> list:
+        """Oublie les pairs qui ne servent plus -> [(identifiant hex, nom)] :
+        plusieurs pairs du même nom (appairé à nouveau après une
+        réinstallation) : le plus récent est gardé ; avec stale_days, aussi
+        un pair pas vu depuis stale_days jours quand un autre a été vu
+        depuis (un Pi qui a changé d'identifiant, NUM-2423 à côté de
+        NUM-5B12, ou qui n'existe plus). Le pair vu en dernier reste
+        toujours."""
         best = {}
-        for ident, entry in sorted(self.data["pairs"].items(), key=recent, reverse=True):
+        ordered = sorted(self.data["pairs"].items(), key=lambda item: self._recent(item[1]), reverse=True)
+        for ident, entry in ordered:
             best.setdefault(entry.get("nom"), ident)
         gone = [(ident, entry.get("nom")) for ident, entry in self.data["pairs"].items()
                 if best.get(entry.get("nom")) != ident]
+        if stale_days is not None and ordered:
+            newest = self._recent(ordered[0][1])
+            limit = time.strftime("%Y-%m-%d %H:%M", time.localtime((now or time.time()) - stale_days * 86400))
+            gone += [(ident, entry.get("nom")) for ident, entry in ordered[1:]
+                     if (ident, entry.get("nom")) not in gone
+                     and self._recent(entry) < limit and self._recent(entry) < newest]
         for ident, _ in gone:
             del self.data["pairs"][ident]
         if gone:
@@ -577,8 +595,10 @@ class PairStore:
         return gone
 
     def pairs(self):
-        """[(identifiant, nom, entrée)]"""
-        return [(bytes.fromhex(i), e.get("nom", "?"), e) for i, e in self.data["pairs"].items()]
+        """[(identifiant, nom, entrée)], le pair vu le plus récemment d'abord
+        (c'est lui que le Mac cherche en premier)."""
+        ordered = sorted(self.data["pairs"].items(), key=lambda item: self._recent(item[1]), reverse=True)
+        return [(bytes.fromhex(i), e.get("nom", "?"), e) for i, e in ordered]
 
     def _save(self) -> None:
         folder = os.path.dirname(self.path)

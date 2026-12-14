@@ -302,6 +302,19 @@ git.
   de passe Wi-Fi restent dans NetworkManager (`/etc/NetworkManager/
   system-connections/`, root).
 - **Oublier un pair** : `pisim sans-fil oublier NOM` sur chaque machine.
+- **Identifiant stable (point 29)** : chaque machine a un identifiant de
+  16 octets, clé de ses pairs chez les autres. Celui d'un Pi vient
+  maintenant de son numéro de série (SHA-256 de `serial-number`, sinon de
+  l'adresse MAC du Wi-Fi) quand son identité est créée : une
+  réinstallation, un autre compte de service ou un renommage le gardent, et
+  un nouvel appairage remplace l'ancien au lieu de s'y ajouter. Une identité
+  déjà créée n'est jamais changée (les Mac appairés la connaissent). Le
+  14 décembre, le Mac gardait NUM-2423 (ancien identifiant, `48e996ee…`) à
+  côté de NUM-5B12 (`0f7e0b15…`) et le prenait en premier : il cherche
+  maintenant d'abord le pair vu le plus récemment, et `pisim sans-fil
+  nettoyer` oublie un pair pas vu depuis 14 jours (`--jours N`) quand un
+  autre a été vu depuis. Pour l'oublier tout de suite : `pisim sans-fil
+  oublier NUM-2423`.
 
 ## 5. Mobilité : réseaux Wi-Fi et réseau du Pi
 

@@ -8,6 +8,7 @@ import random
 import struct
 import sys
 import threading
+import time
 
 import pytest
 
@@ -787,3 +788,48 @@ def test_start_notify_retried_then_clear_cause():
     with pytest.raises(ConnectionError) as error:
         ble.start_notify_with_retry(never, lambda: None, log=logs.append, peer="NUM-061C", sleep=lambda s: None)
     assert "NUM-061C" in str(error.value) and "notifications" in str(error.value) and "3 essais" in str(error.value)
+
+
+def test_tidy_forgets_a_pi_that_no_longer_exists(tmp_path):
+    """Point 29 : NUM-2423 (ancien identifiant) à côté de NUM-5B12, pris en
+    premier ; nettoyer l'oublie une fois NUM-5B12 vu plus récemment."""
+    from pisim.secure import PairStore
+    store = PairStore(str(tmp_path / "p.json"), "Mac")
+    store.remember(b"\x48" * 16, "NUM-2423", b"k" * 32)
+    store.remember(b"\x0f" * 16, "NUM-5B12", b"k" * 32)
+    store.remember(b"\x03" * 16, "NUM-AAAA", b"k" * 32)
+    pairs = store.data["pairs"]
+    pairs[(b"\x48" * 16).hex()].update(depuis="2026-11-20 10:00", vu="2026-11-28 18:00")
+    pairs[(b"\x0f" * 16).hex()].update(depuis="2026-12-01 09:00", vu="2026-12-14 08:00")
+    pairs[(b"\x03" * 16).hex()].update(depuis="2026-12-10 09:00", vu="2026-12-12 08:00")
+    # Le plus récent d'abord : c'est lui que le Mac cherche
+    assert [name for _, name, _ in store.pairs()] == ["NUM-5B12", "NUM-AAAA", "NUM-2423"]
+    now = time.mktime(time.strptime("2026-12-15 12:00", "%Y-%m-%d %H:%M"))
+    assert store.tidy(now=now) == []                                # sans délai : doublons seulement
+    assert store.tidy(stale_days=14, now=now) == [((b"\x48" * 16).hex(), "NUM-2423")]
+    assert sorted(name for _, name, _ in store.pairs()) == ["NUM-5B12", "NUM-AAAA"]
+    # Le seul pair, même ancien, reste
+    alone = PairStore(str(tmp_path / "q.json"), "Mac")
+    alone.remember(b"\x48" * 16, "NUM-2423", b"k" * 32)
+    alone.data["pairs"][(b"\x48" * 16).hex()]["vu"] = "2025-01-01 10:00"
+    assert alone.tidy(stale_days=14, now=now) == []
+
+
+def test_pi_identity_survives_reinstall_and_rename(tmp_path):
+    """Point 29 : l'identifiant du Pi vient de son numéro de série ; un
+    fichier d'appairage refait (réinstallation, autre compte) le retrouve."""
+    from pisim.secure import PairStore
+    root = tmp_path / "root"
+    (root / "proc/device-tree").mkdir(parents=True)
+    (root / "proc/device-tree/serial-number").write_bytes(b"00000000a1b25b12\0")
+    ident = wireless.stable_ident(str(root))
+    assert ident is not None and len(ident) == 16
+    assert wireless.stable_ident(str(root)) == ident
+    first = PairStore(str(tmp_path / "a.json"), "NUM-2423", default_ident=ident)
+    again = PairStore(str(tmp_path / "b.json"), "NUM-5B12", default_ident=ident)
+    assert first.ident == again.ident == ident
+    # Une identité déjà créée n'est jamais changée (les Mac la connaissent)
+    old = PairStore(str(tmp_path / "c.json"), "NUM-2423")
+    kept = old.ident
+    assert PairStore(str(tmp_path / "c.json"), "NUM-5B12", default_ident=ident).ident == kept
+    assert wireless.stable_ident(str(tmp_path / "vide")) is None

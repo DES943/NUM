@@ -162,8 +162,29 @@ def client_name() -> str:
     return socket.gethostname().split(".")[0][:32] or "Mac"
 
 
+def stable_ident(root: str = "/"):
+    """Identifiant du Pi tiré de son numéro de série (sinon de l'adresse MAC
+    du Wi-Fi) : un Pi réinstallé ou renommé garde le même, et le Mac ne
+    garde pas deux pairs pour une seule machine (point 29). None : rien de
+    stable (Mac, simulateur) : tiré au hasard."""
+    import hashlib
+    sources = []
+    for relative in ("proc/device-tree/serial-number", "sys/class/net/wlan0/address"):
+        try:
+            with open(os.path.join(root, relative), "rb") as f:
+                value = f.read().strip(b"\0 \n")
+        except OSError:
+            continue
+        if value.strip(b"0:"):
+            sources.append(relative.encode() + b"=" + value)
+    if not sources:
+        return None
+    return hashlib.sha256(b"numlink identite\0" + sources[0]).digest()[:secure.ID_SIZE]
+
+
 def open_store(app: str, default_name: str) -> secure.PairStore:
-    store = secure.PairStore(config_path(app), default_name)
+    ident = stable_ident() if app == PI_APP and not os.environ.get("PISIM_SANS_FIL_DIR") else None
+    store = secure.PairStore(config_path(app), default_name, default_ident=ident)
     if app == PI_APP:
         store.rename(default_name)          # nom du Pi changé (numéro de série au lieu de la MAC)
     return store
