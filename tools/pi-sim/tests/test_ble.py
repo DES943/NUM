@@ -373,9 +373,22 @@ class _FakeBus:
         self.connected = False
 
 
+class _FakeVariant:
+    def __init__(self, signature, value):
+        self.signature, self.value = signature, value
+
+
 class _FakeProperties:
+    powered = True                            # adaptateur (point 23 : peut s'éteindre)
+    refuse = False                            # BlueZ refuse Powered au compte du service
+
     async def call_get(self, interface, name):
-        return True                           # adaptateur allumé
+        return _FakeVariant("b", _FakeProperties.powered)
+
+    async def call_set(self, interface, name, variant):
+        if _FakeProperties.refuse:
+            raise RuntimeError("Authentication Failed")
+        _FakeProperties.powered = variant.value
 
 
 class _FakeAdapter:
@@ -443,6 +456,7 @@ def _fake_bless(monkeypatch):
     monkeypatch.setattr(ble, "READVERTISE_AFTER_S", 0.0)
     _FakeBlessServer.instances.clear()
     _BLUEZ.servers.clear()
+    _FakeProperties.powered, _FakeProperties.refuse = True, False
 
 
 class _FakeCentral:
@@ -991,3 +1005,58 @@ def test_small_records_overtake_bulk_over_ble():
         assert b"".join(d for d in received if d != b"petite") == bytes(20_000)
     finally:
         connection.close()
+
+
+def test_power_on_as_root_goes_through_num_wifi():
+    """Point 23 : pi-sim rallume l'adaptateur par sudo -n num-wifi
+    bluetooth-allumer (règle sudo existante) et rend la raison d'un refus."""
+    import subprocess
+    seen = []
+
+    def ok(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout='{"bluetooth": "allumé"}\n', stderr="")
+
+    def refused(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout='{"erreur": "adaptateur Bluetooth toujours éteint"}\n',
+                                           stderr="")
+
+    def no_sudo(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="sudo: a password is required")
+    assert ble.power_on_as_root("/x/num-wifi", run=ok) == ""
+    assert seen[-1][-3:] == ["/x/num-wifi", "--json", "bluetooth-allumer"]
+    assert "toujours éteint" in ble.power_on_as_root(run=refused)
+    assert "password" in ble.power_on_as_root(run=no_sudo)
+
+
+def test_peripheral_powers_the_adapter_back_on(monkeypatch):
+    """Point 23 : l'adaptateur s'éteint pendant une liaison (puce relancée) ;
+    BlueZ refuse au service de le rallumer : pi-sim passe par num-wifi
+    bluetooth-allumer (root), puis le Pi se montre de nouveau."""
+    _fake_bless(monkeypatch)
+    calls = []
+
+    def as_root():
+        calls.append(1)
+        _FakeProperties.powered = True
+        return ""
+    monkeypatch.setattr(ble, "power_on_as_root", as_root)
+    links, logs = [], []
+    peripheral = ble.BlePeripheral("NUM-TEST", lambda pipe, address: links.append(pipe), log=logs.append)
+    try:
+        def wait(condition):
+            end = time.monotonic() + 3
+            while not condition():
+                assert time.monotonic() < end, logs
+                time.sleep(0.01)
+        wait(lambda: len(_BLUEZ.visible()) == 1)
+        pipe, _ = _FakeCentral().connect(name="NUM-TEST")
+        wait(lambda: len(links) == 1)
+        _FakeProperties.refuse = True
+        _FakeProperties.powered = False                     # plantage : adaptateur éteint
+        wait(lambda: links[0].remote_closed)                # liaison perdue tout de suite
+        wait(lambda: calls and len(_BLUEZ.visible()) == 1)  # rallumé en root, annonce relancée
+        assert _FakeProperties.powered
+        assert any("adaptateur éteint" in line for line in logs)
+    finally:
+        peripheral.close()

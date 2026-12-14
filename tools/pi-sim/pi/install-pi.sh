@@ -264,7 +264,7 @@ install -m 755 "$DIR/pi/num-wifi-secours.sh" /usr/local/sbin/num-wifi-secours
 sed -e "s|@UTILISATEUR@|$USER_NAME|g" -e "s|@DOSSIER@|$DIR|g" "$DIR/pi/num.sh" > /usr/local/bin/num
 chmod 755 /usr/local/bin/num
 SUDOERS=$(mktemp)
-printf '%s\n' "# NUM : le service pilote le Wi-Fi (Labo > Sans-fil), rien d'autre" \
+printf '%s\n' "# NUM : le service pilote le Wi-Fi (Labo > Sans-fil) et rallume le Bluetooth après un plantage (num-wifi bluetooth-allumer), rien d'autre" \
     "$USER_NAME ALL=(root) NOPASSWD: /usr/local/sbin/num-wifi" > "$SUDOERS"
 if visudo -cf "$SUDOERS" >/dev/null; then
     install -m 440 "$SUDOERS" /etc/sudoers.d/num-wifi

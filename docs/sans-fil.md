@@ -178,6 +178,20 @@ Réalisation (`pisim/ble.py`) :
   attend 1,5 s puis garde les paquets `0x00` non numérotés (il le dit).
   Testé avec une fausse radio qui perd 5 %, double 3 % et inverse 3 % des
   paquets dans les deux sens (`tests/test_ble.py`).
+- **Adaptateur éteint (point 23).** Après le plantage du point 21,
+  l'adaptateur était éteint et pi-sim ne pouvait pas le rallumer : BlueZ
+  refuse `Powered` au compte du service (« Authentication Failed »). BlueZ
+  ne passe pas par polkit pour cette propriété : une règle polkit ne
+  servirait à rien. L'équivalent est la règle sudo déjà installée pour
+  num-wifi : `num-wifi bluetooth-allumer` (root : `rfkill unblock`,
+  `systemctl start bluetooth`, `bluetoothctl power on`, vérifié par
+  `bluetoothctl show` ; refusé si `num bluetooth arret` l'a coupé exprès).
+  pi-sim l'appelle quand le rallumage par D-Bus est refusé. Toutes les 2 s,
+  la boucle de l'annonce lit aussi `Powered` : adaptateur éteint = liaison
+  perdue tout de suite, puis rallumage et annonce relancée (journal
+  « adaptateur éteint (plantage de la radio ?) ; rallumage »). pi-sim
+  n'éteint jamais l'adaptateur (seul `num bluetooth arret` le fait) : un
+  adaptateur éteint vient d'une puce relancée ou de bluetoothd redémarré.
 - **Petites trames devant (point 22).** En Bluetooth, `PeerConnection` a deux
   voies avant le chiffrement : la voie urgente (tout ce qui n'est pas
   REC_DATA : crédits, PING, FLOW… et les trames du canal 3 d'au plus 256

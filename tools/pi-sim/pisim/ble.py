@@ -670,11 +670,36 @@ def advertisement_problems(server, name: str) -> list:
     return problems
 
 
+NUM_WIFI = "/usr/local/sbin/num-wifi"
+
+
+def power_on_as_root(command=NUM_WIFI, run=None) -> str:
+    """Point 23 : BlueZ refuse au compte du service de rallumer
+    l'adaptateur (« Authentication Failed ») ; num-wifi bluetooth-allumer,
+    permis par la règle sudo de num-wifi (install-pi.sh), le fait en root.
+    Rend "" si c'est fait, sinon la raison."""
+    import json
+    import subprocess
+    run = run or subprocess.run
+    argv = [command, "--json", "bluetooth-allumer"]
+    if os.geteuid() != 0:
+        argv = ["sudo", "-n"] + argv
+    try:
+        result = run(argv, capture_output=True, text=True, timeout=40)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    try:
+        answer = json.loads((result.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return (result.stderr or "").strip()[-200:] or f"num-wifi : code {result.returncode}"
+    return "" if answer.get("bluetooth") else answer.get("erreur", "refusé")
+
+
 async def _power_on(server) -> None:
     """Adaptateur éteint (bluetoothctl : « Powered: no ») : on l'allume par
-    D-Bus (le compte du service est dans le groupe bluetooth). Sans
-    réponse claire, on laisse bless essayer ; un refus devient une cause
-    lisible."""
+    D-Bus (le compte du service est dans le groupe bluetooth), sinon en
+    root par num-wifi bluetooth-allumer (point 23). Sans réponse claire, on
+    laisse bless essayer ; un refus devient une cause lisible."""
     setup = getattr(server, "setup_task", None)
     if setup is not None:
         await setup
@@ -687,10 +712,17 @@ async def _power_on(server) -> None:
         if getattr(powered, "value", powered):
             return
         variant = type(powered)("b", True)
+    except Exception:
+        return                              # pas de réponse claire : bless essaiera
+    try:
         await properties.call_set("org.bluez.Adapter1", "Powered", variant)
+        return
     except Exception as error:
-        raise RuntimeError(f"adaptateur Bluetooth éteint et impossible à allumer ({error}) : "
-                           "bluetoothctl power on (ou sudo num bluetooth marche)") from error
+        refused = error
+    reason = await asyncio.get_running_loop().run_in_executor(None, power_on_as_root)
+    if reason:
+        raise RuntimeError(f"adaptateur Bluetooth éteint et impossible à allumer ({refused} ; en root : {reason}) : "
+                           "sudo num bluetooth marche")
 
 
 async def _keep_alias(adapter, name) -> None:
@@ -750,6 +782,7 @@ class BlePeripheral:
         self._slots = threading.BoundedSemaphore(NOTIFY_QUEUE)
         self._last_error = None
         self._waiting_classic = False
+        self._adapter_off = False
 
         self._name = name
         self._bless = (BlessServer, GATTAttributePermissions, GATTCharacteristicProperties)
@@ -758,7 +791,7 @@ class BlePeripheral:
             log(f"Bluetooth : nom « {name} » trop long pour l'annonce ({-advertising_room(name)} octet(s) de trop) : "
                 "le Mac risque de ne pas voir le service")
         try:
-            self._server = self._runner.run(self._build(), timeout=20)
+            self._server = self._runner.run(self._build(), timeout=40)
         except Exception as error:
             self._runner.stop()
             raise RuntimeError(explain_error(error)) from error
@@ -809,6 +842,21 @@ class BlePeripheral:
                 connected, advertising, classic = None, None, None
             if connected is False and self._hub.busy:
                 self._hub.disconnected()    # radio coupée sans FERME : la liaison est perdue tout de suite
+            try:
+                powered = self._runner.run(self._adapter_powered(), timeout=5)
+            except Exception:
+                powered = None
+            if powered is False:
+                # Point 23 : adaptateur éteint (puce relancée, bluetoothd
+                # redémarré) : liaison perdue, puis rallumé à la reconstruction
+                if self._hub.busy:
+                    self._hub.disconnected()
+                if not self._adapter_off:
+                    self.log("Bluetooth : adaptateur éteint (plantage de la radio ?) ; rallumage")
+                self._adapter_off = True
+                connected, advertising = False, False
+            elif powered and self._adapter_off:
+                self._adapter_off = False
             deferred = self._keeper.deferred
             relaunch = self._keeper.step(connected, advertising, classic)
             waiting = self._keeper.deferred > deferred
@@ -818,7 +866,7 @@ class BlePeripheral:
             if not relaunch:
                 continue
             try:
-                self._runner.run(self._readvertise(), timeout=15)
+                self._runner.run(self._readvertise(), timeout=40)
                 ok, error = True, None
             except Exception as failure:
                 ok, error = False, explain_error(failure)
@@ -829,6 +877,18 @@ class BlePeripheral:
             elif error != self._last_error:
                 self._last_error = error
                 self.log(f"Bluetooth : annonce impossible ({error}) ; nouvel essai")
+
+    async def _adapter_powered(self):
+        """Powered de l'adaptateur (None : on ne sait pas)."""
+        adapter = getattr(self._server, "adapter", None)
+        if adapter is None:
+            return None
+        try:
+            properties = adapter.get_interface("org.freedesktop.DBus.Properties")
+            powered = await properties.call_get("org.bluez.Adapter1", "Powered")
+            return bool(getattr(powered, "value", powered))
+        except Exception:
+            return None
 
     async def _radio_state(self):
         """(un central BLE est connecté ?, l'annonce est active ?, signature

@@ -637,6 +637,29 @@ def restart_wifi(steps=RECOVERY_STEPS):
                     cause=CAUSE_UNAVAILABLE, detail=" ; ".join(done))
 
 
+BLUETOOTH_CUT = "/etc/num-link/bluetooth-coupe"     # num bluetooth arret : éteint exprès
+
+
+def bluetooth_on(run=None, cut_file=BLUETOOTH_CUT):
+    """Rallume l'adaptateur Bluetooth (root ; point 23) : pi-sim n'a pas le
+    droit de le faire lui-même (« Authentication Failed » de BlueZ) quand
+    l'adaptateur s'est éteint (plantage de la puce, bluetoothd relancé).
+    Jamais s'il a été coupé exprès (num bluetooth arret)."""
+    run = run or _run
+    if os.path.exists(cut_file):
+        raise WifiError("Bluetooth coupé exprès (num bluetooth arret) : sudo num bluetooth marche",
+                        cause=CAUSE_UNAVAILABLE)
+    run(["rfkill", "unblock", "bluetooth"], timeout=10)
+    run(["systemctl", "start", "bluetooth"], timeout=20)
+    result = run(["bluetoothctl", "power", "on"], timeout=15)
+    show = run(["bluetoothctl", "show"], timeout=10)
+    powered = "Powered: yes" in (show.stdout or "")
+    if not powered:
+        raise WifiError("adaptateur Bluetooth toujours éteint", cause=CAUSE_UNAVAILABLE,
+                        detail=((result.stdout or "") + (result.stderr or "")).strip()[-300:])
+    return {"bluetooth": "allumé"}
+
+
 SOUND_UNITS = ("bluealsa", "bluealsa-aplay")
 
 
@@ -1531,6 +1554,8 @@ def show(command, result):
         show("etat", result)
     elif command in ("redemarrer-pi", "eteindre"):
         print("le Pi redémarre" if command == "redemarrer-pi" else "le Pi s'éteint")
+    elif command == "bluetooth-allumer":
+        print("Bluetooth : adaptateur allumé")
     elif command == "son":
         for unit, state in result["son"].items():
             print(f"{unit} : {state}")
@@ -1600,6 +1625,7 @@ def build_parser():
     watching.add_argument("--periode", type=float, default=GUARD_PERIOD_S)
     sub.add_parser("redemarrer-pi", help="redémarre le Pi")
     sub.add_parser("eteindre", help="éteint le Pi")
+    sub.add_parser("bluetooth-allumer", help="rallume l'adaptateur Bluetooth (pi-sim, après un plantage)")
     sound = sub.add_parser("son", help="bluealsa (son Bluetooth) : marche, arret, etat")
     sound.add_argument("action", choices=["marche", "arret", "etat"])
     starting = sub.add_parser("auto", help="au démarrage : point d'accès si aucun réseau connu")
@@ -1666,6 +1692,8 @@ def main(argv=None):
             result = power(args.command)
         elif args.command == "son":
             result = sound(args.action)
+        elif args.command == "bluetooth-allumer":
+            result = bluetooth_on()
         else:
             result = auto(args.attente)
     except WifiError as error:

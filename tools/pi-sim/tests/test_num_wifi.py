@@ -553,6 +553,35 @@ def test_sound_starts_only_bluealsa_and_stops_both():
     assert ["systemctl", "stop", "bluealsa"] in calls and ["systemctl", "stop", "bluealsa-aplay"] in calls
 
 
+def test_bluetooth_on_powers_the_adapter_unless_cut(tmp_path):
+    """Point 23 : rallumage en root (rfkill, bluetoothctl power on), jamais
+    après num bluetooth arret."""
+    calls, powered = [], ["no"]
+
+    def run(argv, timeout=40):
+        calls.append(argv)
+        if argv[:2] == ["bluetoothctl", "power"]:
+            powered[0] = "yes"
+        out = f"Controller AA\n\tPowered: {powered[0]}\n" if argv[:2] == ["bluetoothctl", "show"] else ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    cut = tmp_path / "bluetooth-coupe"
+    assert num_wifi.bluetooth_on(run=run, cut_file=str(cut)) == {"bluetooth": "allumé"}
+    assert ["rfkill", "unblock", "bluetooth"] in calls and ["bluetoothctl", "power", "on"] in calls
+    cut.write_text("x")
+    calls.clear()
+    with pytest.raises(num_wifi.WifiError, match="coupé exprès"):
+        num_wifi.bluetooth_on(run=run, cut_file=str(cut))
+    assert not calls
+
+    def dead(argv, timeout=40):
+        out = "\tPowered: no\n" if argv[:2] == ["bluetoothctl", "show"] else ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="Failed to set power on: org.bluez.Error.Failed")
+    cut.unlink()
+    with pytest.raises(num_wifi.WifiError, match="toujours éteint"):
+        num_wifi.bluetooth_on(run=dead, cut_file=str(cut))
+
+
 def test_choose_role_one_host_only():
     """Point 12 : un réseau de module déjà connu est rejoint plutôt que d'en
     créer un second ; un réseau connu visible (box) est attendu."""
