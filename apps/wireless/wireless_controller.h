@@ -34,6 +34,12 @@ public:
   /* Panneau qui remplace les lignes first à last (calibrage du son) : sombre,
    * ou éclairé au moment du bip ; first < 0 : aucun */
   void setPanel(int first, int last, bool lit);
+  /* Anneau d'activité (NumIcons::DrawActivity) à la place des lignes first
+   * à last, autour de l'icône de l'action ; first < 0 : aucun. La phase
+   * ne salit que le carré de l'anneau. */
+  void setActivity(int first, int last, Icon icon);
+  void setActivityPhase(int phase);
+  bool hasActivity() const { return m_activityFirst >= 0; }
 private:
   static constexpr KDCoordinate k_top = 3;
   static constexpr KDCoordinate k_lineHeight = 18;
@@ -41,6 +47,12 @@ private:
   KDRect lineRect(int line) const { return KDRect(0, k_top + line * k_lineHeight, bounds().width(), k_lineHeight); }
   void drawLine(KDContext * ctx, int line) const;
   bool inPanel(int line) const { return m_panelFirst >= 0 && line >= m_panelFirst && line <= m_panelLast; }
+  bool inActivity(int line) const { return m_activityFirst >= 0 && line >= m_activityFirst && line <= m_activityLast; }
+  KDRect activityArea() const;
+  int m_activityFirst = -1;
+  int m_activityLast = -1;
+  Icon m_activityIcon = Icon::None;
+  int m_activityPhase = 0;
   int m_panelFirst = -1;
   int m_panelLast = -1;
   bool m_panelLit = false;
@@ -87,6 +99,9 @@ private:
   static constexpr int k_offsetStep = 10;
   static constexpr uint64_t k_flashMs = 100;            // éclair du calibrage
 
+  int m_activityFirst = -1;    // anneau d'activité de l'écran en cours de rendu
+  int m_activityLast = -1;
+  NumIcons::Icon m_activityIcon = NumIcons::Icon::None;
   bool fire() override;
   bool pairingNoticeReceived(const uint8_t * data, size_t length) override;
   void update();
@@ -107,6 +122,8 @@ private:
   void setMode(Mode mode);
   int items(Item * out) const;
   void render();
+  void renderScreen();
+  void showActivity(int first, int last, NumIcons::Icon icon);
   void renderHome();
   void renderModuleMenu();
   void renderAudio();

@@ -86,7 +86,7 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 **C — Labo et interface**
 - [x] **Icônes de la barre du haut** (9) — fait (`docs/captures/barre-icones.png`) : mini-icônes de 9 pixels collées en haut contre la batterie (shift/alpha passe à leur gauche) ; le titre est centré sur l'écran s'il tient, sinon dans la place libre, jamais recouvert (titres les plus longs : DISCUSSION, CONNEXIONS).
 - [x] **Diagnostic : version de NUM** (10) — fait (`docs/captures/labo-diagnostic.png`) : « NUM 1.0.0 (commit) » comme dans À propos.
-- [ ] **Écran d'attente et animations** (11)
+- [x] **Écran d'attente et animations** (11) — fait (`docs/captures/connexions-en-cours.png`, `connexions-animation.gif`, `connexions-recherche-wifi.png`) : « Patientez... » remplacé par le nom de l'action (Connexion au Wi-Fi, Création du réseau, Appairage…) et un anneau de 12 points qui tourne autour de son icône (`NumIcons::DrawActivity`, un tour par seconde, seul son carré est redessiné) ; aussi pendant les recherches (Wi-Fi, modules, casque), l'attente de l'appairage et l'arrêt du Pi. `PISIM_WIFI_DELAI` ralentit le Wi-Fi simulé pour voir ces écrans.
 - [ ] **Chargement des réglages venus du Pi** (12)
 - [ ] **Labo caché à l'extinction** (13)
 - [ ] **Code du Labo au build** (14)

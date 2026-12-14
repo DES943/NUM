@@ -236,7 +236,8 @@ class SimulatedWifi:
         self.known_networks = ["Box-maison"]
         self.changed = set()        # réseaux dont le mot de passe a changé depuis (essais)
         self.password = None
-        self.delay = 0.3
+        # PISIM_WIFI_DELAI (s) : réponses plus lentes, pour voir les écrans d'attente
+        self.delay = float(os.environ.get("PISIM_WIFI_DELAI", "0.3"))
         self.stuck = False          # essais : puce bloquée (réparée par restart)
         self.powered = []           # essais : redemarrer-pi, eteindre demandés
 
@@ -291,6 +292,7 @@ class SimulatedWifi:
         return {"oublie": ssid}
 
     def create(self, new_password=False):
+        time.sleep(self.delay)
         if new_password or not self.password:     # toujours le même, sauf demande explicite
             self.password = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(12))
         self.mode = "point d'accès"
@@ -301,6 +303,7 @@ class SimulatedWifi:
         return {"occupe": True}
 
     def stop(self):
+        time.sleep(self.delay)
         was = self.mode == "point d'accès"
         self.mode = "client" if self.known_networks else "aucun"
         self.network = self.known_networks[0] if self.known_networks else ""

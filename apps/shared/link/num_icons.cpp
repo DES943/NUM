@@ -161,3 +161,93 @@ void DrawScene(KDContext * ctx, KDRect area, Icon left, Icon right, int phase, K
 }
 
 }
+
+namespace NumIcons {
+
+/* Anneau d'activité : 12 points autour de l'icône ; une tête pleine suivie
+ * d'une traîne qui pâlit, les autres points en couleur de piste. Peint par
+ * bandes de 8 lignes, chaque pixel une fois (icône, points lissés au bord,
+ * fond). Positions des points : cos/sin × 1024 des 12 angles. */
+static constexpr int k_ringDots = 12;
+static constexpr int16_t k_cos[k_ringDots] = {0, 512, 887, 1024, 887, 512, 0, -512, -887, -1024, -887, -512};
+static constexpr int16_t k_sin[k_ringDots] = {-1024, -887, -512, 0, 512, 887, 1024, 887, 512, 0, -512, -887};
+
+KDRect ActivityBox(KDRect area) {
+  KDCoordinate cx = area.x() + area.width() / 2;
+  KDCoordinate cy = area.y() + area.height() / 2;
+  KDCoordinate half = k_activityRadius + 5;
+  return KDRect(cx - half, cy - half, 2 * half, 2 * half);
+}
+
+void DrawActivity(KDContext * ctx, KDRect area, Icon icon, int phase, KDColor color, KDColor background) {
+  KDRect box = ActivityBox(area);
+  // Autour de la boîte : quatre bandes de fond
+  ctx->fillRect(KDRect(area.x(), area.y(), area.width(), box.y() - area.y()), background);
+  ctx->fillRect(KDRect(area.x(), box.bottom() + 1, area.width(), area.bottom() - box.bottom()), background);
+  ctx->fillRect(KDRect(area.x(), box.y(), box.x() - area.x(), box.height()), background);
+  ctx->fillRect(KDRect(box.right() + 1, box.y(), area.right() - box.right(), box.height()), background);
+  KDCoordinate cx = box.x() + box.width() / 2;
+  KDCoordinate cy = box.y() + box.height() / 2;
+  // Couleur et rayon (×4) de chaque point
+  KDColor dotColor[k_ringDots];
+  int dotRadius4[k_ringDots];
+  int dotX[k_ringDots], dotY[k_ringDots];
+  KDColor track = KDColor::blend(color, background, 45);
+  int head = ((phase % k_ringDots) + k_ringDots) % k_ringDots;
+  for (int i = 0; i < k_ringDots; i++) {
+    int behind = (head - i + k_ringDots) % k_ringDots;
+    if (behind < 6) {
+      dotColor[i] = KDColor::blend(color, track, 255 - behind * 38);
+      dotRadius4[i] = 14 - behind;          // 3,5 px pour la tête, puis plus petits
+    } else {
+      dotColor[i] = track;
+      dotRadius4[i] = 8;
+    }
+    dotX[i] = cx * 4 + k_cos[i] * k_activityRadius * 4 / 1024;
+    dotY[i] = cy * 4 + k_sin[i] * k_activityRadius * 4 / 1024;
+  }
+  const uint16_t * bitmap = Bitmap(icon);
+  constexpr int k_scale = 2;
+  KDCoordinate iconSide = k_size * k_scale;
+  KDCoordinate iconX = cx - iconSide / 2;
+  KDCoordinate iconY = cy - iconSide / 2;
+  constexpr int k_band = 8;
+  KDColor pixels[(2 * k_activityRadius + 10) * k_band];
+  KDColor working[(2 * k_activityRadius + 10) * k_band];
+  for (KDCoordinate y0 = box.y(); y0 <= box.bottom(); y0 += k_band) {
+    int rows = box.bottom() + 1 - y0 < k_band ? box.bottom() + 1 - y0 : k_band;
+    for (int r = 0; r < rows; r++) {
+      KDCoordinate y = y0 + r;
+      for (KDCoordinate x = box.x(); x <= box.right(); x++) {
+        KDColor c = background;
+        if (bitmap != nullptr && x >= iconX && x < iconX + iconSide && y >= iconY && y < iconY + iconSide) {
+          int row = (y - iconY) / k_scale;
+          int column = (x - iconX) / k_scale;
+          if (bitmap[row] & (1 << (k_size - 1 - column))) {
+            c = color;
+          }
+        } else {
+          // Centre du pixel en quarts de pixel
+          int px = x * 4 + 2, py = y * 4 + 2;
+          for (int i = 0; i < k_ringDots; i++) {
+            int dx = px - dotX[i], dy = py - dotY[i];
+            int d2 = dx * dx + dy * dy;
+            int rad = dotRadius4[i];
+            if (d2 <= (rad - 2) * (rad - 2)) {
+              c = dotColor[i];
+              break;
+            }
+            if (d2 <= (rad + 2) * (rad + 2)) {
+              c = KDColor::blend(dotColor[i], background, 128);   // bord adouci
+              break;
+            }
+          }
+        }
+        pixels[r * box.width() + (x - box.x())] = c;
+      }
+    }
+    ctx->fillRectWithPixels(KDRect(box.x(), y0, box.width(), rows), pixels, working);
+  }
+}
+
+}

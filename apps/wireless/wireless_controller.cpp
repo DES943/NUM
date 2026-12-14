@@ -114,6 +114,38 @@ void LinesView::setPanel(int first, int last, bool lit) {
   m_panelLit = lit;
 }
 
+KDRect LinesView::activityArea() const {
+  KDRect first = lineRect(m_activityFirst);
+  KDRect last = lineRect(m_activityLast);
+  return KDRect(0, first.y(), bounds().width(), last.bottom() + 1 - first.y());
+}
+
+void LinesView::setActivity(int first, int last, Icon icon) {
+  if (first == m_activityFirst && (first < 0 || (last == m_activityLast && icon == m_activityIcon))) {
+    return;
+  }
+  for (int i = 0; i < k_lines; i++) {
+    bool before = inActivity(i);
+    bool after = first >= 0 && i >= first && i <= last;
+    if (before || after) {
+      markRectAsDirty(lineRect(i));
+    }
+  }
+  m_activityFirst = first;
+  m_activityLast = first >= 0 ? last : -1;
+  m_activityIcon = icon;
+}
+
+void LinesView::setActivityPhase(int phase) {
+  if (phase == m_activityPhase) {
+    return;
+  }
+  m_activityPhase = phase;
+  if (m_activityFirst >= 0) {
+    markRectAsDirty(NumIcons::ActivityBox(activityArea()));
+  }
+}
+
 void LinesView::drawLine(KDContext * ctx, int i) const {
   KDCoordinate width = bounds().width();
   KDColor page = Palette::BackgroundApps;
@@ -244,9 +276,12 @@ void LinesView::drawRect(KDContext * ctx, KDRect rect) const {
   KDColor page = Palette::BackgroundApps;
   ctx->fillRect(KDRect(0, 0, width, k_top).intersectedWith(rect), page);
   for (int i = 0; i < k_lines; i++) {
-    if (rect.intersects(lineRect(i))) {
+    if (rect.intersects(lineRect(i)) && !inActivity(i)) {
       drawLine(ctx, i);
     }
+  }
+  if (m_activityFirst >= 0 && rect.intersects(activityArea())) {
+    NumIcons::DrawActivity(ctx, activityArea(), m_activityIcon, m_activityPhase, NumIcons::k_accent, page);
   }
   KDCoordinate bottom = lineRect(k_lines - 1).bottom() + 1;
   ctx->fillRect(KDRect(0, bottom, width, bounds().height() - bottom).intersectedWith(rect), page);
@@ -1155,6 +1190,9 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
 
 void WirelessController::update() {
   uint64_t now = Ion::Timing::millis();
+  if (m_view.hasActivity()) {
+    m_view.setActivityPhase(static_cast<int>(now / 80));
+  }
   m_session->update(now);
   bool connected = m_session->isConnected();
   // Écran d'attente commun, sauf après « Éteindre le Pi » (consigne de débrancher)
@@ -1268,7 +1306,58 @@ int WirelessController::wrap(const char * text, int line, int maxLine, LinesView
   return line;
 }
 
+/* Titre et icône de l'écran « en cours », selon la demande en attente */
+static I18n::Message BusyTitle(uint8_t request) {
+  switch (request) {
+    case k_reqConnect: return I18n::Message::WirelessBusyConnect;
+    case k_reqCreate: return I18n::Message::WirelessBusyCreate;
+    case k_reqStop: return I18n::Message::WirelessBusyStop;
+    case k_reqForget: case k_reqAudioForget: return I18n::Message::WirelessBusyForget;
+    case k_reqLink: return I18n::Message::WirelessBusyLink;
+    case k_reqUnlink: return I18n::Message::WirelessBusyUnlink;
+    case k_reqBluetooth: return I18n::Message::WirelessBusyBluetooth;
+    case k_reqCode: return I18n::Message::WirelessBusyPairing;
+    case k_reqRestartWifi: return I18n::Message::WirelessBusyRestartWifi;
+    case k_reqReboot: return I18n::Message::WirelessBusyReboot;
+    case k_reqPowerOff: return I18n::Message::WirelessBusyPowerOff;
+    case k_reqAudioPair: case k_reqAudioConnect: return I18n::Message::WirelessBusyAudio;
+    case k_reqAudioDisconnect: return I18n::Message::WirelessBusyAudioOff;
+    default: return I18n::Message::WirelessBusy;
+  }
+}
+
+static NumIcons::Icon BusyIcon(uint8_t request) {
+  using Icon = NumIcons::Icon;
+  switch (request) {
+    case k_reqConnect: case k_reqForget: return Icon::Wifi;
+    case k_reqCreate: case k_reqStop: return Icon::Share;
+    case k_reqLink: case k_reqUnlink: return Icon::Link;
+    case k_reqBluetooth: return Icon::Bluetooth;
+    case k_reqCode: return Icon::Key;
+    case k_reqRestartWifi: return Icon::Refresh;
+    case k_reqReboot: case k_reqPowerOff: return Icon::Power;
+    case k_reqAudioPair: case k_reqAudioConnect: case k_reqAudioDisconnect: case k_reqAudioForget:
+      return Icon::Headphones;
+    default: return Icon::Board;
+  }
+}
+
 void WirelessController::render() {
+  m_activityFirst = -1;
+  renderScreen();
+  m_view.setActivity(m_activityFirst, m_activityLast, m_activityIcon);
+}
+
+void WirelessController::showActivity(int first, int last, NumIcons::Icon icon) {
+  m_activityFirst = first;
+  m_activityLast = last;
+  m_activityIcon = icon;
+  for (int i = first; i <= last; i++) {
+    m_view.setLine(i, "");
+  }
+}
+
+void WirelessController::renderScreen() {
   switch (m_mode) {
     case Mode::Home: renderHome(); break;
     case Mode::ModuleMenu: renderModuleMenu(); break;
@@ -1552,6 +1641,10 @@ void WirelessController::renderList() {
       line = wrap(I18n::translate(I18n::Message::WirelessAudioPairingHint), line, 3, Style::Text);
     }
     m_view.setLine(line++, I18n::translate(I18n::Message::WirelessSearching), Style::Dim, Icon::Search);
+    Icon searched = m_listKind == ListKind::Audio ? Icon::Headphones
+                    : (m_listKind == ListKind::Modules ? Icon::Board : Icon::Wifi);
+    showActivity(line, line + 4, searched);
+    line += 5;
   } else if (m_listDone && m_listHosting) {
     // Pas une panne : le Pi héberge son réseau, la puce ne peut pas chercher
     line = wrap(m_listError[0] != 0 ? m_listError : I18n::translate(I18n::Message::WirelessHostingNoScan),
@@ -1713,12 +1806,15 @@ void WirelessController::renderShutdown() {
   int next;
   if (!m_shutdownLost) {
     m_view.setLine(2, I18n::translate(I18n::Message::WirelessShutdownRunning));
-    next = wrap(I18n::translate(I18n::Message::WirelessShutdownWait), 4, 9, LinesView::Style::Dim);
+    showActivity(3, 7, NumIcons::Icon::Power);
+    next = wrap(I18n::translate(I18n::Message::WirelessShutdownWait), 8, 10, LinesView::Style::Dim);
   } else {
     m_view.setLine(2, I18n::translate(I18n::Message::WirelessShutdownDone));
     next = wrap(I18n::translate(I18n::Message::WirelessShutdownLed), 4, 9, LinesView::Style::Text);
   }
-  m_view.setLine(3, "");
+  if (m_shutdownLost) {
+    m_view.setLine(3, "");
+  }
   while (next < 11) {
     m_view.setLine(next++, "");
   }
@@ -1731,10 +1827,18 @@ void WirelessController::renderMessage() {
                  LinesView::Style::Title);
   int next = 1;
   if (busy) {
+    // L'anneau tourne autour de l'icône de l'action ; le Pi dit où il en est
+    m_view.setLine(0, I18n::translate(BusyTitle(m_waitingFor)), LinesView::Style::Title);
+    showActivity(1, 5, BusyIcon(m_waitingFor));
     next = wrap(m_message[0] != 0 && m_waitingFor != 0 ? m_message : I18n::translate(I18n::Message::WirelessBusyHint),
-                1, 9, LinesView::Style::Dim);
+                6, 10, LinesView::Style::Text);
   } else {
     next = wrap(m_message, 1, 10, m_messageError ? LinesView::Style::Error : LinesView::Style::Text);
+    if (m_pairingPending && next + 4 <= 10) {
+      // Code affiché : on attend que l'autre appareil le tape
+      showActivity(next, next + 4, NumIcons::Icon::Key);
+      next += 5;
+    }
   }
   while (next < 11) {
     m_view.setLine(next++, "");

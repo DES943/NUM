@@ -50,6 +50,14 @@ void DrawWaitingDots(KDContext * ctx, KDRect area, int phase, KDColor color, KDC
 constexpr KDCoordinate k_sceneWidth = 3 * k_size * 2 + 40 + 2 * 18;
 void DrawScene(KDContext * ctx, KDRect area, Icon left, Icon right, int phase, KDColor color, KDColor background);
 
+/* Anneau d'activité (écrans « en cours ») : 12 points tournent autour de
+ * l'icône de l'action (x2), une tête pleine et sa traîne. area est couverte
+ * une fois ; ActivityBox(area) est le carré qui change d'une phase à
+ * l'autre (à salir seul). Une phase par ~80 ms : un tour par seconde. */
+constexpr KDCoordinate k_activityRadius = 30;
+KDRect ActivityBox(KDRect area);
+void DrawActivity(KDContext * ctx, KDRect area, Icon icon, int phase, KDColor color, KDColor background);
+
 }
 
 #endif
