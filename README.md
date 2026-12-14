@@ -292,7 +292,7 @@ Pendant la lecture : OK met en pause ou reprend ; **OK tenu** lit en **2x** tant
 - Couleurs des formats 256 couleurs : un GIF garde sa propre palette et ses index (rien n'est recalculé) ; une autre source reçoit une palette adaptée à chaque scène, avec un tramage léger. `--dither none|bayer|fs` (`video`, `library`, `prepare`) le change : `bayer` par défaut, stable d'une image à l'autre ; `fs` plus fin à l'arrêt, mais beaucoup plus lourd avec `--delta`. `video --check FICHIER --capture avant-apres.png --at 3` compare sans calculatrice la source, l'ancienne palette fixe et la nouvelle conversion (exemples dans `docs/captures/`).
 - `prepare` : convertit une fois en tuiles déjà compressées (image clé chaque seconde, puis seulement ce qui change) ; à faire sur le Mac ou le Pi, puis copier le `.numv` dans `videos/`.
 - `--delta` : n'envoie que les tuiles qui ont changé ; `--fps` : images par seconde au plus (30) ; `--loop` : en boucle ; `--duration N` (stream) : s'arrête après N secondes. Ctrl+C arrête proprement (bilan compris).
-- Échantillons suivis dans `tools/pi-sim/samples/` : `test.gif` (mire, 11 Ko) et une version de la même vidéo par format et encodage (`test-160x120-256c.gif`, `test-320x240-256c.gif`, `test-160x120-16bits.png`, `test-320x240-16bits.png`, PNG animés pour les 16 bits). Les autres vidéos ne vont jamais dans Git (`.gitignore`) : `tools/pi-sim/videos/` est prévu pour elles (une source par film).
+- Échantillons suivis dans `tools/pi-sim/samples/` : `test.gif` (mire, 11 Ko) et `test-320x240-16bits.png` (PNG animé, 320x240 en 16 bits). Les autres vidéos ne vont jamais dans Git (`.gitignore`) : `tools/pi-sim/videos/` est prévu pour elles (une source par film).
 
 **Tests** :
 ```bash

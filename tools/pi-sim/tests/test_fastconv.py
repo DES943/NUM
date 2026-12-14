@@ -418,7 +418,7 @@ def test_animated_images_go_to_workers_except_gif_to_palette(tmp_path):
 
 
 def test_animated_png_converted_in_worker_and_seekable():
-    sample = os.path.join(os.path.dirname(__file__), "..", "samples", "test-160x120-16bits.png")
+    sample = os.path.join(os.path.dirname(__file__), "..", "samples", "test-320x240-16bits.png")
     cache = convert.Cache(50, workers=1, log=lambda _: None)
     try:
         entry, _ = cache.open(sample, "160x120-16bits", 15, True, "bayer")
