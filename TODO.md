@@ -107,7 +107,7 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 - [x] **Adaptateur éteint après plantage** (23) — fait, testé sur Mac (faux BlueZ) : BlueZ n'utilise pas polkit pour allumer l'adaptateur, donc l'équivalent est `num-wifi bluetooth-allumer`, en root par la règle sudo de num-wifi (installée par install-pi.sh), jamais si `num bluetooth arret` l'a coupé. pi-sim l'appelle quand D-Bus refuse, et sa boucle d'annonce vérifie l'adaptateur toutes les 2 s (éteint : liaison fermée, rallumage, annonce relancée). pi-sim n'éteint jamais l'adaptateur. À vérifier en vrai : `sudo bluetoothctl power off` pendant que num-link tourne → rallumé en ~2 s (`num journal`).
 
 **G — Pi, mémoire, outils**
-- [ ] **Swap zram perdu avec --demarrage-rapide** (24)
+- [x] **Swap zram perdu avec --demarrage-rapide** (24) — fait : `--demarrage-rapide` masquait `rpi-resize-swap-file.service`, dont dépend le zram de Raspberry Pi OS. Il n'est plus masqué (install-pi.sh le démasque sur un Pi déjà installé) ; `num-swap.service` crée un zram de la taille de la mémoire s'il n'y a toujours aucun swap après `swap.target` ; `pisim selftest` affiche le swap (« !! » sans swap). À vérifier en vrai : `./scripts/deploy-pi.sh`, redémarrer, `free -m` (Swap ~414), `num selftest`.
 - [ ] **Test 1080p facultatif et borné** (25)
 - [ ] **Selftest et num-link** (26)
 - [ ] **Démarrage** (27)

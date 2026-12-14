@@ -186,8 +186,15 @@ Ce qui est fait :
     (`NetworkManager.service.d/num-apres-pisim.conf`) : le Wi-Fi arrive 2
     à 5 s plus tard, sans rien casser (le sans-fil de pi-sim attend le
     réseau et relance son annonce mDNS) ;
-  - `rpi-resize-swap-file` masqué (2,7 s à chaque démarrage ; un simple
-    `disable` ne suffisait pas, il est tiré par une dépendance statique) ;
+  - ~~`rpi-resize-swap-file` masqué~~ : **retiré (point 24)**. Le swap zram
+    de Raspberry Pi OS en dépend : masqué, le Pi n'avait plus aucun swap
+    (`free -m` : Swap 0), et le test 1080p du selftest a rempli la mémoire
+    jusqu'à figer le Pi. install-pi.sh le démasque, ne retire jamais le
+    swap, et installe `num-swap.service` (après `swap.target`, hors du
+    chemin de num-link) qui crée un zram de la taille de la mémoire s'il
+    n'y a toujours aucun swap. `pisim selftest` affiche le swap et met
+    « !! » s'il n'y en a pas. Les 2,7 s de ce service ne retardent pas
+    num-link ;
   - **cloud-init coupé** après le premier démarrage
     (`/etc/cloud/cloud-init.disabled` et ses services désactivés) : sur les Raspberry Pi OS récents,
     il sert aux réglages d'Imager au premier démarrage, puis coûte plusieurs

@@ -375,6 +375,7 @@ def check_memory(report, quick=False, seconds=16.0, big=False):
         report.line(OK, f"cache par défaut : {meter.default_cache_mb()} Mo, "
                         f"{fastconv.describe_workers(fastconv.default_workers())} (profil pi : {PI_CACHE_MB} Mo ; "
                         f"automatique sous 1 Go de mémoire)")
+    check_swap(report)
     used = meter.process_memory()
     report.line(OK, f"pi-sim maintenant : {meter.show_mb(used / meter.MB if used else None)}"
                     + (" (Pss : bibliothèques partagées divisées entre processus)"
@@ -452,6 +453,34 @@ def load_report(path, fps=30) -> dict:
                         workers=pi_workers() if pi else fastconv.default_workers())
     load["decoder"] = fastconv.describe_decoder(path)
     return load
+
+
+def read_swaps(root="/"):
+    """[(périphérique, Mo)] d'après /proc/swaps ; None hors Linux."""
+    try:
+        with open(os.path.join(root, "proc/swaps"), encoding="ascii") as f:
+            lines = f.read().splitlines()[1:]
+    except OSError:
+        return None
+    swaps = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 3 and fields[2].isdigit():
+            swaps.append((fields[0], int(fields[2]) // 1024))
+    return swaps
+
+
+def check_swap(report, root="/"):
+    """Point 24 : le Pi doit avoir un swap (zram) ; sans lui, une grosse
+    conversion remplit la mémoire et le Pi se fige."""
+    swaps = read_swaps(root)
+    if swaps is None:
+        return
+    if swaps:
+        report.line(OK, "swap : " + ", ".join(f"{name} {size} Mo" for name, size in swaps))
+    else:
+        report.line(BAD, "aucun swap : la mémoire pleine fige le Pi (sudo systemctl start num-swap, "
+                         "ou relancer install-pi.sh)")
 
 
 def check_usb(report):

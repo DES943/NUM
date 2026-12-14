@@ -102,7 +102,18 @@ def test_service_notify_et_tot():
 def test_demarrage_rapide_garde():
     script = _read("install-pi.sh")
     assert "/etc/num-link/demarrage-rapide" in script and "--demarrage-normal" in script
-    assert "systemctl mask rpi-resize-swap-file.service" in script
+    # Point 24 : le swap zram en dépend ; jamais masqué, démasqué s'il l'était
+    assert "systemctl mask rpi-resize-swap-file" not in script
+    assert "systemctl unmask rpi-resize-swap-file.service" in script
+
+
+def test_swap_de_secours():
+    script = _read("install-pi.sh")
+    assert "/usr/local/sbin/num-swap" in script and "systemctl enable num-swap.service" in script
+    unit = _read("num-swap.service")
+    assert "After=swap.target" in unit and "ExecStart=/usr/local/sbin/num-swap" in unit
+    shim = _read("num-swap.sh")
+    assert "/proc/swaps" in shim and "zramctl --find" in shim and "swapon" in shim
 
 
 def test_notify_ready(monkeypatch):

@@ -38,3 +38,19 @@ def test_selftest_skips_the_1080p_memory_test_unless_asked(monkeypatch):
     assert not called and any("--memoire" in line for line in lines)
     selftest.check_memory(selftest.Report(lambda _: None), big=True)
     assert called or selftest.video.decoders().av is None
+
+
+def test_selftest_checks_the_swap(tmp_path):
+    """Point 24 : un Pi sans swap est un « !! »."""
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "swaps").write_text("Filename\tType\tSize\tUsed\tPriority\n/dev/zram0 partition 424956 0 100\n")
+    lines = []
+    report = selftest.Report(lines.append)
+    selftest.check_swap(report, root=str(tmp_path))
+    assert report.problems == 0 and any("zram0 414 Mo" in line for line in lines)
+    (proc / "swaps").write_text("Filename\tType\tSize\tUsed\tPriority\n")
+    selftest.check_swap(report, root=str(tmp_path))
+    assert report.problems == 1 and any("aucun swap" in line for line in lines)
+    selftest.check_swap(report, root=str(tmp_path / "ailleurs"))   # hors Linux : rien
+    assert report.problems == 1

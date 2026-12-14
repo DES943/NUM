@@ -399,10 +399,24 @@ if [ "$FAST_BOOT" = 0 ] && [ -f "$FAST_MARK" ]; then
     FAST_BOOT=1
     echo "démarrage rapide déjà choisi : réglages réappliqués (--demarrage-normal pour revenir)"
 fi
+# Swap (point 24) : jamais retiré. Défait le masquage d'une ancienne
+# version de --demarrage-rapide, et installe le swap zram de secours
+say "Swap"
+if [ "$(systemctl is-enabled rpi-resize-swap-file.service 2>/dev/null)" = masked ]; then
+    systemctl unmask rpi-resize-swap-file.service 2>/dev/null || true
+    note "swap : rpi-resize-swap-file.service démasqué (swap zram rétabli au prochain démarrage)"
+fi
+install -m 755 "$DIR/pi/num-swap.sh" /usr/local/sbin/num-swap
+install -m 644 "$DIR/pi/num-swap.service" /etc/systemd/system/num-swap.service
+systemctl daemon-reload
+systemctl enable num-swap.service >/dev/null 2>&1 || true
+/usr/local/sbin/num-swap || note "attention : aucun swap et zram impossible (num-swap)"
+SWAP_TEXT=$(awk 'NR > 1 {printf "%s %d Mo ", $1, $3 / 1024}' /proc/swaps)
+echo "swap : ${SWAP_TEXT:-aucun}"
+
 if [ "$FAST_BOOT" = undo ]; then
     say "Démarrage normal (réglages rapides retirés)"
     rm -f "$FAST_MARK" /etc/systemd/system/NetworkManager.service.d/num-apres-pisim.conf
-    systemctl unmask rpi-resize-swap-file.service 2>/dev/null || true
     systemctl enable NetworkManager-wait-online.service 2>/dev/null || true
     systemctl daemon-reload
     note "démarrage rapide retiré (config.txt, cmdline.txt et cloud-init laissés tels quels)"
@@ -450,11 +464,10 @@ if [ "$FAST_BOOT" = 1 ]; then
     install -d -m 755 /etc/systemd/system/NetworkManager.service.d
     printf '%s\n' "# NUM (--demarrage-rapide) : après pi-sim prêt (USB ouvert)" "[Unit]" \
         "After=num-link.service" > /etc/systemd/system/NetworkManager.service.d/num-apres-pisim.conf
-    # Taille du fichier d'échange recalculée à chaque boot (2,7 s) : inutile
-    # tant que la mémoire ne change pas. Masqué, pas seulement désactivé :
-    # il est tiré par une dépendance statique (disable ne l'arrêtait pas)
-    systemctl disable rpi-resize-swap-file.service 2>/dev/null || true
-    systemctl mask rpi-resize-swap-file.service 2>/dev/null || true
+    # rpi-resize-swap-file.service n'est plus masqué (point 24) : le swap
+    # zram de Raspberry Pi OS en dépend, et sans lui le Pi n'avait plus de
+    # swap (selftest 1080p : mémoire pleine, Pi figé). Ses 2,7 s ne sont
+    # pas sur le chemin de num-link, qui ne l'attend pas.
     systemctl daemon-reload
     # Inutile sur un module sans clavier ni modem ; les mises à jour apt
     # automatiques prennent le CPU pendant une lecture (mise à jour : num maj)

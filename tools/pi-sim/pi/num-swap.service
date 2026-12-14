@@ -1,0 +1,14 @@
+# NUM (install-pi.sh) : swap zram de secours, seulement si le système n'en
+# a mis aucun (point 24). Hors du chemin de num-link : rien ne l'attend.
+[Unit]
+Description=NUM : swap zram de secours
+After=swap.target local-fs.target
+ConditionPathExists=/proc/swaps
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/num-swap
+
+[Install]
+WantedBy=multi-user.target
