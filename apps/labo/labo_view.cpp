@@ -469,6 +469,7 @@ static NumIcons::Icon NoticeIcon(Link::NoticeKind kind) {
     case Link::NoticeKind::WifiLost:
     case Link::NoticeKind::WifiBack:
     case Link::NoticeKind::WifiRoam: return Icon::Wifi;
+    case Link::NoticeKind::PongInvite: return Icon::Game;
     default: return Icon::Bell;
   }
 }

@@ -92,9 +92,9 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 - [x] **Code du Labo au build** (14) — fait : `NUM_LABO_CODE = 4567` dans `build/config.local.mak` (ignoré par git) ou `make NUM_LABO_CODE=4567` ; 0123 par défaut ; l'image ne garde qu'une empreinte (les chiffres ne sont dans aucun fichier commité, image comprise). Testé : code 8642 accepté dans le simulateur, absent des binaires.
 
 **D — Notifications**
-- [ ] **Partout dans le Labo** (15)
-- [ ] **Plus belles** (16)
-- [ ] **Ne s'ouvrent plus toutes seules** (17)
+- [x] **Notifications partout dans le Labo** (15) — fait : Labo, Discussion, Fichiers, Pong, Connexions et Vidéo (plein écran : bandeau dessiné par Vidéo, en lecture comme dans ses listes et réglages ; `docs/captures/video-notification*.png`) ; rien hors du Labo. Textes du Pi : « X vous a envoyé : … », « X vous invite à Pong » (nouveau genre 10), demande d'appairage.
+- [x] **Notifications plus belles** (16) — fait (`docs/captures/labo-notification-bandeau.png`) : toute la largeur de la barre, icône et couleur du genre, texte en grande police lisible, « Maj+OK » à droite, glissement à l'entrée et à la sortie, 5 s.
+- [x] **Ne s'ouvrent plus toutes seules** (17) — fait : la demande d'appairage (code) ne prend plus l'écran de Connexions ; seul Maj + OK l'ouvre (même Connexions déjà ouverte). Sinon le bandeau s'efface et la notification reste dans Labo > Outils > Notifications. À vérifier en vrai avec `pisim pair` sur le Mac.
 
 **E — Wi-Fi**
 - [ ] **Mot de passe du réseau du Pi** (18)

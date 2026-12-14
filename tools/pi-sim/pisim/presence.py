@@ -31,6 +31,7 @@ N_WIFI_LOST = 6
 N_WIFI_BACK = 7
 N_HEADSET_LOST = 8
 N_WIFI_ROAM = 9               # même réseau, autre point d'accès (bascule de la box, point 21)
+N_PONG_INVITE = 10            # l'autre calculatrice a lancé Pong, celle-ci n'y est pas
 
 NOTICE_TEXT_MAX = 47          # octets UTF-8 (la calculatrice en garde 47)
 POLL_S = 3.0                  # Wi-Fi et casque interrogés toutes les 3 s

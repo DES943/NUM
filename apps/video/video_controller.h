@@ -65,6 +65,7 @@ private:
   bool sendCatalogCommand(uint8_t command) { return sendCatalog(&command, 1); }
   void requestList();
   void requestThumb(uint64_t now);
+  void updateNotice(uint64_t now);
   static constexpr uint64_t k_thumbTimeoutMs = 3000;
   void showList();
   void select(int index);

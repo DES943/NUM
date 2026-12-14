@@ -22,14 +22,16 @@ enum class NoticeKind : uint8_t {
   WifiLost = 6,      // Wi-Fi perdu
   WifiBack = 7,      // Wi-Fi retrouvé
   HeadsetLost = 8,   // casque audio déconnecté
-  WifiRoam = 9       // le Pi a changé de point d'accès (borne) sur le même réseau
+  WifiRoam = 9,      // le Pi a changé de point d'accès (borne) sur le même réseau
+  PongInvite = 10    // l'autre calculatrice joue à Pong (Maj + OK : Pong)
 };
-constexpr uint8_t k_lastNoticeKind = 9;
+constexpr uint8_t k_lastNoticeKind = 10;
 
 constexpr int k_noticeCount = 6;
 constexpr size_t k_noticeIdSize = 4;
 constexpr size_t k_noticeTextSize = 48;
-constexpr uint64_t k_bannerMs = 4000;
+constexpr uint64_t k_bannerMs = 5000;
+constexpr uint64_t k_bannerSlideMs = 180;   // entrée et sortie du bandeau
 
 struct Notice {
   NoticeKind kind;
@@ -47,6 +49,9 @@ const Notice * NoticeAt(int index);      // 0 : la plus récente
 // La plus récente si elle est encore à montrer en bandeau, sinon nullptr
 const Notice * BannerNotice(uint64_t now);
 void DismissBanner();
+/* Hauteur visible du bandeau (0 à height) : il descend pendant
+ * k_bannerSlideMs, reste, puis remonte pendant les k_bannerSlideMs de la fin */
+int BannerReveal(uint64_t now, int height);
 // Change à chaque notification ou bandeau fermé (pour redessiner)
 uint32_t NoticeSerial();
 void ResetNotices();                     // essais

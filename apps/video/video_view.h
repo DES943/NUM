@@ -4,6 +4,7 @@
 #include <escher.h>
 #include "progress.h"
 #include "stream.h"
+#include <apps/num_status_view.h>
 
 namespace Video {
 
@@ -123,6 +124,12 @@ public:
   /* Badge « 2x » montré ou caché ; caché : ses pixels restent jusqu'aux
    * tuiles de cette bande (demandées au Pi), renvoie la zone libérée */
   KDRect speedVisibilityChanged();
+  /* Notification (Vidéo est en plein écran, sans barre du haut) : bandeau
+   * en haut, de hauteur reveal (glissement). En lecture, renvoie la bande
+   * libérée quand il remonte (tuiles à redemander au Pi), vide sinon */
+  KDRect setNotice(uint8_t kind, const char * text, KDCoordinate reveal);
+  // Les tuiles ne montent pas au-dessus de cette ligne (bandeau de notification)
+  KDCoordinate videoTop() const { return m_noticeReveal; }
   // Zone que les tuiles ne touchent pas (badge « 2x »), vide sinon
   KDRect videoHole() const { return speedFrame(); }
   // Cercle de chargement : préparation, ou flux sans image encore
@@ -169,6 +176,15 @@ private:
     const Status * m_status;
   };
 
+  class NoticeView : public View {
+  public:
+    NoticeView(const VideoView * parent) : View(), m_parent(parent) {}
+    void drawRect(KDContext * ctx, KDRect rect) const override;
+    void reload() { markRectAsDirty(bounds()); }
+  private:
+    const VideoView * m_parent;
+  };
+
   class ProgressView : public View {
   public:
     ProgressView(const Status * status) : View(), m_status(status) {}
@@ -179,10 +195,13 @@ private:
     const Status * m_status;
   };
 
-  int numberOfSubviews() const override { return 3; }
+  int numberOfSubviews() const override { return 4; }
   View * subviewAtIndex(int index) override {
     if (index == 0) {
       return &m_banner;
+    }
+    if (index == 3) {
+      return &m_notice;          // dernier : par-dessus le reste
     }
     return index == 1 ? static_cast<View *>(&m_progress) : static_cast<View *>(&m_speed);
   }
@@ -208,6 +227,11 @@ private:
   BannerView m_banner;
   ProgressView m_progress;
   SpeedView m_speed;
+  NoticeView m_notice;
+  uint8_t m_noticeKind;
+  const char * m_noticeText;     // texte de Link::Notice (gardé en RAM par notifications.cpp)
+  KDCoordinate m_noticeReveal;
+  mutable KDRect m_keptNotice;   // bandeau qui remonte en lecture : pas repeint en noir
   int m_bannerLines;             // ne diminue pas pendant un flux (rien ne clignote)
   mutable KDRect m_keptStrip;    // bande de la barre cachée : pas repeinte en noir
   mutable KDRect m_keptBadge;    // badge « 2x » caché : pareil

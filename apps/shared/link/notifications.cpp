@@ -63,6 +63,24 @@ const Notice * BannerNotice(uint64_t now) {
   return n;
 }
 
+int BannerReveal(uint64_t now, int height) {
+  const Notice * n = BannerNotice(now);
+  if (n == nullptr) {
+    return 0;
+  }
+  uint64_t age = now - n->at;
+  uint64_t left = k_bannerMs - age;
+  uint64_t edge = age < left ? age : left;
+  if (edge >= k_bannerSlideMs) {
+    return height;
+  }
+  // Glissement adouci : vite au début, lentement à la fin
+  int linear = static_cast<int>(edge * 256 / k_bannerSlideMs);      // 0 à 255
+  int eased = 256 - (256 - linear) * (256 - linear) / 256;
+  int shown = height * eased / 256;
+  return shown < 1 ? 1 : shown;
+}
+
 void DismissBanner() {
   if (!s_bannerDismissed) {
     s_bannerDismissed = true;

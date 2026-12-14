@@ -175,10 +175,46 @@ VideoView::VideoView(const Status * status) :
   m_keptStrip(KDRectZero),
   m_keptBadge(KDRectZero),
   m_badgeShown(KDRectZero),
+  m_notice(this),
+  m_noticeKind(0),
+  m_noticeText(nullptr),
+  m_noticeReveal(0),
+  m_keptNotice(KDRectZero),
   m_thumbPending(-1),
   m_thumbRepainted(false)
 {
   forgetThumbs();
+}
+
+KDRect VideoView::setNotice(uint8_t kind, const char * text, KDCoordinate reveal) {
+  if (text == nullptr) {
+    reveal = 0;
+  }
+  bool contentChanged = kind != m_noticeKind || text != m_noticeText;
+  if (!contentChanged && reveal == m_noticeReveal) {
+    return KDRectZero;
+  }
+  KDCoordinate before = m_noticeReveal;
+  m_noticeKind = kind;
+  m_noticeText = text;
+  m_noticeReveal = reveal;
+  KDRect freed = KDRectZero;
+  if (reveal < before && m_status->mode == Mode::Streaming) {
+    // L'image d'avant reste sous l'ancien bandeau jusqu'aux tuiles redemandées
+    freed = KDRect(0, reveal, bounds().width(), before - reveal);
+    m_keptNotice = KDRect(0, 0, bounds().width(), k_noticeBannerHeight);
+  }
+  m_notice.setFrame(KDRect(0, 0, bounds().width(), m_noticeReveal), false);
+  if (contentChanged) {
+    m_notice.reload();
+  }
+  return freed;
+}
+
+void VideoView::NoticeView::drawRect(KDContext * ctx, KDRect rect) const {
+  if (m_parent->m_noticeText != nullptr) {
+    DrawNoticeBanner(ctx, bounds().width(), m_parent->m_noticeReveal, m_parent->m_noticeKind, m_parent->m_noticeText);
+  }
 }
 
 void VideoView::forgetThumbs() {
@@ -428,6 +464,7 @@ void VideoView::layoutSubviews(bool force) {
   m_banner.setFrame(visible ? KDRect(0, height - banner, bounds().width(), banner) : KDRectZero, force);
   m_progress.setFrame(progressFrame(), force);
   m_speed.setFrame(speedFrame(), force);
+  m_notice.setFrame(KDRect(0, 0, bounds().width(), m_noticeReveal), force);
 }
 
 /* Badge « 2x », en haut au milieu (comme YouTube) */
@@ -571,7 +608,8 @@ void VideoView::drawRect(KDContext * ctx, KDRect rect) const {
       if (m_status->preparing) {
         drawPreparation(ctx, rect);
       } else if ((!m_keptStrip.isEmpty() && m_keptStrip.containsRect(rect))
-                 || (!m_keptBadge.isEmpty() && m_keptBadge.containsRect(rect))) {
+                 || (!m_keptBadge.isEmpty() && m_keptBadge.containsRect(rect))
+                 || (!m_keptNotice.isEmpty() && m_keptNotice.containsRect(rect))) {
         // Barre ou badge cachés : restent visibles jusqu'aux tuiles (pas de noir entre les deux)
       } else if (m_status->waitingImage) {
         drawSpinnerArea(ctx, rect);
@@ -580,6 +618,7 @@ void VideoView::drawRect(KDContext * ctx, KDRect rect) const {
       }
       m_keptStrip = KDRectZero;
       m_keptBadge = KDRectZero;
+      m_keptNotice = KDRectZero;
       return;
     case Mode::Home:
       drawHome(ctx, rect);

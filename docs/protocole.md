@@ -279,14 +279,19 @@ le Pi branché lui envoie ses notifications : identifiant (4 octets,
 choisi par le Pi), genre u8 (1 message reçu, 2 demande d'appairage, 3 pair
 relié, 4 pair parti, 5 casque connecté, 6 Wi-Fi perdu, 7 Wi-Fi retrouvé,
 8 casque déconnecté, 9 le Pi a changé de borne sur le même réseau :
-bascule demandée par la box), puis le texte (UTF-8, 47 octets au plus, sans `\0`).
+bascule demandée par la box, 10 l'autre calculatrice joue à Pong et
+celle-ci n'y est pas : invitation, au plus une par minute), puis le texte (UTF-8, 47 octets au plus, sans `\0`).
 La calculatrice répond `NOTIFY_ACK` avec l'identifiant, ignore un
 identifiant déjà reçu (retransmission) et garde les 6 dernières en RAM.
 Sans accusé, pi-sim renvoie chaque seconde, 10 fois au plus. Comme
 `MODULE`, le relais l'injecte même quand un pair sans fil tient la session,
 et ne transmet jamais un `NOTIFY` venu d'un pair. Elles ne s'affichent que
-dans le Labo et ses apps (bandeau de 4 s dans la barre du haut, liste
-Labo > Outils > Notifications, Maj + OK ouvre l'app de la dernière).
+dans le Labo et toutes ses apps (bandeau de 5 s sur toute la largeur de
+la barre du haut, qui glisse en entrant et en sortant ; en haut de l'écran
+dans Vidéo, en plein écran ; liste Labo > Outils > Notifications). Rien ne
+s'ouvre tout seul : seul Maj + OK ouvre l'app de la dernière (Discussion,
+Pong, Connexions ; une demande d'appairage n'est affichée dans Connexions
+que par Maj + OK).
 
 Plus aucune heure ne vient du Pi : le Pi Zero 2 W n'a pas d'horloge temps
 réel, son heure n'est juste qu'après une synchronisation réseau. Ancien

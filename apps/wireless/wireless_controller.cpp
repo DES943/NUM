@@ -10,14 +10,17 @@ namespace Wireless {
 
 // Écran demandé par le Labo pour la prochaine ouverture (POD, pas de constructeur)
 static uint8_t sStartScreen = 0;
+static bool sStartRequested = false;   // demandé pendant que Connexions est ouverte
 
 void SetStartScreen(StartScreen screen) {
   sStartScreen = static_cast<uint8_t>(screen);
+  sStartRequested = true;
 }
 
 static StartScreen TakeStartScreen() {
   StartScreen screen = static_cast<StartScreen>(sStartScreen);
   sStartScreen = 0;
+  sStartRequested = false;
   return screen;
 }
 
@@ -356,6 +359,9 @@ void WirelessController::viewWillAppear() {
     m_mode = Mode::Audio;
   } else if (m_start == StartScreen::Module) {
     m_mode = Mode::ModuleMenu;
+  } else if (m_start == StartScreen::Pairing) {
+    m_showPairing = true;        // le Pi la repropose à la nouvelle session
+    m_start = StartScreen::Home;
   }
   update();
   m_view.reloadAll();
@@ -984,6 +990,27 @@ bool WirelessController::pairingNoticeReceived(const uint8_t * data, size_t leng
   if (length < idSize || m_mode == Mode::Password) {
     return false;                // en pleine saisie : le Pi la reproposera
   }
+  bool code = length >= idSize + 4 && memcmp(data + idSize, "Code", 4) == 0;
+  bool onPairing = m_mode == Mode::Message && m_messageTitle == I18n::Message::WirelessPairingTitle;
+  if (code && !m_showPairing && !onPairing) {
+    /* Jamais ouverte toute seule : gardée, sa notification (bandeau, liste)
+     * l'annonce, Maj + OK l'affiche */
+    size_t kept = length < sizeof(m_deferredPairing) ? length : sizeof(m_deferredPairing);
+    memcpy(m_deferredPairing, data, kept);
+    m_deferredPairingLength = kept;
+    return true;
+  }
+  if (!code && !onPairing) {
+    return true;                 // résultat d'un appairage qu'on ne regarde pas : la notification suffit
+  }
+  m_showPairing = false;
+  m_deferredPairingLength = 0;
+  showPairing(data, length);
+  return true;
+}
+
+void WirelessController::showPairing(const uint8_t * data, size_t length) {
+  constexpr size_t idSize = Link::Session::k_pairingNoticeIdSize;
   size_t textLength = length - idSize;
   if (textLength > k_textSize - 1) {
     textLength = k_textSize - 1;
@@ -1019,7 +1046,25 @@ bool WirelessController::pairingNoticeReceived(const uint8_t * data, size_t leng
   m_pairingPending = strncmp(text, "Code", 4) == 0;
   memcpy(m_pairingId, data, idSize);
   render();
-  return true;
+}
+
+void WirelessController::applyStartScreen(StartScreen screen) {
+  switch (screen) {
+    case StartScreen::Pairing:
+      if (m_deferredPairingLength > 0) {
+        uint8_t length = m_deferredPairingLength;
+        m_deferredPairingLength = 0;
+        showPairing(m_deferredPairing, length);
+      } else {
+        m_showPairing = true;    // pas encore arrivée : montrée dès qu'elle arrive
+      }
+      return;
+    case StartScreen::Audio: setMode(Mode::Audio); return;
+    case StartScreen::Module: setMode(Mode::ModuleMenu); return;
+    case StartScreen::Modules: startList(ListKind::Modules); return;
+    case StartScreen::PiState: setMode(Mode::PiState); askPiState(); return;
+    default: setMode(Mode::Home); return;
+  }
 }
 
 void WirelessController::receive() {
@@ -1213,6 +1258,9 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
 
 void WirelessController::update() {
   uint64_t now = Ion::Timing::millis();
+  if (sStartRequested && m_mode != Mode::Password && m_mode != Mode::Code) {
+    applyStartScreen(TakeStartScreen());   // Maj + OK sur une notification, Connexions déjà ouverte
+  }
   if (m_view.hasActivity()) {
     m_view.setActivityPhase(static_cast<int>(now / 80));
   }

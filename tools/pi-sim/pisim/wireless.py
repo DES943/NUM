@@ -701,6 +701,17 @@ class PeerServer:
             self._advertiser.stop()
 
 
+def _test_notices():
+    """PISIM_NOTIFIER="genre:texte|…" (essais et captures) : [(genre, texte)]."""
+    raw = os.environ.get("PISIM_NOTIFIER", "")
+    out = []
+    for part in raw.split("|"):
+        kind, _, text = part.partition(":")
+        if kind.strip().isdigit() and text:
+            out.append((int(kind), text))
+    return out
+
+
 class RelayLink:
     """Liaison vers la calculatrice partagée entre la session locale (pi-sim
     sur le Pi) et un pair sans fil pour les applications prévues (docs/sans-fil.md §1).
@@ -748,6 +759,10 @@ class RelayLink:
         # relais lui-même, même quand un pair tient la session de la calculatrice
         from .presence import Notifier
         self.notifier = Notifier()
+        # Essais (captures) : PISIM_NOTIFIER="1:texte|10:texte", postées
+        # PISIM_NOTIFIER_DELAI s (2) après chaque HELLO de la calculatrice
+        self._test_notices = _test_notices()
+        self._test_notices_at = None
         self.module_info = None             # fonction qui rend le MODULE à jour
         self._module_sent = None
         self._module_acked = None
@@ -914,6 +929,10 @@ class RelayLink:
             self._attach(connection)
         self._collect_pairings()
         self._send_pairing_notice()
+        if self._test_notices_at is not None and time.monotonic() >= self._test_notices_at:
+            self._test_notices_at = None
+            for kind, text in self._test_notices:
+                self.notify(kind, text)
         self._send_notices()
         self._refresh_module()
         peer = self.peer
@@ -1032,6 +1051,8 @@ class RelayLink:
                     continue
                 if hello.role == ROLE_CALCULATOR:
                     self._calc_hello = hello
+                    if self._test_notices:
+                        self._test_notices_at = time.monotonic() + float(os.environ.get("PISIM_NOTIFIER_DELAI", "2"))
             if frame.type == Type.NOTIFY_ACK:
                 self.notifier.acked(frame.payload)
             if frame.type == Type.MODULE_ACK and self._module_sent is not None:

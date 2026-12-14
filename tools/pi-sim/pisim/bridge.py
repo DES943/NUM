@@ -26,6 +26,7 @@ from . import files, secure
 from .pong import PADDLE, PORT_GAME, STATE, STATE_SIZE
 from .session import (CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW, Hello, Session)
 
+INVITE_EVERY_S = 60.0      # invitation à Pong : au plus une par minute
 HOST_TIMEOUT = 3.0         # s sans ÉTAT de l'hôte de Pong : l'autre peut mener
 SEND_COMMAND = "/envoyer"
 HELP_COMMAND = "/aide"
@@ -34,6 +35,7 @@ CHAT_MAX = 255
 
 MAILBOX_SIZE = 16          # messages gardés pour Discussion fermée
 DISCUSSION_NAME = "NUM"    # HELLO de Discussion (wireless.DISCUSSION_NAME)
+PONG_NAME = "NUM Pong"     # HELLO de Pong
 
 class LocalPeer:
     """Pair « sans réseau » : ce que RelayLink attend d'une PeerConnection,
@@ -184,6 +186,7 @@ class Bridge:
         self.remote = Side("l'autre calculatrice", remote_session, self.remote_link)
         self.local = Side("cette calculatrice", local_session, self.local_link)
         self.pong_host = None
+        self._invited_at = -INVITE_EVERY_S
         # Messages de l'autre module arrivés pendant que Discussion était
         # fermée ici : gardés, annoncés (notification), remis à l'ouverture
         self.mailbox = deque(maxlen=MAILBOX_SIZE)
@@ -243,6 +246,22 @@ class Bridge:
             self._forward_fast(side, other)
         self._deliver_mailbox()
 
+    def _pong_open(self) -> bool:
+        hello = getattr(self.relay, "_calc_hello", None)
+        return self.local.ready and hello is not None and hello.name == PONG_NAME
+
+    def _invite_to_pong(self, now: float) -> None:
+        """L'autre calculatrice joue à Pong et celle-ci n'y est pas : une
+        invitation (Maj + OK ouvre Pong), au plus une par minute."""
+        if self._pong_open() or now - self._invited_at < INVITE_EVERY_S:
+            return
+        notify = getattr(self.relay, "notify", None)
+        if notify is None:
+            return
+        from .presence import N_PONG_INVITE
+        self._invited_at = now
+        notify(N_PONG_INVITE, f"{self.peer_name or 'Module'} vous invite à Pong")
+
     def _discussion_open(self) -> bool:
         """Discussion est l'app ouverte sur cette calculatrice (pas Fichiers
         ni Pong, qui ne lisent pas le chat)."""
@@ -275,7 +294,7 @@ class Bridge:
                 notify = getattr(self.relay, "notify", None)
                 if notify is not None:
                     from .presence import N_MESSAGE
-                    notify(N_MESSAGE, f"{self.peer_name or 'Module'} : {text}")
+                    notify(N_MESSAGE, f"{self.peer_name or 'Module'} vous a envoyé : {text}")
                 side.session.send_chat("[module] message gardé : il s'affichera quand Discussion s'ouvrira")
             else:
                 side.session.send_chat("[module] l'autre calculatrice n'a pas Discussion ouverte")
@@ -291,6 +310,8 @@ class Bridge:
                 if host is None or (host is not side and now - host.last_state > HOST_TIMEOUT):
                     self.pong_host = side
                     self._log(f"Pong : {side.label} mène la partie")
+                if side is not self.local:
+                    self._invite_to_pong(now)
                 if self.pong_host is side:
                     side.last_state = now
                     if other.ready:

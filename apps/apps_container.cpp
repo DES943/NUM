@@ -376,7 +376,7 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
 }
 
 bool AppsContainer::updateNumStatus() {
-  NumStatus status = {false, false, 0, Link::k_moduleUnknownSignal, nullptr, Link::NoticeSerial()};
+  NumStatus status = {false, false, 0, Link::k_moduleUnknownSignal, nullptr, Link::NoticeSerial(), 0, 0};
   if (s_activeApp != nullptr) {
     App::Descriptor * descriptor = s_activeApp->snapshot()->descriptor();
     App::Descriptor::HomeVisibility visibility = descriptor->homeVisibility();
@@ -389,8 +389,11 @@ bool AppsContainer::updateNumStatus() {
     Link::ModuleState state = Link::LastModuleState();
     status.flags = state.flags;
     status.signal = state.signal;
-    const Link::Notice * notice = Link::BannerNotice(Ion::Timing::millis());
+    uint64_t now = Ion::Timing::millis();
+    const Link::Notice * notice = Link::BannerNotice(now);
     status.banner = notice != nullptr ? notice->text : nullptr;
+    status.kind = notice != nullptr ? static_cast<uint8_t>(notice->kind) : 0;
+    status.reveal = Link::BannerReveal(now, Metric::TitleBarHeight);
   }
   return m_window.setNumStatus(status);
 }
@@ -409,6 +412,12 @@ bool AppsContainer::openNotice(int index) {
     case Link::NoticeKind::Headset:
     case Link::NoticeKind::HeadsetLost:
       Wireless::SetStartScreen(Wireless::StartScreen::Audio);
+      break;
+    case Link::NoticeKind::PairRequest:
+      Wireless::SetStartScreen(Wireless::StartScreen::Pairing);
+      break;
+    case Link::NoticeKind::PongInvite:
+      app = I18n::Message::PongApp;
       break;
     default:
       Wireless::SetStartScreen(Wireless::StartScreen::Home);

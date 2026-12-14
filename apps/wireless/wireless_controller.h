@@ -10,7 +10,7 @@
 namespace Wireless {
 
 // Écran ouvert depuis le Labo (onglet Connexions)
-enum class StartScreen : uint8_t { Home = 0, Modules = 1, Audio = 2, Module = 3, PiState = 4 };
+enum class StartScreen : uint8_t { Home = 0, Modules = 1, Audio = 2, Module = 3, PiState = 4, Pairing = 5 };
 void SetStartScreen(StartScreen screen);
 
 /* Écran en lignes : chaque ligne a son texte et son style ; seule une ligne
@@ -176,6 +176,13 @@ private:
   bool m_messageError;
   // Avis d'appairage avec un code (pas un résultat) : Retour le refuse
   bool m_pairingPending;
+  /* Demande d'appairage arrivée sans qu'on l'ait ouverte : gardée (accusée),
+   * montrée seulement par Maj + OK sur sa notification (StartScreen::Pairing) */
+  bool m_showPairing = false;
+  uint8_t m_deferredPairingLength = 0;
+  uint8_t m_deferredPairing[Link::Session::k_pairingNoticeIdSize + 120];
+  void applyStartScreen(StartScreen screen);
+  void showPairing(const uint8_t * data, size_t length);
   uint8_t m_pairingId[Link::Session::k_pairingNoticeIdSize];
   char m_message[k_textSize + 2 * k_nameSize + k_passwordSize];
   uint8_t m_waitingFor;              // demande sans réponse (0 : aucune)

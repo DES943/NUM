@@ -1,4 +1,5 @@
 #include "video_controller.h"
+#include <apps/shared/link/notifications.h>
 #include <apps/apps_container.h>
 #include <ion/display.h>
 #include <ion/timing.h>
@@ -862,6 +863,21 @@ void VideoController::receiveMessages(uint64_t now) {
   }
 }
 
+/* Notifications du module : Vidéo est en plein écran, elle montre le
+ * bandeau elle-même en haut ; quand il remonte en lecture, les tuiles
+ * dessous sont redemandées au Pi */
+void VideoController::updateNotice(uint64_t now) {
+  const Link::Notice * notice = Link::BannerNotice(now);
+  KDCoordinate reveal = Link::BannerReveal(now, k_noticeBannerHeight);
+  KDRect freed = m_view.setNotice(notice != nullptr ? static_cast<uint8_t>(notice->kind) : 0,
+                                  notice != nullptr ? notice->text : nullptr, reveal);
+  if (!freed.isEmpty() && reveal == 0) {
+    uint8_t request[5];
+    size_t length = EncodeKeyframeRequest(0, k_noticeBannerHeight, request);
+    m_session->sendNormal(k_port, request, length);
+  }
+}
+
 /* Miniatures : une demande à la fois, la première ligne visible qui n'en a
  * pas ; abandonnée après k_thumbTimeoutMs (le cadre reste gris) */
 void VideoController::requestThumb(uint64_t now) {
@@ -935,6 +951,7 @@ void VideoController::frame() {
   if (connected && m_status.mode == Mode::List) {
     requestThumb(now);
   }
+  updateNotice(now);
   if (m_status.mode == Mode::Streaming) {
     streamingFrame(now);
   }
@@ -1035,8 +1052,16 @@ void VideoController::drawTile(const Tile & tile) {
   if (outRows <= 0) {
     return;
   }
+  KDCoordinate videoTop = m_view.videoTop();
+  if (top + outRows <= videoTop) {
+    return;                    // sous le bandeau d'une notification
+  }
+  KDRect noticeHole = videoTop > 0 ? KDRect(0, 0, Ion::Display::Width, videoTop) : KDRectZero;
   int sourceRows = (outRows + scale - 1) / scale;
   KDRect hole = m_view.videoHole();          // badge « 2x » : les tuiles passent autour
+  if (!noticeHole.isEmpty() && top < videoTop) {
+    hole = noticeHole;         // bandeau en haut : toute la largeur, lignes sautées
+  }
   bool inHole = !hole.isEmpty() && top < hole.y() + hole.height() && top + outRows > hole.y()
              && x < hole.x() + hole.width() && x + width > hole.x();
   uint32_t decodeCycles = 0;

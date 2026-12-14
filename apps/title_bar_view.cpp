@@ -14,6 +14,13 @@ TitleBarView::TitleBarView() :
 }
 
 void TitleBarView::drawRect(KDContext * ctx, KDRect rect) const {
+  if (m_numStatusView.hasBanner()) {
+    /* Bandeau qui glisse : sous lui, la barre vide (titre et préférences
+     * cachés ; batterie et shift/alpha se redessinent par-dessus) */
+    KDCoordinate top = m_numStatusView.bannerHeight();
+    ctx->fillRect(KDRect(0, top, bounds().width(), bounds().height() - top), Palette::Toolbar);
+    return;
+  }
   /* As we cheated to layout the title view, we have to fill a very thin
    * rectangle at the top with the background color. */
   ctx->fillRect(KDRect(0, 0, bounds().width(), 2), Palette::Toolbar);
@@ -44,10 +51,10 @@ int TitleBarView::numberOfSubviews() const {
 }
 
 bool TitleBarView::setNumStatus(const NumStatus & status) {
-  bool hadBanner = m_numStatusView.hasBanner();
+  KDCoordinate banner = m_numStatusView.bannerHeight();
   KDCoordinate width = m_numStatusView.iconsWidth();
   bool changed = m_numStatusView.setStatus(status);
-  if (changed && (hadBanner != m_numStatusView.hasBanner() || width != m_numStatusView.iconsWidth())) {
+  if (changed && (banner != m_numStatusView.bannerHeight() || width != m_numStatusView.iconsWidth())) {
     layoutSubviews();
     markRectAsDirty(bounds());
   }
@@ -93,11 +100,10 @@ void TitleBarView::layoutSubviews(bool force) {
   KDCoordinate alphaLeft = alphaRight - shiftAlphaLockSize.width();
   m_shiftAlphaLockView.setFrame(KDRect(alphaLeft, (height - shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
   if (m_numStatusView.hasBanner()) {
-    // Le bandeau prend la place du titre et des préférences (sym/deg), cachés
-    KDCoordinate left = Metric::TitleBarExternHorizontalMargin;
+    // Bandeau sur toute la largeur, de la hauteur déjà descendue
     m_titleView.setFrame(KDRectZero, force);
     m_preferenceView.setFrame(KDRectZero, force);
-    m_numStatusView.setFrame(KDRect(left, 0, iconsRight - left, height), force);
+    m_numStatusView.setFrame(KDRect(0, 0, width, m_numStatusView.bannerHeight()), force);
     return;
   }
   m_numStatusView.setFrame(KDRect(iconsLeft, 0, iconsWidth, height), force);

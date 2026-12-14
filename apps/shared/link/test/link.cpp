@@ -412,6 +412,10 @@ QUIZ_CASE(link_notices) {
   CHECK(!PostNotice(bad, 0, "x", 1, 1000) && !PostNotice(bad, k_lastNoticeKind + 1, "x", 1, 1000));
   CHECK(NoticeCount() == 1 && strcmp(NoticeAt(0)->text, "NUM-061C : salut") == 0);
   CHECK(BannerNotice(1000 + k_bannerMs - 1) == NoticeAt(0) && BannerNotice(1000 + k_bannerMs) == nullptr);
+  // Bandeau : descend, reste, remonte
+  CHECK(BannerReveal(1000, 18) == 1 && BannerReveal(1000 + k_bannerSlideMs / 2, 18) > 9);
+  CHECK(BannerReveal(1000 + k_bannerSlideMs, 18) == 18 && BannerReveal(1000 + k_bannerMs / 2, 18) == 18);
+  CHECK(BannerReveal(1000 + k_bannerMs - 1, 18) == 1 && BannerReveal(1000 + k_bannerMs, 18) == 0);
   uint32_t serial = NoticeSerial();
   DismissBanner();
   CHECK(BannerNotice(1001) == nullptr && NoticeSerial() != serial);

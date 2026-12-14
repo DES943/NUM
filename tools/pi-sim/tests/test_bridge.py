@@ -232,7 +232,7 @@ def test_message_kept_and_announced_while_discussion_is_closed(pair):
     pair.b.calc.connect()
     pair.until(lambda: pair.b.relay._calc_hello is not None and pair.b.relay._calc_hello.name == "NUM Fichiers")
     assert pair.a.calc.session.send_chat("Tu es là ?")
-    pair.until(lambda: (N_MESSAGE, "NUM-AAAA : Tu es là ?") in pair.b.calc.session.notices)
+    pair.until(lambda: (N_MESSAGE, "NUM-AAAA vous a envoyé : Tu es là ?") in pair.b.calc.session.notices)
     pair.until(lambda: any("message gardé" in t for t in pair.a.calc.chat))
     assert "Tu es là ?" not in pair.b.calc.chat
     hello.name = "NUM"
@@ -241,3 +241,21 @@ def test_message_kept_and_announced_while_discussion_is_closed(pair):
     pair.b.calc.connect()
     pair.until(lambda: "Tu es là ?" in pair.b.calc.chat)
     assert not pair.bridge.mailbox
+
+
+def test_pong_invitation_when_the_other_calculator_plays(pair):
+    """A lance Pong, B est dans Discussion : B reçoit « … vous invite à
+    Pong », une seule fois par minute."""
+    from pisim.presence import N_PONG_INVITE
+    _link_with_code(pair)
+    state = bytes([STATE]) + bytes(STATE_SIZE - 1)
+    invites = lambda: [n for n in pair.b.calc.session.notices if n[0] == N_PONG_INVITE]
+
+    def sent():
+        pair.a.calc.session.queue_fast(PORT_GAME, state)
+        return bool(invites())
+    pair.until(sent)
+    assert invites()[0][1] == "NUM-AAAA vous invite à Pong"
+    for _ in range(20):
+        pair.a.calc.session.queue_fast(PORT_GAME, state)
+    assert len(invites()) == 1
