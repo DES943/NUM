@@ -68,6 +68,9 @@ PMF_DISABLE = 1                         # 802-11-wireless-security.pmf : 0 défa
 CAUSE_PASSWORD = "mot_de_passe"
 CAUSE_NOT_FOUND = "introuvable"
 CAUSE_UNAVAILABLE = "indisponible"
+CAUSE_HOSTING = "point_d_acces"      # le Pi héberge son réseau : la puce ne peut pas chercher
+HOSTING_TEXT = ("Le module partage son réseau : il ne peut pas chercher d'autres Wi-Fi en même temps. "
+                "Coupez son réseau pour chercher.")
 UNAVAILABLE_TEXT = "Wi-Fi du Pi indisponible : essayez « Redémarrer le Wi-Fi du Pi » (Labo > Sans-fil)"
 
 # Gardien du Wi-Fi (service num-wifi-garde, docs/sans-fil.md §5.1) : la puce
@@ -802,6 +805,28 @@ def wifi_profiles():
     return profiles
 
 
+def dedupe_profiles(ssid=None):
+    """Un seul profil par SSID : garde le profil actif, sinon le dernier
+    créé, et supprime les autres (journal du 14 décembre : trois profils
+    NUM-061C, un par saisie du mot de passe). ssid : ce réseau seulement.
+    Rend la liste des profils supprimés [{ssid, uuid}]."""
+    groups = {}
+    for profile in wifi_profiles():
+        if ssid is None or profile["ssid"] == ssid:
+            groups.setdefault(profile["ssid"], []).append(profile)
+    removed = []
+    for name, profiles in groups.items():
+        if len(profiles) < 2:
+            continue
+        active = [p for p in profiles if p["interface"]]
+        keep = active[0] if active else profiles[-1]
+        for profile in profiles:
+            if profile is not keep:
+                nmcli("connection", "delete", "uuid", profile["uuid"], check=False)
+                removed.append({"ssid": name, "uuid": profile["uuid"]})
+    return removed
+
+
 def visible_security(ssid):
     """Sécurité annoncée par le réseau ssid au dernier scan ("" : ouvert),
     ou None s'il n'est pas visible."""
@@ -812,7 +837,22 @@ def visible_security(ssid):
     return None
 
 
+def hosting():
+    """Vrai si le point d'accès NUM-xxxx est actif sur l'interface Wi-Fi."""
+    try:
+        interface = wifi_interface()
+    except WifiError:
+        return False
+    return any(name == AP_CONNECTION and device == interface for name, _, device in wifi_connections())
+
+
 def scan():
+    """Réseaux visibles. En point d'accès, la puce (CYW43436) refuse de
+    chercher (« Reject scan trigger since one is already pending »,
+    brcmf_escan_timeout, journal du 14 décembre) : on le dit une fois au lieu
+    de relancer des recherches qui échouent en boucle."""
+    if hosting():
+        raise WifiError(HOSTING_TEXT, cause=CAUSE_HOSTING)
     try:
         nmcli("device", "wifi", "rescan", check=False, timeout=15)
         time.sleep(2)
@@ -841,6 +881,7 @@ def connect(ssid, password):
         raise WifiError("nom de réseau : 1 à 32 octets")
     check_password(password, open_network=True)
     touch_action_stamp()
+    dedupe_profiles(ssid)
     saved = [profile for profile in wifi_profiles() if profile["ssid"] == ssid]
     if not password and saved:
         details = []
@@ -882,14 +923,19 @@ def connect(ssid, password):
             pass
         cause, text = classify_failure(detail, ssid)
         raise WifiError(text, cause=cause, detail=detail)
-    for profile in saved:                   # remplacés par celui qui vient de marcher
-        nmcli("connection", "delete", "uuid", profile["uuid"], check=False)
+    # Remplacés par celui qui vient de marcher : relu, pas la liste du début
+    # (un profil apparu entre-temps ne doit pas rester en double)
+    for profile in wifi_profiles():
+        if profile["ssid"] == ssid and profile["uuid"] != ident:
+            nmcli("connection", "delete", "uuid", profile["uuid"], check=False)
     result = status()
     result["profil"] = "nouveau"
     return result
 
 
 def known():
+    if os.geteuid() == 0:                   # supprimer un profil demande root
+        dedupe_profiles()
     found = {}
     for profile in wifi_profiles():
         entry = found.setdefault(profile["ssid"], {"ssid": profile["ssid"], "actif": False})
@@ -922,8 +968,11 @@ def ap_password(keep=True):
     return password
 
 
-def create(keep=False):
+def create(keep=True):
     """Point d'accès NUM-xxxx (WPA2-PSK CCMP, PMF coupée, canal fixe),
+    toujours le même mot de passe (un camarade qui l'a déjà rejoint s'y
+    reconnecte sans rien retaper) ; keep=False seulement sur demande
+    explicite (« Changer le mot de passe du réseau »).
     adresse 10.42.0.1 ; NetworkManager donne les adresses aux clients. mDNS
     (avahi) y répond : le Mac (pisim pair) et un autre Pi trouvent le Pi
     sans réglage. Le profil garde son UUID d'une création à l'autre et ses
@@ -1067,6 +1116,10 @@ def _status():
 def auto(wait_s=45):
     """Au démarrage (service num-wifi-secours) : point d'accès si aucun
     réseau connu n'est joint en wait_s secondes."""
+    try:
+        dedupe_profiles()
+    except WifiError:
+        pass
     end = time.monotonic() + wait_s
     while time.monotonic() < end:
         state = status()
@@ -1117,6 +1170,12 @@ def show(command, result):
             print("aucun réseau mémorisé")
         for n in result:
             print(n["ssid"] + ("  (connecté)" if n["actif"] else ""))
+    elif command == "nettoyer":
+        gone = result.get("supprimes") or []
+        if not gone:
+            print("aucun doublon : un seul profil par réseau")
+        for entry in gone:
+            print(f"profil en double supprimé : « {entry['ssid']} » ({entry['uuid'][:8]})")
     elif command == "oublier":
         print(f"« {result['oublie']} » oublié")
     elif command == "nom":
@@ -1182,10 +1241,13 @@ def build_parser():
     forgetting = sub.add_parser("oublier", help="retirer un réseau mémorisé")
     forgetting.add_argument("ssid")
     creating = sub.add_parser("creer", help="réseau NUM-xxxx du Pi")
-    creating.add_argument("--garder", action="store_true", help="garder le mot de passe actuel")
+    creating.add_argument("--nouveau-mot-de-passe", action="store_true", dest="nouveau",
+                          help="changer le mot de passe du réseau (sinon toujours le même)")
+    creating.add_argument("--garder", action="store_true", help=argparse.SUPPRESS)   # ancien, sans effet
     sub.add_parser("arreter", help="couper le réseau du Pi")
     sub.add_parser("etat", help="mode, réseau, adresse")
     sub.add_parser("connus", help="réseaux mémorisés")
+    sub.add_parser("nettoyer", help="un seul profil par réseau : supprime les doublons")
     sub.add_parser("nom", help="nom unique du Pi")
     sub.add_parser("diagnostic", help="point d'accès : pays, canal, sécurité, journal")
     sub.add_parser("sante", help="interface, radio, erreurs du pilote, réseaux vus")
@@ -1224,7 +1286,7 @@ def main(argv=None):
         elif args.command == "oublier":
             result = forget(args.ssid)
         elif args.command == "creer":
-            result = create(keep=args.garder)
+            result = create(keep=not args.nouveau)
         elif args.command == "arreter":
             result = stop()
         elif args.command == "etat":
@@ -1233,6 +1295,8 @@ def main(argv=None):
             result = {"nom": unique_name()}
         elif args.command == "connus":
             result = known()
+        elif args.command == "nettoyer":
+            result = {"supprimes": dedupe_profiles()}
         elif args.command == "diagnostic":
             result = diagnostic()
         elif args.command == "sante":

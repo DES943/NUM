@@ -51,7 +51,7 @@ Wi-Fi (le mot de passe est toujours demandé, jamais tapé dans la commande)
   num wifi scan                 réseaux visibles
   sudo num wifi connecter "RÉSEAU"
   sudo num wifi oublier "RÉSEAU"
-  sudo num wifi creer           le Pi crée le réseau $name (mot de passe affiché)
+  sudo num wifi creer           le Pi crée le réseau $name (toujours le même mot de passe)
   sudo num wifi arreter         revient aux réseaux mémorisés
   num wifi etat                 mode (client, point d'accès, aucun), adresse
   sudo num wifi diagnostic      réseau du Pi refusé par un Mac ou un iPhone : pays, canal, sécurité, journal

@@ -351,7 +351,7 @@ if [ -d /etc/NetworkManager/conf.d ]; then
     printf '%s\n' "# NUM : pas d'économie d'énergie Wi-Fi (latence du relais sans fil)" \
         "[connection]" "wifi.powersave = 2" > /etc/NetworkManager/conf.d/num-wifi-powersave.conf
     # Réseau du Pi NUM-xxxx : mot de passe tiré au hasard, gardé sur le Pi
-    # seulement (jamais dans git) ; « num-wifi creer » en tire un nouveau
+    # seulement (jamais dans git) ; « num-wifi creer --nouveau-mot-de-passe » en tire un nouveau
     if [ ! -s /etc/num-link/point-acces ]; then
         ( umask 077; tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 12 > /etc/num-link/point-acces )
     fi

@@ -1,6 +1,7 @@
 """pi/num_wifi.py (commande num-wifi du Pi) et nom unique NUM-xxxx."""
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -265,8 +266,54 @@ def test_access_point_fixed_settings_kept_uuid_and_country(nm):
     second = num_wifi.create(keep=True)
     assert list(nm.profiles) == [ident] and nm.profiles[ident]["values"]["wifi.channel"] == "6"
     assert second["mot_de_passe"] == first["mot_de_passe"]
+    # Toujours le même mot de passe (point 11) ; nouveau seulement sur demande
     third = num_wifi.create()
-    assert third["mot_de_passe"] != first["mot_de_passe"] and list(nm.profiles) == [ident]
+    assert third["mot_de_passe"] == first["mot_de_passe"] and list(nm.profiles) == [ident]
+    fourth = num_wifi.create(keep=False)
+    assert fourth["mot_de_passe"] != first["mot_de_passe"] and list(nm.profiles) == [ident]
+
+
+def test_create_command_keeps_password_unless_asked(nm, capsys, monkeypatch):
+    monkeypatch.setattr(num_wifi.os, "geteuid", lambda: 0)
+    assert num_wifi.main(["--json", "creer"]) == 0
+    first = json.loads(capsys.readouterr().out)["mot_de_passe"]
+    assert num_wifi.main(["--json", "creer", "--garder"]) == 0       # ancienne option acceptée
+    assert json.loads(capsys.readouterr().out)["mot_de_passe"] == first
+    assert num_wifi.main(["--json", "creer"]) == 0
+    assert json.loads(capsys.readouterr().out)["mot_de_passe"] == first
+    assert num_wifi.main(["--json", "creer", "--nouveau-mot-de-passe"]) == 0
+    assert json.loads(capsys.readouterr().out)["mot_de_passe"] != first
+
+
+def test_scan_refused_while_hosting(nm):
+    num_wifi.create()
+    with pytest.raises(num_wifi.WifiError) as error:
+        num_wifi.scan()
+    assert error.value.cause == num_wifi.CAUSE_HOSTING
+    # Aucune recherche lancée : la puce l'aurait refusée en boucle
+    assert not any(c[1:4] == ["device", "wifi", "rescan"] for c in nm.commands)
+
+
+def test_duplicate_profiles_removed_and_never_created(nm):
+    """Journal du 14 décembre : trois profils NUM-061C (un par saisie)."""
+    nm.visible["NUM-061C"] = "WPA2"
+    nm.passwords["NUM-061C"] = "bon-mot-de-passe"
+    nm.add("NUM-061C-065ea68a", "NUM-061C", psk="ancien-1")
+    nm.add("NUM-061C-1864ef4f", "NUM-061C", psk="ancien-2")
+    nm.add("NUM-061C-b629fdcb", "NUM-061C", psk="bon-mot-de-passe", active=True)
+    nm.add("Box", "Box-maison", psk="x")
+    removed = num_wifi.dedupe_profiles()
+    assert len(removed) == 2 and {r["ssid"] for r in removed} == {"NUM-061C"}
+    left = [p for p in nm.profiles.values() if p["ssid"] == "NUM-061C"]
+    assert len(left) == 1 and left[0]["psk"] == "bon-mot-de-passe"
+    # Nouvelle saisie : un seul profil, mis à jour
+    for _ in range(3):
+        num_wifi.connect("NUM-061C", "bon-mot-de-passe")
+        assert sum(p["ssid"] == "NUM-061C" for p in nm.profiles.values()) == 1
+    # Mauvaise saisie : l'ancien reste, aucun profil de plus
+    with pytest.raises(num_wifi.WifiError):
+        num_wifi.connect("NUM-061C", "mauvais-mot-de-passe")
+    assert sum(p["ssid"] == "NUM-061C" for p in nm.profiles.values()) == 1
 
 
 def test_access_point_channel_and_country_files(nm, tmp_path):

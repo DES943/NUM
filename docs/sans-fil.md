@@ -282,7 +282,9 @@ dans un fichier de connexion NetworkManager en mode 600.
 num-wifi scan                     # réseaux visibles (signal, sécurité, mémorisé)
 sudo num-wifi connecter "Box"     # mot de passe demandé
 sudo num-wifi oublier "Box"
-sudo num-wifi creer               # réseau NUM-xxxx du Pi, mot de passe tiré au hasard et affiché
+sudo num-wifi creer               # réseau NUM-xxxx du Pi, toujours le même mot de passe (affiché)
+sudo num-wifi creer --nouveau-mot-de-passe   # seulement pour changer de mot de passe
+sudo num-wifi nettoyer            # un seul profil par réseau (supprime les doublons)
 sudo num-wifi arreter             # retour aux réseaux mémorisés
 num-wifi etat                     # client, point d'accès ou aucun ; adresse
 num-wifi connus                   # réseaux mémorisés
@@ -294,7 +296,10 @@ num-wifi connus                   # réseaux mémorisés
   profil enregistré ; le mot de passe n'est demandé que pour un réseau
   protégé inconnu ou si le mot de passe enregistré est refusé (RÉSULTAT
   état 4, `docs/protocole.md` §8.8), et un nouveau mot de passe ne remplace
-  l'ancien profil que s'il marche. Labo > Sans-fil marque « (connu) » et
+  l'ancien profil que s'il marche. **Un seul profil par SSID** : `connecter`,
+  `connus` (en root), `auto` et `nettoyer` suppriment les doublons (le
+  profil actif, sinon le dernier, reste) ; le journal du 14 décembre en
+  montrait trois pour NUM-061C, un par saisie. Labo > Sans-fil marque « (connu) » et
   « (connecté) ».
 - **Réseau du Pi** (`creer`) : connexion NetworkManager `NUM-secours`,
   SSID `NUM-xxxx`, mode `shared` : le Pi est en 10.42.0.1 et
@@ -308,8 +313,16 @@ num-wifi connus                   # réseaux mémorisés
   raspi-config). Ces réglages sont ceux que macOS et iOS acceptent sans
   avertissement (iOS signale seulement « sécurité faible » pour du WPA/TKIP
   ou un réseau ouvert, pas pour WPA2-AES). Mot de passe dans `/etc/num-link/point-acces`
-  (12 caractères sans l, i, o, 0, 1 ; root seulement) ; `creer` en tire un
-  nouveau, `creer --garder` garde l'actuel. Le Mac ou un autre Pi
+  (12 caractères sans l, i, o, 0, 1 ; root seulement) ; `creer` garde
+  **toujours** le même (un camarade qui a déjà rejoint `NUM-xxxx` s'y
+  reconnecte sans rien retaper ; avant, chaque « Créer un réseau » en tirait
+  un nouveau, d'où les « 4-Way Handshake failed – WRONG_KEY » du 14
+  décembre) ; `creer --nouveau-mot-de-passe` (Labo > Module NUM > Changer le
+  mot de passe du réseau) en tire un nouveau ; `--garder` reste accepté.
+  Pendant que le Pi partage son réseau, la puce ne peut pas chercher
+  (« Reject scan trigger », `brcmf_escan_timeout`) : `scan` répond
+  « partage son réseau » sans lancer de recherche, et la calculatrice
+  l'affiche au lieu de redemander. Le Mac ou un autre Pi
   rejoint `NUM-xxxx` ; mDNS y marche, et `pisim pair` essaie 10.42.0.1
   si mDNS ne répond pas : aucun réglage à la main.
 - **Point d'accès de secours** (service `num-wifi-secours`, inchangé) : au
@@ -320,7 +333,7 @@ num-wifi connus                   # réseaux mémorisés
 
 **Si macOS ou l'iPhone refuse encore le réseau du Pi :**
 
-1. Sur le Pi : `sudo num-wifi creer --garder`, puis `sudo num-wifi
+1. Sur le Pi : `sudo num-wifi creer`, puis `sudo num-wifi
    diagnostic` : pays (doit être FR, pas 00/WORLD), canal, PMF, sécurité du
    profil, mode de l'interface (`type AP`), et les dernières lignes
    d'association. Il dit quoi corriger.
@@ -332,8 +345,7 @@ num-wifi connus                   # réseaux mémorisés
    ou pays : `iw reg get`, `iw dev wlan0 info`) ; « 4-Way Handshake
    failed » ou « WRONG_KEY » → mot de passe (`sudo cat
    /etc/num-link/point-acces`) ; « deauthenticated … reason 2/15 » →
-   sécurité, essayer `echo 1 | sudo tee /etc/num-link/canal` puis `creer
-   --garder`.
+   sécurité, essayer `echo 1 | sudo tee /etc/num-link/canal` puis `creer`.
 4. Sur le Mac, `sudo wdutil diagnose` ou le journal
    (`log stream --predicate 'subsystem == "com.apple.wifi"'`) donne la
    raison du refus côté Apple.
