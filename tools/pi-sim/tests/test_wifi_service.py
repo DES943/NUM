@@ -117,9 +117,26 @@ def test_status_scan_connect_create(tmp_path):
     assert name == "NUM-C3D4" and len(password) == 12 and address == "10.42.0.1"
     assert out[-1][1] == ws.MODE_AP
 
+    # Mot de passe choisi : appliqué au réseau allumé, puis gardé par CRÉER
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_AP_PASSWORD]) + b"court\0",
+               lambda m: m[0] == ws.REP_RESULT)
+    assert out[-1][2] == ws.RESULT_ERROR
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_AP_PASSWORD]) + b"choisi-sur-la-calc\0",
+               lambda m: m[0] == ws.REP_STATUS)
+    created = next(m for m in out if m[0] == ws.REP_CREATED)
+    assert ws.split_strings(created[1:], 3)[1] == "choisi-sur-la-calc"
+
     session.sent.clear()
     out = _ask(session, service, bytes([ws.REQ_STOP]), lambda m: m[0] == ws.REP_STATUS)
     assert out[-1][1] == ws.MODE_CLIENT
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_CREATE]), lambda m: m[0] == ws.REP_STATUS)
+    created = next(m for m in out if m[0] == ws.REP_CREATED)
+    assert ws.split_strings(created[1:], 3)[1] == "choisi-sur-la-calc"     # « Créer » ne tire rien
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_STOP]), lambda m: m[0] == ws.REP_STATUS)
 
     session.sent.clear()
     out = _ask(session, service, bytes([ws.REQ_KNOWN]), lambda m: m[0] == ws.REP_END)

@@ -171,6 +171,12 @@ private:
   bool m_targetSecured;
   bool m_linkAfterConnect;           // réseau NUM-xxxx d'un module rejoint : RELIER ensuite
   char m_input[k_passwordSize];      // mot de passe ou code : effacé dès l'envoi
+  /* Saisie d'un mot de passe : pour rejoindre un réseau, ou celui du réseau
+   * du Pi, tapé deux fois (le premier gardé le temps de la confirmation) */
+  enum class PasswordFor : uint8_t { Network, ApNew, ApConfirm };
+  PasswordFor m_passwordFor = PasswordFor::Network;
+  char m_apFirst[k_passwordSize];
+  void wipeApFirst();
   int m_inputLength;
   I18n::Message m_messageTitle;
   bool m_messageError;

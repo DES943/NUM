@@ -55,6 +55,7 @@ REQ_AUDIO_FORGET = 0x15      # nom\0
 REQ_AUDIO_DISCONNECT = 0x16
 REQ_AUDIO_SETTINGS = 0x17    # volume u8 (%), décalage i16 (ms, ±300) : gardés pour le casque connecté
 REQ_AUDIO_CALIBRATE = 0x18   # u8 : 1 commencer, 0 finir ; ÉCLAIR (0x88) à chaque bip
+REQ_AP_PASSWORD = 0x19       # mot de passe\0 du réseau NUM-xxxx (8 à 63) : RÉSEAU CRÉÉ s'il est allumé, sinon RÉSULTAT
 
 # Réponses (Pi -> calculatrice)
 REP_STATUS = 0x81
@@ -211,6 +212,9 @@ class SystemWifi:
     def create(self, new_password=False):
         return self._run("creer", *(["--nouveau-mot-de-passe"] if new_password else []), timeout=45)
 
+    def set_ap_password(self, password):
+        return self._run("mot-de-passe-reseau", "--stdin", stdin=password + "\n", timeout=45)
+
     def stop(self):
         return self._run("arreter", timeout=30)
 
@@ -297,6 +301,14 @@ class SimulatedWifi:
             self.password = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(12))
         self.mode = "point d'accès"
         return {"mode": self.mode, "reseau": self.name, "mot_de_passe": self.password, "adresse": "10.42.0.1"}
+
+    def set_ap_password(self, password):
+        time.sleep(self.delay)
+        self.password = password
+        if self.mode == "point d'accès":
+            return {"mode": self.mode, "reseau": self.name, "mot_de_passe": password, "adresse": "10.42.0.1",
+                    "applique": True}
+        return {"enregistre": True, "reseau": self.name, "applique": False}
 
     def busy(self):
         self.busy_calls = getattr(self, "busy_calls", 0) + 1
@@ -421,7 +433,7 @@ class WirelessService:
         request, body = data[0], data[1:]
         handlers = {
             REQ_STATUS: self._status, REQ_SCAN: self._scan, REQ_CONNECT: self._connect, REQ_FORGET: self._forget,
-            REQ_CREATE: self._create, REQ_STOP: self._stop, REQ_KNOWN: self._known, REQ_MODULES: self._modules,
+            REQ_CREATE: self._create, REQ_AP_PASSWORD: self._ap_password, REQ_STOP: self._stop, REQ_KNOWN: self._known, REQ_MODULES: self._modules,
             REQ_LINK: self._link, REQ_UNLINK: self._unlink, REQ_BLUETOOTH: self._bluetooth, REQ_CODE: self._code_typed,
             REQ_RESTART_WIFI: self._restart_wifi, REQ_REBOOT: self._power_request, REQ_POWEROFF: self._power_request,
             REQ_AUDIO_STATUS: self._audio_status, REQ_AUDIO_SCAN: self._audio_scan, REQ_AUDIO_PAIR: self._audio_pair,
@@ -714,6 +726,25 @@ class WirelessService:
                   + ("créé avec un nouveau mot de passe" if new_password else "allumé") + " depuis la calculatrice")
         self._reply(encode_created(result.get("reseau", ""), result.get("mot_de_passe", ""),
                                    result.get("adresse", "")))
+        self._reply(self.status_payload())
+
+    def _ap_password(self, body):
+        """Mot de passe du réseau du Pi choisi sur la calculatrice (jamais
+        écrit dans le journal)."""
+        (password,) = split_strings(body, 1)
+        if not 8 <= len(password) <= 63 or not password.isascii() or any(ord(c) < 32 for c in password):
+            self._reply(encode_result(REQ_AP_PASSWORD, RESULT_ERROR,
+                                      "mot de passe : 8 à 63 caractères, sans accent"))
+            return
+        result = self._need_wifi().set_ap_password(password)
+        if result.get("applique"):
+            self._log(f"sans-fil : nouveau mot de passe du réseau « {result.get('reseau')} », appliqué")
+            self._reply(encode_created(result.get("reseau", ""), result.get("mot_de_passe", ""),
+                                       result.get("adresse", "")))
+        else:
+            self._log(f"sans-fil : nouveau mot de passe du réseau « {result.get('reseau')} » enregistré")
+            self._reply(encode_result(REQ_AP_PASSWORD, RESULT_OK,
+                                      "mot de passe enregistré : il servira quand le Pi partagera son réseau"))
         self._reply(self.status_payload())
 
     def _stop(self, body):

@@ -97,7 +97,7 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 - [x] **Ne s'ouvrent plus toutes seules** (17) — fait : la demande d'appairage (code) ne prend plus l'écran de Connexions ; seul Maj + OK l'ouvre (même Connexions déjà ouverte). Sinon le bandeau s'efface et la notification reste dans Labo > Outils > Notifications. À vérifier en vrai avec `pisim pair` sur le Mac.
 
 **E — Wi-Fi**
-- [ ] **Mot de passe du réseau du Pi** (18)
+- [x] **Mot de passe du réseau du Pi** (18) — fait (`docs/captures/connexions-mot-de-passe*.png`) : Connexions > Module > Changer le mot de passe du réseau : saisie, 8 caractères au moins, confirmation ; `num-wifi mot-de-passe-reseau --stdin` (appliqué si le réseau est allumé). « Partager le réseau » ne tire plus jamais de mot de passe : il reprend toujours celui en place.
 - [ ] **Historique Wi-Fi de plusieurs démarrages** (19)
 - [ ] **Bascules de borne dans le bench** (20)
 

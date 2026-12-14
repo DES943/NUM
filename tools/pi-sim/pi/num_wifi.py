@@ -4,7 +4,8 @@
     num-wifi scan                      réseaux visibles
     num-wifi connecter "RÉSEAU"        profil enregistré s'il y en a un, sinon mot de passe demandé (jamais en argument)
     num-wifi oublier "RÉSEAU"          retire un réseau mémorisé
-    num-wifi creer [--garder]          le Pi crée son réseau NUM-xxxx (mot de passe tiré au hasard)
+    num-wifi creer [--garder]          le Pi crée son réseau NUM-xxxx (toujours le même mot de passe)
+    num-wifi mot-de-passe-reseau --stdin   choisir ce mot de passe (8 à 63 caractères)
     num-wifi arreter                   coupe ce réseau, revient aux réseaux connus
     num-wifi etat                      mode (client, point d'accès, aucun), réseau, adresse
     num-wifi connus                    réseaux mémorisés
@@ -1192,6 +1193,21 @@ def create(keep=True):
     return result
 
 
+def set_ap_password(password):
+    """Mot de passe choisi pour le réseau NUM-xxxx (Labo > Connexions >
+    Module > Changer le mot de passe du réseau) : gardé, et appliqué tout de
+    suite si le réseau est allumé (les appareils déjà reliés devront le
+    retaper). « creer » le reprend ensuite toujours."""
+    check_password(password)
+    touch_action_stamp()
+    write_secret_file(SECRET_FILE, password)
+    if _status().get("mode") == "point d'accès":
+        result = create(keep=True)
+        result["applique"] = True
+        return result
+    return {"enregistre": True, "reseau": unique_name(), "applique": False}
+
+
 def diagnostic():
     """Ce qu'il faut regarder quand un Mac ou un iPhone voit le réseau du Pi
     sans pouvoir s'y connecter (docs/sans-fil.md §6)."""
@@ -1416,6 +1432,10 @@ def show(command, result):
         else:
             print("aucun réseau Wi-Fi" + (f" ({result['erreur']})" if result.get("erreur") else ""))
         print(f"nom du Pi : {result['nom']} ({hostname_for(result['nom'])}.local)")
+    elif command == "mot-de-passe-reseau":
+        print(f"mot de passe du réseau « {result.get('reseau')} » enregistré"
+              + (" et appliqué : les appareils reliés doivent le retaper" if result.get("applique")
+                 else " : il servira au prochain « num-wifi creer »"))
     elif command in ("creer", "auto") and result.get("mode") == "point d'accès":
         print(f"réseau « {result['reseau']} » créé ; mot de passe : {result['mot_de_passe']}")
         print(f"adresse du Pi sur ce réseau : {result['adresse']} ({hostname_for(result['reseau'])}.local)")
@@ -1524,6 +1544,9 @@ def build_parser():
     creating.add_argument("--nouveau-mot-de-passe", action="store_true", dest="nouveau",
                           help="changer le mot de passe du réseau (sinon toujours le même)")
     creating.add_argument("--garder", action="store_true", help=argparse.SUPPRESS)   # ancien, sans effet
+    ap_password_parser = sub.add_parser("mot-de-passe-reseau",
+                                        help="choisir le mot de passe du réseau NUM-xxxx (lu sur l'entrée standard)")
+    ap_password_parser.add_argument("--stdin", action="store_true", help="mot de passe sur l'entrée standard")
     sub.add_parser("arreter", help="couper le réseau du Pi")
     sub.add_parser("etat", help="mode, réseau, adresse")
     sub.add_parser("connus", help="réseaux mémorisés")
@@ -1575,6 +1598,8 @@ def main(argv=None):
             result = forget(args.ssid)
         elif args.command == "creer":
             result = create(keep=not args.nouveau)
+        elif args.command == "mot-de-passe-reseau":
+            result = set_ap_password(read_password(args.stdin))
         elif args.command == "arreter":
             result = stop()
         elif args.command == "etat":

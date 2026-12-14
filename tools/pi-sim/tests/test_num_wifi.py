@@ -682,3 +682,19 @@ def test_pin_bssid_checks_the_address(monkeypatch):
     assert calls[-1] == ("connection", "modify", "uuid", "u1", "802-11-wireless.bssid", "02:00:00:00:00:0a")
     assert num_wifi.unpin_bssid("Box") == {"reseau": "Box", "borne": None}
     assert calls[-1][-1] == ""
+
+
+def test_ap_password_chosen_kept_and_applied_when_hosting(nm, capsys, monkeypatch):
+    """Mot de passe du réseau choisi sur la calculatrice : gardé par
+    « creer », appliqué tout de suite si le réseau est allumé."""
+    monkeypatch.setattr(num_wifi.os, "geteuid", lambda: 0)
+    with pytest.raises(num_wifi.WifiError):
+        num_wifi.set_ap_password("court")
+    result = num_wifi.set_ap_password("monreseau42")
+    assert result["enregistre"] and not result["applique"]
+    assert num_wifi.create()["mot_de_passe"] == "monreseau42"
+    assert num_wifi.create()["mot_de_passe"] == "monreseau42"           # jamais retiré
+    monkeypatch.setattr(num_wifi.sys, "stdin", __import__("io").StringIO("autre-secret\n"))
+    assert num_wifi.main(["--json", "mot-de-passe-reseau", "--stdin"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["applique"] and out["mot_de_passe"] == "autre-secret"

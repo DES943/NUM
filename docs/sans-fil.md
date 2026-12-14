@@ -330,7 +330,8 @@ num-wifi scan                     # réseaux visibles (signal, sécurité, mémo
 sudo num-wifi connecter "Box"     # mot de passe demandé
 sudo num-wifi oublier "Box"
 sudo num-wifi creer               # réseau NUM-xxxx du Pi, toujours le même mot de passe (affiché)
-sudo num-wifi creer --nouveau-mot-de-passe   # seulement pour changer de mot de passe
+sudo num-wifi creer --nouveau-mot-de-passe   # seulement pour changer de mot de passe (au hasard)
+sudo num-wifi mot-de-passe-reseau --stdin    # choisir le mot de passe (lu sur l'entrée)
 sudo num-wifi nettoyer            # un seul profil par réseau (supprime les doublons)
 sudo num-wifi arreter             # retour aux réseaux mémorisés
 num-wifi etat                     # client, point d'accès ou aucun ; adresse
@@ -364,8 +365,11 @@ num-wifi connus                   # réseaux mémorisés
   **toujours** le même (un camarade qui a déjà rejoint `NUM-xxxx` s'y
   reconnecte sans rien retaper ; avant, chaque « Créer un réseau » en tirait
   un nouveau, d'où les « 4-Way Handshake failed – WRONG_KEY » du 14
-  décembre) ; `creer --nouveau-mot-de-passe` (Labo > Module NUM > Changer le
-  mot de passe du réseau) en tire un nouveau ; `--garder` reste accepté.
+  décembre) ; le mot de passe se choisit sur la calculatrice (Labo >
+  Connexions > Module > Changer le mot de passe du réseau, tapé deux fois,
+  8 caractères au moins : `num-wifi mot-de-passe-reseau --stdin`, appliqué
+  tout de suite si le réseau est allumé) ; `creer --nouveau-mot-de-passe`
+  en tire encore un au hasard depuis le Pi ; `--garder` reste accepté.
   Pendant que le Pi partage son réseau, la puce ne peut pas chercher
   (« Reject scan trigger », `brcmf_escan_timeout`) : `scan` répond
   « partage son réseau » sans lancer de recherche, et la calculatrice

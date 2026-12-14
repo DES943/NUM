@@ -39,6 +39,7 @@ constexpr uint8_t k_reqAudioForget = 0x15;     // nom\0
 constexpr uint8_t k_reqAudioDisconnect = 0x16;
 constexpr uint8_t k_reqAudioSettings = 0x17;   // volume u8, décalage i16 (gardés pour ce casque)
 constexpr uint8_t k_reqAudioCalibrate = 0x18;  // u8 : 1 commencer, 0 finir
+constexpr uint8_t k_reqApPassword = 0x19;     // mot de passe\0 du réseau NUM-xxxx (8 à 63)
 
 // Réponses
 constexpr uint8_t k_repStatus = 0x81;

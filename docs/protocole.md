@@ -1726,6 +1726,7 @@ renvoie. Messages ≤ 255 octets.
 | DÉCONNECTER LE CASQUE | `0x16` | — |
 | RÉGLAGES DU SON | `0x17` | volume u8 (%), réglage fin i16 (ms, positif : son plus tôt, −300 à 300 autour du calcul automatique) : gardés pour le casque connecté (réponse : CASQUE ; aucune pendant le calibrage) |
 | CALIBRER | `0x18` | u8 : 1 commencer, 0 finir (RÉSULTAT) ; pendant le calibrage, le Pi joue un bip par seconde et envoie ÉCLAIR au moment où chaque bip sort du casque, moins le réglage fin (que RÉGLAGES DU SON change en direct) |
+| MOT DE PASSE DU RÉSEAU | `0x19` | mot de passe\0 (8 à 63 caractères ASCII) du réseau NUM-xxxx, tapé deux fois sur la calculatrice (Connexions > Module > Changer le mot de passe du réseau) : `num-wifi mot-de-passe-reseau --stdin` le garde ; réseau allumé : appliqué tout de suite (RÉSEAU CRÉÉ), sinon RÉSULTAT OK. CRÉER reprend ensuite toujours ce mot de passe (l'octet `1` de CRÉER, tirage d'un nouveau mot de passe, n'est plus envoyé par la calculatrice) |
 
 | Réponse | Code | Contenu |
 |---|---|---|

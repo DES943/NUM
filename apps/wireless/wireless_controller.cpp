@@ -585,12 +585,14 @@ void WirelessController::choose() {
     case Item::Create:
       if (sendSimple(k_reqCreate, k_longTimeoutMs)) { setMode(Mode::Busy); }
       return;
-    case Item::NewPassword: {
-      // Nouveau mot de passe du réseau du module : seulement sur demande
-      uint8_t request[2] = {k_reqCreate, 1};
-      if (send(request, sizeof(request), k_longTimeoutMs)) { setMode(Mode::Busy); }
+    case Item::NewPassword:
+      // Mot de passe du réseau du module : tapé ici, deux fois
+      wipeInput();
+      wipeApFirst();
+      m_message[0] = 0;
+      m_passwordFor = PasswordFor::ApNew;
+      setMode(Mode::Password);
       return;
-    }
     case Item::Stop:
       if (sendSimple(k_reqStop, k_longTimeoutMs)) { setMode(Mode::Busy); }
       return;
@@ -757,6 +759,7 @@ void WirelessController::chooseEntry() {
       return;
     }
     m_message[0] = 0;
+    m_passwordFor = PasswordFor::Network;
     setMode(Mode::Password);
   } else if (m_listKind == ListKind::Known) {
     size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqForget, m_target);
@@ -772,7 +775,50 @@ void WirelessController::chooseEntry() {
   }
 }
 
+void WirelessController::wipeApFirst() {
+  volatile char * p = m_apFirst;
+  for (size_t i = 0; i < sizeof(m_apFirst); i++) {
+    p[i] = 0;
+  }
+}
+
 void WirelessController::sendPassword() {
+  if (m_passwordFor != PasswordFor::Network) {
+    if (!PasswordLooksValid(m_input, true)) {
+      render();                  // la règle reste en rouge
+      return;
+    }
+    if (m_passwordFor == PasswordFor::ApNew) {
+      // Gardé le temps de la confirmation
+      strlcpy(m_apFirst, m_input, sizeof(m_apFirst));
+      wipeInput();
+      m_message[0] = 0;
+      m_passwordFor = PasswordFor::ApConfirm;
+      render();
+      return;
+    }
+    bool same = strcmp(m_apFirst, m_input) == 0;
+    if (!same) {
+      wipeInput();
+      wipeApFirst();
+      strlcpy(m_message, I18n::translate(I18n::Message::WirelessApPasswordMismatch), sizeof(m_message));
+      m_passwordFor = PasswordFor::ApNew;
+      render();
+      return;
+    }
+    uint8_t buffer[k_maxMessage];
+    buffer[0] = k_reqApPassword;
+    size_t length = 1 + strlcpy(reinterpret_cast<char *>(buffer + 1), m_input, sizeof(buffer) - 1) + 1;
+    wipeInput();
+    wipeApFirst();
+    bool sent = send(buffer, length, k_longTimeoutMs);
+    memset(buffer, 0, sizeof(buffer));
+    m_passwordFor = PasswordFor::Network;
+    if (sent) {
+      setMode(Mode::Busy);
+    }
+    return;
+  }
   if (!PasswordLooksValid(m_input, m_targetSecured)) {
     render();                    // le message d'aide reste en rouge
     return;
@@ -876,6 +922,13 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
     case Mode::Code:
       if (ok) {
         if (m_mode == Mode::Password) { sendPassword(); } else { sendCode(); }
+        return true;
+      }
+      if (event == Ion::Events::Back && m_mode == Mode::Password && m_passwordFor != PasswordFor::Network) {
+        wipeInput();
+        wipeApFirst();
+        m_passwordFor = PasswordFor::Network;
+        setMode(Mode::ModuleMenu);
         return true;
       }
       if (event == Ion::Events::Back) {
@@ -1200,6 +1253,7 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
         m_targetSecured = true;
         wipeInput();
         m_waitingFor = 0;
+        m_passwordFor = PasswordFor::Network;
         setMode(Mode::Password);
         break;
       }
@@ -1388,6 +1442,7 @@ static I18n::Message BusyTitle(uint8_t request) {
     case k_reqUnlink: return I18n::Message::WirelessBusyUnlink;
     case k_reqBluetooth: return I18n::Message::WirelessBusyBluetooth;
     case k_reqCode: return I18n::Message::WirelessBusyPairing;
+    case k_reqApPassword: return I18n::Message::WirelessBusyApPassword;
     case k_reqRestartWifi: return I18n::Message::WirelessBusyRestartWifi;
     case k_reqReboot: return I18n::Message::WirelessBusyReboot;
     case k_reqPowerOff: return I18n::Message::WirelessBusyPowerOff;
@@ -1404,7 +1459,7 @@ static NumIcons::Icon BusyIcon(uint8_t request) {
     case k_reqCreate: case k_reqStop: return Icon::Share;
     case k_reqLink: case k_reqUnlink: return Icon::Link;
     case k_reqBluetooth: return Icon::Bluetooth;
-    case k_reqCode: return Icon::Key;
+    case k_reqCode: case k_reqApPassword: return Icon::Key;
     case k_reqRestartWifi: return Icon::Refresh;
     case k_reqReboot: case k_reqPowerOff: return Icon::Power;
     case k_reqAudioPair: case k_reqAudioConnect: case k_reqAudioDisconnect: case k_reqAudioForget:
@@ -1813,13 +1868,17 @@ void WirelessController::renderList() {
 void WirelessController::renderInput() {
   constexpr size_t k_size = LinesView::k_lineLength;
   bool password = m_mode == Mode::Password;
-  m_view.setLine(0, I18n::translate(password ? I18n::Message::WirelessPasswordTitle : I18n::Message::WirelessCodeTitle),
-                 LinesView::Style::Title);
+  bool ap = password && m_passwordFor != PasswordFor::Network;
+  I18n::Message title = !password ? I18n::Message::WirelessCodeTitle
+                        : (!ap ? I18n::Message::WirelessPasswordTitle
+                        : (m_passwordFor == PasswordFor::ApNew ? I18n::Message::WirelessApPasswordTitle
+                                                               : I18n::Message::WirelessApPasswordConfirm));
+  m_view.setLine(0, I18n::translate(title), LinesView::Style::Title);
   char line[k_size];
   int next;
   if (password) {
     strlcpy(line, I18n::translate(I18n::Message::WirelessPasswordFor), k_size);
-    strlcat(line, m_target, k_size);
+    strlcat(line, ap ? (m_status.valid && m_status.name[0] != 0 ? m_status.name : "NUM") : m_target, k_size);
     m_view.setLine(1, line);
     if (m_message[0] != 0) {
       // Le Pi redemande le mot de passe : pourquoi (enregistré refusé…)
@@ -1847,12 +1906,14 @@ void WirelessController::renderInput() {
     m_view.setLine(next++, I18n::translate(I18n::Message::WirelessPasswordRule),
                    valid || m_inputLength == 0 ? LinesView::Style::Dim : LinesView::Style::Error);
     m_view.setLine(next++, I18n::translate(I18n::Message::WirelessPasswordHint1), LinesView::Style::Dim);
-    m_view.setLine(next++, I18n::translate(I18n::Message::WirelessPasswordHint2), LinesView::Style::Dim);
+    m_view.setLine(next++, I18n::translate(ap ? I18n::Message::WirelessApPasswordHint
+                                              : I18n::Message::WirelessPasswordHint2), LinesView::Style::Dim);
   }
   while (next < 11) {
     m_view.setLine(next++, "");
   }
-  m_view.setLine(11, I18n::translate(password ? I18n::Message::WirelessPasswordKeys : I18n::Message::WirelessCodeKeys),
+  m_view.setLine(11, I18n::translate(ap ? I18n::Message::WirelessApPasswordKeys
+                                     : (password ? I18n::Message::WirelessPasswordKeys : I18n::Message::WirelessCodeKeys)),
                  LinesView::Style::Dim);
 }
 
