@@ -1,6 +1,7 @@
 #include "labo_view.h"
 #include "apps/i18n.h"
 #include <escher/palette.h>
+#include <apps/shared/link/num_icons.h>
 #include <string.h>
 
 namespace Labo {
@@ -21,6 +22,7 @@ static I18n::Message EntryName(Entry entry) {
     case Entry::WirelessModules: return I18n::Message::LaboWirelessModules;
     case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetooth;
     case Entry::WirelessPiState: return I18n::Message::LaboWirelessPiState;
+    case Entry::WirelessAudio: return I18n::Message::LaboWirelessAudio;
   }
   return I18n::Message::LaboDiagnostic;
 }
@@ -39,10 +41,33 @@ static I18n::Message EntryHelp(Entry entry) {
     case Entry::WirelessModules: return I18n::Message::LaboWirelessModulesHelp;
     case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetoothHelp;
     case Entry::WirelessPiState: return I18n::Message::LaboWirelessPiStateHelp;
+    case Entry::WirelessAudio: return I18n::Message::LaboWirelessAudioHelp;
     case Entry::ChatGPT: return I18n::Message::LaboChatGPTHelp;
     case Entry::YouTube: return I18n::Message::LaboYouTubeHelp;
   }
   return I18n::Message::LaboDiagnosticHelp;
+}
+
+static NumIcons::Icon EntryIcon(Entry entry) {
+  using Icon = NumIcons::Icon;
+  switch (entry) {
+    case Entry::Chat: return Icon::Chat;
+    case Entry::Files: return Icon::Files;
+    case Entry::Pong: return Icon::Game;
+    case Entry::Video: return Icon::Video;
+    case Entry::Diagnostic: return Icon::Pulse;
+    case Entry::Hide: return Icon::Hide;
+    case Entry::Flash: return Icon::Flash;
+    case Entry::Internet: return Icon::Wifi;
+    case Entry::ChatGPT: return Icon::Chat;
+    case Entry::YouTube: return Icon::Video;
+    case Entry::WirelessNetworks: return Icon::Wifi;
+    case Entry::WirelessModules: return Icon::Module;
+    case Entry::WirelessBluetooth: return Icon::Bluetooth;
+    case Entry::WirelessPiState: return Icon::Module;
+    case Entry::WirelessAudio: return Icon::Headphones;
+  }
+  return Icon::None;
 }
 
 static I18n::Message TabName(int tab) {
@@ -237,10 +262,19 @@ void LaboView::drawCode(KDContext * ctx, KDRect rect) const {
 void LaboView::drawMenu(KDContext * ctx, KDRect rect) const {
   KDCoordinate width = bounds().width();
   const Menu * menu = m_screen->menu;
-  // Onglets : ◄ ► pour changer (l'actif en couleur)
-  KDCoordinate tabWidth = width / k_numberOfTabs;
+  // Onglets : ◄ ► pour changer (l'actif en couleur) ; largeur selon le texte
+  KDCoordinate textWidths[k_numberOfTabs];
+  KDCoordinate total = 0;
   for (int t = 0; t < k_numberOfTabs; t++) {
-    KDRect tab(t * tabWidth, 0, t == k_numberOfTabs - 1 ? width - t * tabWidth : tabWidth, k_tabHeight);
+    textWidths[t] = KDFont::SmallFont->stringSize(I18n::translate(TabName(t))).width();
+    total += textWidths[t];
+  }
+  KDCoordinate padding = (width - total) / k_numberOfTabs;
+  KDCoordinate x = 0;
+  for (int t = 0; t < k_numberOfTabs; t++) {
+    KDCoordinate w = t == k_numberOfTabs - 1 ? width - x : textWidths[t] + padding;
+    KDRect tab(x, 0, w, k_tabHeight);
+    x += w;
     if (!rect.intersects(tab)) {
       continue;
     }
@@ -260,8 +294,14 @@ void LaboView::drawMenu(KDContext * ctx, KDRect rect) const {
     bool selected = row == menu->row();
     KDColor background = selected ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
     Entry entry = Menu::EntryAt(menu->tab(), row);
-    DrawLine(ctx, KDRect(r.x(), r.y(), r.width(), 23), I18n::translate(EntryName(entry)), KDFont::LargeFont, Palette::PrimaryText, background, false);
-    DrawLine(ctx, KDRect(r.x(), r.y() + 23, r.width(), r.height() - 24), I18n::translate(EntryHelp(entry)), KDFont::SmallFont, Palette::SecondaryText, background, false);
+    // Icône (28 x 28) dans une colonne à gauche, puis le nom et l'explication
+    constexpr KDCoordinate k_iconColumn = 50;
+    KDRect icon(r.x() + 12, r.y() + (r.height() - 1 - 2 * NumIcons::k_size) / 2, 2 * NumIcons::k_size, 2 * NumIcons::k_size);
+    FillExcept(ctx, KDRect(r.x(), r.y(), k_iconColumn, r.height() - 1), icon, background);
+    NumIcons::Draw(ctx, EntryIcon(entry), icon.origin(), 2, NumIcons::k_accent, background);
+    KDRect text(r.x() + k_iconColumn, r.y(), r.width() - k_iconColumn, r.height());
+    DrawLine(ctx, KDRect(text.x(), text.y(), text.width(), 23), I18n::translate(EntryName(entry)), KDFont::LargeFont, Palette::PrimaryText, background, false, 0);
+    DrawLine(ctx, KDRect(text.x(), text.y() + 23, text.width(), text.height() - 24), I18n::translate(EntryHelp(entry)), KDFont::SmallFont, Palette::SecondaryText, background, false, 0);
     ctx->fillRect(KDRect(r.x(), r.bottom(), r.width(), 1), Palette::ListCellBorder);
   }
   KDCoordinate listBottom = k_listTop + count * k_rowHeight;

@@ -137,7 +137,7 @@ private:
 enum class Entry : uint8_t {
   Chat, Files, Pong, Video, Diagnostic, Hide,
   Flash, Internet, ChatGPT, YouTube,
-  WirelessNetworks, WirelessModules, WirelessBluetooth, WirelessPiState
+  WirelessNetworks, WirelessModules, WirelessBluetooth, WirelessPiState, WirelessAudio
 };
 
 enum class Tab : uint8_t { Link, Games, Media, Wireless, Tools };
@@ -156,10 +156,14 @@ constexpr MenuItem k_menuItems[] = {
   {Tab::Games, Entry::Pong, true},
   {Tab::Media, Entry::Video, true},
   {Tab::Media, Entry::YouTube, false},
+  /* Connexions : un seul écran pour l'état et les actions (Wi-Fi, modules,
+   * Bluetooth), le casque audio, puis le module lui-même ; Modules et
+   * Bluetooth sont dans Connexions et Module */
   {Tab::Wireless, Entry::WirelessNetworks, true},
-  {Tab::Wireless, Entry::WirelessModules, true},
-  {Tab::Wireless, Entry::WirelessBluetooth, true},
+  {Tab::Wireless, Entry::WirelessAudio, true},
   {Tab::Wireless, Entry::WirelessPiState, true},
+  {Tab::Wireless, Entry::WirelessModules, false},
+  {Tab::Wireless, Entry::WirelessBluetooth, false},
   {Tab::Tools, Entry::Diagnostic, true},
   {Tab::Tools, Entry::Flash, true},
   {Tab::Tools, Entry::Hide, true},

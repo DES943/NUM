@@ -496,26 +496,39 @@ calculatrice A ─USB─ Pi A (relais habituel) ══Wi-Fi ou BLE══ Pi B (p
   hors git.
 - Première extension : la météo (TODO.md, « Extension météo »).
 
-## 8. Labo > Sans-fil (calculatrice)
+## 8. Labo > Connexions (calculatrice)
 
-App `apps/wireless` (LaboOnly), service du port 6 (docs/protocole.md
-§8.8), servi par pi-sim (`pisim/wifi_service.py`) dans le relais du Pi.
-Onglet Sans-fil du Labo : Wi-Fi du Pi, Modules NUM, Bluetooth.
+App `apps/wireless` (LaboOnly, titre « Connexions »), service du port 6
+(docs/protocole.md §8.8), servi par pi-sim (`pisim/wifi_service.py`) dans
+le relais du Pi. L'onglet **Connexions** du Labo a trois entrées
+distinctes (avant : quatre entrées qui ouvraient presque le même écran) :
 
-- **État** : nom NUM-xxxx, mode (client, réseau du Pi, aucun), réseau,
-  signal, adresse, pair connecté ou module relié, Bluetooth.
+- **Connexions** : une carte d'état en haut (module et USB, Wi-Fi avec
+  barres de signal ou réseau partagé, appareil relié, casque), puis les
+  actions : se connecter à un module, se connecter à un réseau Wi-Fi,
+  partager le réseau du module (ou l'arrêter), casque audio, module.
+- **Casque audio** : casque connecté et retard annoncé, rechercher (avec
+  la consigne de mise en appairage des AirPods), reconnecter le dernier,
+  déconnecter, oublier, volume de départ et décalage du son (◄ ►). Pendant
+  que le son joue, l'écran rappelle que le sans-fil du module est plus
+  lent.
+- **Module NUM** : réglages rares, à part : état du module, Bluetooth
+  (activé / coupé), oublier un réseau, changer le mot de passe du réseau
+  partagé, redémarrer le Wi-Fi, redémarrer ou éteindre le module (en USB).
+
+Chaque ligne a son icône (bitmaps 14 x 14 de `apps/shared/link/num_icons`,
+dessinés ×2 dans le menu du Labo), les listes montrent le signal en barres
+et l'état à droite (connecté, connu, appairé, ouvert). Captures avant /
+après : `docs/captures/refonte/`.
+
 - **Se connecter à un réseau** : liste du scan du Pi ; mot de passe tapé
   sur la calculatrice (alpha), envoyé au Pi par la liaison, effacé de la
   mémoire dès l'envoi et en quittant l'app, jamais stocké. Un réseau
   ouvert ou déjà mémorisé ne demande rien.
-- **Créer un réseau** : le Pi crée `NUM-xxxx` ; nom, mot de passe et
-  adresse s'affichent. **Arrêter le réseau**, **Oublier un réseau**.
-- **Modules NUM à proximité** : modules vus en mDNS (et en BLE si le
-  Bluetooth est activé) ; « + » déjà appairé, « * » relié.
-- **Bluetooth** : activé ou coupé à chaud (jusqu'au redémarrage du
-  service ; au démarrage : `num bluetooth marche`).
-- Hors du Pi (Mac, Pi virtuel), le Wi-Fi est simulé (`PISIM_WIFI=simule`,
-  par défaut hors Linux) ; captures `docs/captures/sans-fil-*.png`.
+- **Partager le réseau du module** : le Pi crée `NUM-xxxx` ; nom, mot de
+  passe et adresse s'affichent.
+- Hors du Pi (Mac, Pi virtuel), le Wi-Fi et les casques sont simulés
+  (`PISIM_WIFI=simule`, `PISIM_AUDIO=simule`, par défaut hors Linux).
 
 ## 9. État
 

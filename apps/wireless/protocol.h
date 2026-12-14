@@ -30,6 +30,14 @@ constexpr uint8_t k_reqPiState = 0x0D;     // état du Pi (température, CPU, m�
 constexpr uint8_t k_reqRestartWifi = 0x0E; // Wi-Fi du Pi bloqué : radio, interface, pilote, puce
 constexpr uint8_t k_reqReboot = 0x0F;      // calculatrice reliée au Pi en USB seulement
 constexpr uint8_t k_reqPowerOff = 0x10;    // idem : RÉSULTAT OK, puis le Pi s'éteint
+// Casque audio (son des vidéos)
+constexpr uint8_t k_reqAudioStatus = 0x11;
+constexpr uint8_t k_reqAudioScan = 0x12;
+constexpr uint8_t k_reqAudioPair = 0x13;       // nom\0
+constexpr uint8_t k_reqAudioConnect = 0x14;    // nom\0
+constexpr uint8_t k_reqAudioForget = 0x15;     // nom\0
+constexpr uint8_t k_reqAudioDisconnect = 0x16;
+constexpr uint8_t k_reqAudioSettings = 0x17;   // volume u8, décalage i16
 
 // Réponses
 constexpr uint8_t k_repStatus = 0x81;
@@ -38,9 +46,10 @@ constexpr uint8_t k_repEnd = 0x83;
 constexpr uint8_t k_repResult = 0x84;
 constexpr uint8_t k_repCreated = 0x85;
 constexpr uint8_t k_repPiState = 0x86;
+constexpr uint8_t k_repAudio = 0x87;
 
 enum class WifiMode : uint8_t { None = 0, Client = 1, AccessPoint = 2, Unavailable = 3 };
-enum class ListKind : uint8_t { Networks = 0, Known = 1, Modules = 2 };
+enum class ListKind : uint8_t { Networks = 0, Known = 1, Modules = 2, Audio = 3 };
 // PasswordNeeded : réseau protégé sans profil utilisable sur le Pi (inconnu,
 // ou mot de passe enregistré refusé) : la saisie du mot de passe s'ouvre
 enum class ResultStatus : uint8_t { Ok = 0, Error = 1, Pending = 2, CodeNeeded = 3, PasswordNeeded = 4 };
@@ -165,6 +174,52 @@ inline bool ParseResult(const uint8_t * data, size_t length, uint8_t * request, 
   size_t offset = 3;
   ReadString(data, length, &offset, text, textSize);
   return true;
+}
+
+/* CASQUE (0x87) : drapeaux, volume, décalage i16, retard u16 (0xFFFF
+ * inconnu), nom du casque connecté\0, nom du dernier casque\0 */
+constexpr uint8_t k_audioConnected = 1;
+constexpr uint8_t k_audioAvailable = 2;
+constexpr uint8_t k_audioSimulated = 4;
+constexpr int k_audioMaxOffset = 500;
+
+struct AudioStatus {
+  bool valid;
+  uint8_t flags;
+  uint8_t volume;
+  int16_t offset;
+  uint16_t delay;
+  char name[k_nameSize];
+  char last[k_nameSize];
+};
+
+inline bool ParseAudio(const uint8_t * data, size_t length, AudioStatus * audio) {
+  if (length < 7 || data[0] != k_repAudio) {
+    return false;
+  }
+  audio->valid = true;
+  audio->flags = data[1];
+  audio->volume = data[2] > 100 ? 100 : data[2];
+  audio->offset = static_cast<int16_t>(data[3] | (data[4] << 8));
+  audio->delay = static_cast<uint16_t>(data[5] | (data[6] << 8));
+  size_t offset = 7;
+  ReadString(data, length, &offset, audio->name, sizeof(audio->name));
+  ReadString(data, length, &offset, audio->last, sizeof(audio->last));
+  return true;
+}
+
+inline size_t EncodeAudioSettings(uint8_t * buffer, size_t capacity, int volume, int offset) {
+  if (capacity < 4) {
+    return 0;
+  }
+  volume = volume < 0 ? 0 : (volume > 100 ? 100 : volume);
+  offset = offset < -k_audioMaxOffset ? -k_audioMaxOffset : (offset > k_audioMaxOffset ? k_audioMaxOffset : offset);
+  uint16_t raw = static_cast<uint16_t>(static_cast<int16_t>(offset));
+  buffer[0] = k_reqAudioSettings;
+  buffer[1] = static_cast<uint8_t>(volume);
+  buffer[2] = raw & 0xFF;
+  buffer[3] = raw >> 8;
+  return 4;
 }
 
 inline bool ParseCreated(const uint8_t * data, size_t length, char * name, size_t nameSize,

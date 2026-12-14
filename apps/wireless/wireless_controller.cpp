@@ -54,17 +54,164 @@ static bool StartsGlyph(const char * p) {
 LinesView::LinesView() : View() {
   for (int i = 0; i < k_lines; i++) {
     m_text[i][0] = 0;
+    m_right[i][0] = 0;
     m_style[i] = Style::Text;
+    m_icon[i] = Icon::None;
+    m_signal[i] = 255;
+    m_chevron[i] = false;
   }
 }
 
-void LinesView::setLine(int line, const char * text, Style style) {
-  if (line < 0 || line >= k_lines || (strcmp(m_text[line], text) == 0 && m_style[line] == style)) {
+void LinesView::setLine(int line, const char * text, Style style, Icon icon, uint8_t signal, bool chevron,
+                        const char * right) {
+  if (line < 0 || line >= k_lines) {
+    return;
+  }
+  const char * r = right != nullptr ? right : "";
+  if (strcmp(m_text[line], text) == 0 && m_style[line] == style && m_icon[line] == icon
+      && m_signal[line] == signal && m_chevron[line] == chevron && strcmp(m_right[line], r) == 0) {
     return;
   }
   strlcpy(m_text[line], text, k_lineLength);
+  strlcpy(m_right[line], r, k_rightLength);
   m_style[line] = style;
+  m_icon[line] = icon;
+  m_signal[line] = signal;
+  m_chevron[line] = chevron;
   markRectAsDirty(lineRect(line));
+}
+
+/* Remplit area sauf les trous (triés de gauche à droite, sans
+ * chevauchement, dans la hauteur de area) : chaque pixel une fois */
+static void FillAround(KDContext * ctx, KDRect area, const KDRect * holes, int count, KDColor color) {
+  KDCoordinate x = area.x();
+  for (int i = 0; i < count; i++) {
+    KDRect h = holes[i].intersectedWith(area);
+    if (h.isEmpty()) {
+      continue;
+    }
+    ctx->fillRect(KDRect(x, area.y(), h.x() - x, area.height()), color);
+    ctx->fillRect(KDRect(h.x(), area.y(), h.width(), h.y() - area.y()), color);
+    ctx->fillRect(KDRect(h.x(), h.bottom() + 1, h.width(), area.bottom() - h.bottom()), color);
+    x = h.right() + 1;
+  }
+  ctx->fillRect(KDRect(x, area.y(), area.right() + 1 - x, area.height()), color);
+}
+
+void LinesView::drawLine(KDContext * ctx, int i) const {
+  KDCoordinate width = bounds().width();
+  KDColor page = Palette::BackgroundApps;
+  KDRect line = lineRect(i);
+  Style style = m_style[i];
+  const KDFont * font = style == Style::Title ? KDFont::LargeFont : KDFont::SmallFont;
+  KDColor color = Palette::PrimaryText;
+  KDColor background = page;
+  KDColor iconColor = Palette::PrimaryText;
+  bool band = false;
+  switch (style) {
+    case Style::Dim: color = Palette::SecondaryText; iconColor = color; break;
+    case Style::Section: color = Palette::SecondaryText; break;
+    case Style::Error: color = Palette::Red; iconColor = color; break;
+    case Style::Good: color = NumIcons::k_good; iconColor = color; break;
+    case Style::Item: band = true; background = Palette::ListCellBackground; iconColor = NumIcons::k_accent; break;
+    case Style::Selected: band = true; background = Palette::ListCellBackgroundSelected; iconColor = NumIcons::k_accent; break;
+    case Style::Input: band = true; background = Palette::ListCellBackground; break;
+    case Style::Card: band = true; background = NumIcons::k_card; iconColor = NumIcons::k_accent; break;
+    default: break;
+  }
+  // Bandes : marges de 6 px et 1 px de page au-dessus et au-dessous
+  KDRect area = band ? KDRect(6, line.y() + 1, width - 12, line.height() - 2) : line;
+  if (band) {
+    ctx->fillRect(KDRect(0, line.y(), 6, line.height()), page);
+    ctx->fillRect(KDRect(width - 6, line.y(), 6, line.height()), page);
+    ctx->fillRect(KDRect(6, line.y(), width - 12, 1), page);
+    ctx->fillRect(KDRect(6, line.bottom(), width - 12, 1), page);
+  }
+  KDRect holes[5] = {KDRectZero, KDRectZero, KDRectZero, KDRectZero, KDRectZero};
+  int count = 0;
+  KDCoordinate x = band ? 12 : 12;
+  KDCoordinate iconY = area.y() + (area.height() - NumIcons::k_size) / 2;
+  KDRect iconRect = KDRectZero;
+  if (m_icon[i] != Icon::None) {
+    iconRect = KDRect(x, iconY, NumIcons::k_size, NumIcons::k_size);
+    holes[count++] = iconRect;
+    x += NumIcons::k_size + 6;
+  } else if (band) {
+    x = 18;
+  }
+  KDSize size = font->stringSize(m_text[i]);
+  KDCoordinate y = area.y() + (area.height() - size.height()) / 2;
+  if (style == Style::Title) {
+    y = line.y() + (line.height() - size.height()) / 2;
+  }
+  // À droite : chevron, barres, texte court (de droite à gauche)
+  KDCoordinate right = area.right() - 5;
+  KDRect chevronRect = KDRectZero, barsRect = KDRectZero, rightRect = KDRectZero;
+  if (m_chevron[i]) {
+    chevronRect = KDRect(right - NumIcons::k_chevronWidth + 1, iconY, NumIcons::k_chevronWidth, NumIcons::k_size);
+    right = chevronRect.x() - 6;
+  }
+  if (m_signal[i] != 255) {
+    barsRect = KDRect(right - NumIcons::k_barsWidth + 1, iconY, NumIcons::k_barsWidth, NumIcons::k_size);
+    right = barsRect.x() - 6;
+  }
+  KDSize rightSize = KDFont::SmallFont->stringSize(m_right[i]);
+  if (m_right[i][0] != 0) {
+    rightRect = KDRect(right - rightSize.width() + 1, area.y() + (area.height() - rightSize.height()) / 2,
+                       rightSize.width(), rightSize.height());
+    right = rightRect.x() - 6;
+  }
+  // Texte trop long : coupé avant les éléments de droite
+  KDCoordinate textWidth = size.width();
+  if (x + textWidth > right + 1) {
+    textWidth = right + 1 - x > 0 ? right + 1 - x : 0;
+  }
+  KDRect textRect(x, y, textWidth, size.height());
+  if (textWidth > 0) {
+    holes[count++] = textRect;
+  }
+  if (m_right[i][0] != 0) {
+    holes[count++] = rightRect;
+  }
+  if (m_signal[i] != 255) {
+    holes[count++] = barsRect;
+  }
+  if (m_chevron[i]) {
+    holes[count++] = chevronRect;
+  }
+  FillAround(ctx, area, holes, count, background);
+  if (m_icon[i] != Icon::None) {
+    NumIcons::Draw(ctx, m_icon[i], iconRect.origin(), 1, iconColor, background);
+  }
+  if (textWidth > 0) {
+    if (textWidth < size.width()) {
+      // Coupe : on dessine caractère par caractère tant que ça tient
+      char shown[k_lineLength];
+      strlcpy(shown, m_text[i], sizeof(shown));
+      size_t n = strlen(shown);
+      while (n > 0 && font->stringSize(shown).width() > textWidth) {
+        do {
+          n--;
+        } while (n > 0 && (static_cast<uint8_t>(shown[n]) & 0xC0) == 0x80);
+        shown[n] = 0;
+      }
+      KDCoordinate w = font->stringSize(shown).width();
+      ctx->drawString(shown, KDPoint(x, y), font, color, background);
+      ctx->fillRect(KDRect(x + w, y, textWidth - w, size.height()), background);
+    } else {
+      ctx->drawString(m_text[i], KDPoint(x, y), font, color, background);
+    }
+  }
+  if (m_right[i][0] != 0) {
+    ctx->drawString(m_right[i], rightRect.origin(), KDFont::SmallFont, Palette::SecondaryText, background);
+  }
+  if (m_signal[i] != 255) {
+    NumIcons::DrawBars(ctx, barsRect.origin(), m_signal[i], iconColor == Palette::PrimaryText ? NumIcons::k_accent : iconColor,
+                       KDColor::blend(Palette::SecondaryText, background, 60), background);
+  }
+  if (m_chevron[i]) {
+    NumIcons::DrawChevron(ctx, chevronRect.origin(), Palette::SecondaryText, background);
+  }
 }
 
 void LinesView::drawRect(KDContext * ctx, KDRect rect) const {
@@ -72,41 +219,9 @@ void LinesView::drawRect(KDContext * ctx, KDRect rect) const {
   KDColor page = Palette::BackgroundApps;
   ctx->fillRect(KDRect(0, 0, width, k_top).intersectedWith(rect), page);
   for (int i = 0; i < k_lines; i++) {
-    KDRect line = lineRect(i);
-    if (!rect.intersects(line)) {
-      continue;
+    if (rect.intersects(lineRect(i))) {
+      drawLine(ctx, i);
     }
-    Style style = m_style[i];
-    const KDFont * font = style == Style::Title ? KDFont::LargeFont : KDFont::SmallFont;
-    KDColor color = Palette::PrimaryText;
-    KDColor background = page;
-    KDCoordinate x = 12;
-    switch (style) {
-      case Style::Dim: color = Palette::SecondaryText; break;
-      case Style::Error: color = Palette::Red; break;
-      case Style::Item: x = 18; background = Palette::ListCellBackground; break;
-      case Style::Selected: x = 18; background = Palette::ListCellBackgroundSelected; break;
-      case Style::Input: x = 18; background = Palette::ListCellBackground; break;
-      default: break;
-    }
-    // Les éléments et la saisie sont des bandes de la largeur de l'écran (marge de 6 px)
-    bool band = style == Style::Item || style == Style::Selected || style == Style::Input;
-    KDRect area = band ? KDRect(6, line.y() + 1, width - 12, line.height() - 2) : line;
-    if (band) {
-      ctx->fillRect(KDRect(0, line.y(), 6, line.height()), page);
-      ctx->fillRect(KDRect(width - 6, line.y(), 6, line.height()), page);
-      ctx->fillRect(KDRect(6, line.y(), width - 12, 1), page);
-      ctx->fillRect(KDRect(6, line.bottom(), width - 12, 1), page);
-    }
-    KDSize size = font->stringSize(m_text[i]);
-    KDCoordinate y = line.y() + (line.height() - size.height()) / 2;
-    KDRect textRect(x, y, size.width(), size.height());
-    // Chaque pixel une fois : autour du texte, puis le texte avec son fond
-    ctx->fillRect(KDRect(area.x(), area.y(), area.width(), y - area.y()), background);
-    ctx->fillRect(KDRect(area.x(), textRect.bottom() + 1, area.width(), area.bottom() - textRect.bottom()), background);
-    ctx->fillRect(KDRect(area.x(), y, x - area.x(), size.height()), background);
-    ctx->fillRect(KDRect(textRect.right() + 1, y, area.right() - textRect.right(), size.height()), background);
-    ctx->drawString(m_text[i], KDPoint(x, y), font, color, background);
   }
   KDCoordinate bottom = lineRect(k_lines - 1).bottom() + 1;
   ctx->fillRect(KDRect(0, bottom, width, bounds().height() - bottom).intersectedWith(rect), page);
@@ -121,7 +236,10 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_session(session),
   m_mode(Mode::Home),
   m_previousMode(Mode::Home),
+  m_returnTo(Mode::Home),
   m_status(),
+  m_audio(),
+  m_listDoneAt(0),
   m_listKind(ListKind::Networks),
   m_entryCount(0),
   m_listDone(false),
@@ -144,6 +262,7 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_shutdownLost(false)
 {
   m_status.valid = false;
+  m_audio.valid = false;
   m_piState.valid = false;
   m_listError[0] = 0;
   m_target[0] = 0;
@@ -163,6 +282,11 @@ void WirelessController::viewWillAppear() {
   setNext(nullptr);            // voir ChatController::viewWillAppear
   AppsContainer::sharedAppsContainer()->addTimer(this);
   m_start = TakeStartScreen();
+  if (m_start == StartScreen::Audio) {
+    m_mode = Mode::Audio;
+  } else if (m_start == StartScreen::Module) {
+    m_mode = Mode::ModuleMenu;
+  }
   update();
   m_view.reloadAll();
 }
@@ -224,6 +348,11 @@ bool WirelessController::send(const uint8_t * data, size_t length, uint64_t time
   m_waitingFor = data[0];
   m_waitingSince = Ion::Timing::millis();
   m_timeoutMs = timeoutMs;
+  // Après la réponse : retour à l'écran d'où vient la demande
+  bool audio = data[0] >= k_reqAudioStatus && data[0] <= k_reqAudioSettings;
+  bool module = data[0] == k_reqForget || data[0] == k_reqBluetooth || data[0] == k_reqRestartWifi
+                || (data[0] == k_reqCreate && length > 1);
+  m_returnTo = audio ? Mode::Audio : (module ? Mode::ModuleMenu : Mode::Home);
   return true;
 }
 
@@ -241,7 +370,8 @@ void WirelessController::showMessage(I18n::Message title, const char * text, boo
 }
 
 void WirelessController::startList(ListKind kind) {
-  uint8_t request = kind == ListKind::Networks ? k_reqScan : (kind == ListKind::Known ? k_reqKnown : k_reqModules);
+  uint8_t request = kind == ListKind::Networks ? k_reqScan
+                  : (kind == ListKind::Known ? k_reqKnown : (kind == ListKind::Audio ? k_reqAudioScan : k_reqModules));
   m_listKind = kind;
   m_entryCount = 0;
   m_listDone = false;
@@ -253,28 +383,49 @@ void WirelessController::startList(ListKind kind) {
 
 int WirelessController::items(Item * out) const {
   int n = 0;
+  bool linked = m_status.valid && (m_status.flags & k_statusLinked);
+  if (m_mode == Mode::ModuleMenu) {
+    out[n++] = Item::PiState;
+    out[n++] = Item::Bluetooth;
+    out[n++] = Item::Forget;
+    out[n++] = Item::NewPassword;
+    if (m_status.valid && (m_status.flags & k_statusWifiControl)) {
+      out[n++] = Item::RestartWifi;
+    }
+    if (m_status.valid && (m_status.flags & k_statusPower)) {
+      // Proposés seulement à la calculatrice reliée au Pi en USB
+      out[n++] = Item::RebootPi;
+      out[n++] = Item::PowerOffPi;
+    }
+    return n;
+  }
+  if (m_mode == Mode::Audio) {
+    out[n++] = Item::AudioSearch;
+    if (m_audio.valid && (m_audio.flags & k_audioConnected)) {
+      out[n++] = Item::AudioDisconnect;
+    } else if (m_audio.valid && m_audio.last[0] != 0) {
+      out[n++] = Item::AudioReconnect;
+    }
+    if (m_audio.valid && (m_audio.name[0] != 0 || m_audio.last[0] != 0)) {
+      out[n++] = Item::AudioForget;
+    }
+    out[n++] = Item::AudioVolume;
+    out[n++] = Item::AudioOffset;
+    return n;
+  }
+  if (linked) {
+    out[n++] = Item::Unlink;
+  } else {
+    out[n++] = Item::Modules;
+  }
   out[n++] = Item::Connect;
   if (m_status.valid && m_status.mode == WifiMode::AccessPoint) {
     out[n++] = Item::Stop;
   } else {
     out[n++] = Item::Create;
   }
-  out[n++] = Item::Forget;
-  out[n++] = Item::Modules;
-  if (m_status.valid && (m_status.flags & k_statusLinked)) {
-    out[n++] = Item::Unlink;
-  }
-  out[n++] = Item::Bluetooth;
-  out[n++] = Item::PiState;
-  if (m_status.valid && (m_status.flags & k_statusWifiControl)) {
-    out[n++] = Item::RestartWifi;
-  }
-  if (m_status.valid && (m_status.flags & k_statusPower)) {
-    // Proposés seulement à la calculatrice reliée au Pi en USB
-    out[n++] = Item::RebootPi;
-    out[n++] = Item::PowerOffPi;
-  }
-  out[n++] = Item::Refresh;
+  out[n++] = Item::Audio;
+  out[n++] = Item::ModuleMenu;
   return n;
 }
 
@@ -284,6 +435,7 @@ void WirelessController::choose() {
   if (m_selection >= count) {
     return;
   }
+  uint8_t buffer[k_maxMessage];
   switch (list[m_selection]) {
     case Item::Connect: startList(ListKind::Networks); return;
     case Item::Forget: startList(ListKind::Known); return;
@@ -291,6 +443,12 @@ void WirelessController::choose() {
     case Item::Create:
       if (sendSimple(k_reqCreate, k_longTimeoutMs)) { setMode(Mode::Busy); }
       return;
+    case Item::NewPassword: {
+      // Nouveau mot de passe du réseau du module : seulement sur demande
+      uint8_t request[2] = {k_reqCreate, 1};
+      if (send(request, sizeof(request), k_longTimeoutMs)) { setMode(Mode::Busy); }
+      return;
+    }
     case Item::Stop:
       if (sendSimple(k_reqStop, k_longTimeoutMs)) { setMode(Mode::Busy); }
       return;
@@ -317,6 +475,71 @@ void WirelessController::choose() {
       sendSimple(k_reqStatus);
       render();
       return;
+    case Item::Audio:
+      setMode(Mode::Audio);
+      askAudio();
+      return;
+    case Item::ModuleMenu:
+      setMode(Mode::ModuleMenu);
+      return;
+    case Item::AudioSearch:
+      startList(ListKind::Audio);
+      return;
+    case Item::AudioReconnect: {
+      size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqAudioConnect, m_audio.last);
+      if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
+      return;
+    }
+    case Item::AudioDisconnect:
+      if (sendSimple(k_reqAudioDisconnect, k_shortTimeoutMs)) { setMode(Mode::Busy); }
+      return;
+    case Item::AudioForget: {
+      size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqAudioForget,
+                                  m_audio.name[0] != 0 ? m_audio.name : m_audio.last);
+      if (send(buffer, length, k_shortTimeoutMs)) { setMode(Mode::Busy); }
+      return;
+    }
+    case Item::AudioVolume:
+    case Item::AudioOffset:
+      adjustItem(list[m_selection], 1);
+      return;
+  }
+}
+
+bool WirelessController::adjustItem(Item item, int direction) {
+  // ◄ ► (ou OK) : volume par défaut et décalage du son, gardés par le Pi
+  if (!m_audio.valid || !(m_audio.flags & k_audioAvailable)) {
+    return false;
+  }
+  if (item == Item::AudioVolume) {
+    int volume = m_audio.volume + direction * k_volumeStep;
+    if (direction > 0 && volume > 100) {
+      volume = 0;                // OK fait le tour
+    }
+    m_audio.volume = volume < 0 ? 0 : (volume > 100 ? 100 : volume);
+  } else if (item == Item::AudioOffset) {
+    int offset = m_audio.offset + direction * k_offsetStep;
+    m_audio.offset = offset < -k_audioMaxOffset ? -k_audioMaxOffset : (offset > k_audioMaxOffset ? k_audioMaxOffset : offset);
+  } else {
+    return false;
+  }
+  sendAudioSettings();
+  render();
+  return true;
+}
+
+void WirelessController::sendAudioSettings() {
+  uint8_t buffer[4];
+  size_t length = EncodeAudioSettings(buffer, sizeof(buffer), m_audio.volume, m_audio.offset);
+  if (m_session->isConnected()) {
+    m_session->sendNormal(k_port, buffer, length);
+  }
+}
+
+void WirelessController::askAudio() {
+  if (m_session->isConnected()) {
+    uint8_t request = k_reqAudioStatus;
+    m_session->sendNormal(k_port, &request, 1);
   }
 }
 
@@ -332,7 +555,7 @@ void WirelessController::confirm() {
       if (sendSimple(k_reqPowerOff)) { setMode(Mode::Busy); }
       return;
     default:
-      setMode(Mode::Home);
+      setMode(Mode::ModuleMenu);
       return;
   }
 }
@@ -368,6 +591,11 @@ void WirelessController::chooseEntry() {
   } else if (m_listKind == ListKind::Known) {
     size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqForget, m_target);
     if (send(buffer, length, k_shortTimeoutMs)) { setMode(Mode::Busy); }
+  } else if (m_listKind == ListKind::Audio) {
+    // Déjà appairé : connexion ; sinon appairage (trust, pair, connect)
+    bool known = entry.flags & k_entryKnown;
+    size_t length = EncodeNamed(buffer, sizeof(buffer), known ? k_reqAudioConnect : k_reqAudioPair, m_target);
+    if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
   } else {
     size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqLink, m_target, entry.flags & k_entryBluetooth);
     if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
@@ -412,7 +640,9 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
   }
   bool ok = event == Ion::Events::OK || event == Ion::Events::EXE;
   switch (m_mode) {
-    case Mode::Home: {
+    case Mode::Home:
+    case Mode::ModuleMenu:
+    case Mode::Audio: {
       Item list[k_maxItems];
       int count = items(list);
       if (event == Ion::Events::Up || event == Ion::Events::Down) {
@@ -423,8 +653,16 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
         }
         return true;
       }
+      if ((event == Ion::Events::Left || event == Ion::Events::Right) && m_selection < count) {
+        adjustItem(list[m_selection], event == Ion::Events::Right ? 1 : -1);
+        return true;
+      }
       if (ok) {
         choose();
+        return true;
+      }
+      if (event == Ion::Events::Back && m_mode != Mode::Home) {
+        setMode(Mode::Home);
         return true;
       }
       return false;              // Retour : le Labo ; Home : l'Accueil
@@ -444,7 +682,11 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
       }
       if (event == Ion::Events::Back) {
         m_waitingFor = 0;
-        setMode(Mode::Home);
+        setMode(m_listKind == ListKind::Audio ? Mode::Audio
+                : (m_listKind == ListKind::Known ? Mode::ModuleMenu : Mode::Home));
+        if (m_mode == Mode::Audio) {
+          askAudio();
+        }
         return true;
       }
       return false;
@@ -494,8 +736,10 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
         Mode next = m_previousMode;
         m_previousMode = Mode::Home;
         if (next == Mode::Home || next == Mode::Message || next == Mode::Password) {
-          setMode(Mode::Home);
-          if (m_waitingFor == 0 && m_session->isConnected()) {
+          setMode(m_returnTo);
+          if (m_returnTo == Mode::Audio) {
+            askAudio();
+          } else if (m_waitingFor == 0 && m_session->isConnected()) {
             sendSimple(k_reqStatus);
           }
         } else {
@@ -508,7 +752,7 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
       return false;
     case Mode::Busy:
       if (event == Ion::Events::Back) {
-        setMode(Mode::Home);       // la réponse arrivera quand même
+        setMode(m_returnTo);       // la réponse arrivera quand même
         return true;
       }
       return false;
@@ -518,7 +762,7 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
         return true;
       }
       if (event == Ion::Events::Back) {
-        setMode(Mode::Home);
+        setMode(Mode::ModuleMenu);
         return true;
       }
       return false;
@@ -528,7 +772,7 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
         return true;
       }
       if (event == Ion::Events::Back) {
-        setMode(Mode::Home);
+        setMode(Mode::ModuleMenu);
         return true;
       }
       return false;
@@ -597,6 +841,12 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
     }
     case k_repPiState:
       ParsePiState(data, length, &m_piState);
+      break;
+    case k_repAudio:
+      ParseAudio(data, length, &m_audio);
+      if (m_waitingFor == k_reqAudioStatus || m_waitingFor == k_reqAudioSettings) {
+        m_waitingFor = 0;
+      }
       break;
     case k_repCreated: {
       char name[k_nameSize];
@@ -667,8 +917,11 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
       }
       if (request == k_reqBluetooth && status == ResultStatus::Ok) {
         m_waitingFor = 0;
-        setMode(Mode::Home);     // l'ÉTAT qui suit dit le nouvel état
+        setMode(Mode::ModuleMenu);   // l'ÉTAT qui suit dit le nouvel état
         break;
+      }
+      if (request == k_reqAudioSettings) {
+        break;                   // pi-sim sans casque : le réglage reste affiché
       }
       showMessage(status == ResultStatus::Ok ? I18n::Message::WirelessDone : I18n::Message::WirelessError, text,
                   status != ResultStatus::Ok);
@@ -690,6 +943,7 @@ void WirelessController::update() {
     m_status.valid = false;
     uint8_t status = k_reqStatus;
     m_session->sendNormal(k_port, &status, 1);
+    askAudio();
     if (m_deferredLength > 0) {
       // Demande faite pendant l'attente : elle part maintenant
       m_session->sendNormal(k_port, m_deferred, m_deferredLength);
@@ -705,14 +959,10 @@ void WirelessController::update() {
       askPiState();
     } else if (m_start == StartScreen::Modules) {
       startList(ListKind::Modules);
-    } else if (m_start == StartScreen::Bluetooth) {
-      Item list[k_maxItems];
-      int count = items(list);
-      for (int i = 0; i < count; i++) {
-        if (list[i] == Item::Bluetooth) {
-          m_selection = i;
-        }
-      }
+    } else if (m_start == StartScreen::Audio) {
+      setMode(Mode::Audio);
+    } else if (m_start == StartScreen::Module) {
+      setMode(Mode::ModuleMenu);
     }
     m_start = StartScreen::Home;
   } else if (!connected && m_wasConnected) {
@@ -787,6 +1037,8 @@ int WirelessController::wrap(const char * text, int line, int maxLine, LinesView
 void WirelessController::render() {
   switch (m_mode) {
     case Mode::Home: renderHome(); break;
+    case Mode::ModuleMenu: renderModuleMenu(); break;
+    case Mode::Audio: renderAudio(); break;
     case Mode::List: renderList(); break;
     case Mode::Password:
     case Mode::Code: renderInput(); break;
@@ -798,142 +1050,283 @@ void WirelessController::render() {
   }
 }
 
-void WirelessController::renderHome() {
+void WirelessController::renderStatusCard(int first) {
+  /* Carte d'état : module, Wi-Fi, appareil relié, casque. Chaque ligne a son
+   * icône ; seules les lignes qui changent sont redessinées. */
   constexpr size_t k_size = LinesView::k_lineLength;
+  using Style = LinesView::Style;
+  using Icon = LinesView::Icon;
   char line[k_size];
-  strlcpy(line, I18n::translate(I18n::Message::WirelessApp), k_size);
-  if (m_status.valid && m_status.name[0] != 0) {
-    strlcat(line, "  ", k_size);
-    strlcat(line, m_status.name, k_size);
-  }
-  m_view.setLine(0, line, LinesView::Style::Title);
-
   if (!m_session->isConnected()) {
-    m_view.setLine(1, I18n::translate(I18n::Message::WirelessWaiting), LinesView::Style::Dim);
-    m_view.setLine(2, "");
-    m_view.setLine(3, "");
-    m_view.setLine(4, "");
-  } else if (!m_status.valid) {
-    m_view.setLine(1, I18n::translate(m_noAnswer ? I18n::Message::WirelessNoAnswer : I18n::Message::WirelessAsking),
-                   m_noAnswer ? LinesView::Style::Error : LinesView::Style::Dim);
-    m_view.setLine(2, "");
-    m_view.setLine(3, "");
-    m_view.setLine(4, "");
-  } else {
-    switch (m_status.mode) {
-      case WifiMode::Client:
-        strlcpy(line, I18n::translate(I18n::Message::WirelessWifiClient), k_size);
-        strlcat(line, m_status.network, k_size);
-        if (m_status.signal != k_unknownByte) {
-          strlcat(line, " (", k_size);
-          AppendNumber(line, k_size, m_status.signal);
-          strlcat(line, " %)", k_size);
-        }
-        break;
-      case WifiMode::AccessPoint:
-        strlcpy(line, I18n::translate(I18n::Message::WirelessWifiAp), k_size);
-        strlcat(line, m_status.network, k_size);
-        if (m_status.clients != k_unknownByte) {
-          strlcat(line, " (", k_size);
-          AppendNumber(line, k_size, m_status.clients);
-          strlcat(line, I18n::translate(I18n::Message::WirelessDevices), k_size);
-        }
-        break;
-      case WifiMode::None:
-        strlcpy(line, I18n::translate(I18n::Message::WirelessWifiNone), k_size);
-        break;
-      default:
-        strlcpy(line, I18n::translate(I18n::Message::WirelessWifiUnavailable), k_size);
-        break;
+    m_view.setLine(first, I18n::translate(I18n::Message::WirelessWaiting), Style::Card, Icon::Plug);
+    for (int i = 1; i < 4; i++) {
+      m_view.setLine(first + i, "");
     }
-    m_view.setLine(1, line);
-    line[0] = 0;
-    if (m_status.flags & k_statusWifiStuck) {
-      // Le gardien du Pi répare ; s'il a tout essayé, redémarrer le Pi
-      m_view.setLine(2, I18n::translate((m_status.flags & k_statusRebootAdvised) ? I18n::Message::WirelessWifiStuckReboot
-                                                                                 : I18n::Message::WirelessWifiStuck),
-                     LinesView::Style::Error);
-    } else {
-      if (m_status.address[0] != 0) {
-        strlcpy(line, I18n::translate(I18n::Message::WirelessAddress), k_size);
-        strlcat(line, m_status.address, k_size);
-      }
-      m_view.setLine(2, line, LinesView::Style::Dim);
-    }
-    if (m_status.flags & k_statusLinked) {
-      strlcpy(line, I18n::translate(I18n::Message::WirelessLinked), k_size);
-      strlcat(line, m_status.peer, k_size);
-    } else if (m_status.flags & k_statusPeer) {
-      strlcpy(line, I18n::translate(I18n::Message::WirelessPeer), k_size);
-      strlcat(line, m_status.peer, k_size);
-    } else {
-      strlcpy(line, I18n::translate(I18n::Message::WirelessNoPeer), k_size);
-    }
-    m_view.setLine(3, line);
-    m_view.setLine(4, I18n::translate((m_status.flags & k_statusBluetooth) ? I18n::Message::WirelessBluetoothOn
-                                                                           : I18n::Message::WirelessBluetoothOff),
-                   LinesView::Style::Dim);
+    return;
   }
+  if (!m_status.valid) {
+    m_view.setLine(first, I18n::translate(m_noAnswer ? I18n::Message::WirelessNoAnswer : I18n::Message::WirelessAsking),
+                   m_noAnswer ? Style::Error : Style::Card, Icon::Module);
+    for (int i = 1; i < 4; i++) {
+      m_view.setLine(first + i, "");
+    }
+    return;
+  }
+  // Module et liaison avec la calculatrice
+  strlcpy(line, I18n::translate(I18n::Message::WirelessModuleCard), k_size);
+  strlcat(line, m_status.name, k_size);
+  m_view.setLine(first, line, Style::Card, Icon::Usb, 255, false, I18n::translate(I18n::Message::WirelessUsbTag));
+  // Wi-Fi
+  uint8_t signal = 255;
+  switch (m_status.mode) {
+    case WifiMode::Client:
+      strlcpy(line, m_status.network, k_size);
+      signal = m_status.signal == k_unknownByte ? 0 : m_status.signal;
+      break;
+    case WifiMode::AccessPoint:
+      strlcpy(line, I18n::translate(I18n::Message::WirelessSharing), k_size);
+      strlcat(line, m_status.network, k_size);
+      if (m_status.clients != k_unknownByte) {
+        strlcat(line, " (", k_size);
+        AppendNumber(line, k_size, m_status.clients);
+        strlcat(line, I18n::translate(I18n::Message::WirelessDevices), k_size);
+      }
+      break;
+    case WifiMode::None:
+      strlcpy(line, I18n::translate(I18n::Message::WirelessWifiNone), k_size);
+      break;
+    default:
+      strlcpy(line, I18n::translate(I18n::Message::WirelessWifiUnavailable), k_size);
+      break;
+  }
+  if (m_status.flags & k_statusWifiStuck) {
+    m_view.setLine(first + 1, I18n::translate((m_status.flags & k_statusRebootAdvised) ? I18n::Message::WirelessWifiStuckReboot
+                                                                                      : I18n::Message::WirelessWifiStuck),
+                   Style::Error, Icon::Warning);
+  } else {
+    m_view.setLine(first + 1, line, m_status.mode == WifiMode::Client || m_status.mode == WifiMode::AccessPoint
+                   ? Style::Card : Style::Dim, m_status.mode == WifiMode::AccessPoint ? Icon::Share : Icon::Wifi, signal,
+                   false, m_status.mode == WifiMode::Client || m_status.mode == WifiMode::AccessPoint
+                   ? nullptr : I18n::translate(I18n::Message::WirelessOffTag));
+  }
+  // Appareil relié : Mac, autre module
+  bool peer = m_status.flags & (k_statusLinked | k_statusPeer);
+  if (peer) {
+    strlcpy(line, m_status.peer, k_size);
+    strlcat(line, I18n::translate((m_status.flags & k_statusLinked) ? I18n::Message::WirelessLinkedTag
+                                                                   : I18n::Message::WirelessConnectedTag), k_size);
+  } else {
+    strlcpy(line, I18n::translate(I18n::Message::WirelessNoPeer), k_size);
+  }
+  m_view.setLine(first + 2, line, peer ? Style::Card : Style::Dim, Icon::Link, 255, false,
+                 (m_status.flags & k_statusBluetooth) ? I18n::translate(I18n::Message::WirelessBluetoothTagShort) : nullptr);
+  // Casque audio
+  bool headset = m_audio.valid && (m_audio.flags & k_audioConnected);
+  if (headset) {
+    m_view.setLine(first + 3, m_audio.name, Style::Card, Icon::Headphones, 255, false,
+                   I18n::translate(I18n::Message::WirelessSlowerTag));
+  } else {
+    m_view.setLine(first + 3, I18n::translate(m_audio.valid && !(m_audio.flags & k_audioAvailable)
+                                              ? I18n::Message::WirelessAudioUnavailable : I18n::Message::WirelessNoHeadset),
+                   Style::Dim, Icon::Headphones);
+  }
+}
 
+static NumIcons::Icon ItemIcon(int item) {
+  using Icon = NumIcons::Icon;
+  switch (item) {
+    case 0: return Icon::Wifi;        // Connect
+    case 1: return Icon::Share;       // Create
+    case 2: return Icon::Share;       // Stop
+    case 3: return Icon::Forget;      // Forget
+    case 4: return Icon::Module;      // Modules
+    case 5: return Icon::Link;        // Unlink
+    case 6: return Icon::Bluetooth;   // Bluetooth
+    case 7: return Icon::Pulse;       // PiState
+    case 8: return Icon::Refresh;     // RestartWifi
+    case 9: return Icon::Power;       // RebootPi
+    case 10: return Icon::Power;      // PowerOffPi
+    case 11: return Icon::Refresh;    // Refresh
+    case 12: return Icon::Headphones; // Audio
+    case 13: return Icon::Gear;       // ModuleMenu
+    case 14: return Icon::Search;     // AudioSearch
+    case 15: return Icon::Headphones; // AudioReconnect
+    case 16: return Icon::Headphones; // AudioDisconnect
+    case 17: return Icon::Forget;     // AudioForget
+    case 18: return Icon::None;       // AudioVolume
+    case 19: return Icon::None;       // AudioOffset
+    case 20: return Icon::Key;        // NewPassword
+  }
+  return Icon::None;
+}
+
+void WirelessController::renderItems(int firstLine, int lastLine) {
+  constexpr size_t k_size = LinesView::k_lineLength;
   Item list[k_maxItems];
   int count = items(list);
   if (m_selection >= count) {
     m_selection = count - 1;
   }
-  constexpr int k_firstItemLine = 5;
-  constexpr int k_visibleItems = 6;
+  int visible = lastLine - firstLine + 1;
   if (m_selection < m_scroll) {
     m_scroll = m_selection;
-  } else if (m_selection >= m_scroll + k_visibleItems) {
-    m_scroll = m_selection - k_visibleItems + 1;
+  } else if (m_selection >= m_scroll + visible) {
+    m_scroll = m_selection - visible + 1;
   }
-  for (int i = 0; i < k_visibleItems; i++) {
+  for (int i = 0; i < visible; i++) {
     int index = m_scroll + i;
     if (index >= count) {
-      m_view.setLine(k_firstItemLine + i, "");
+      m_view.setLine(firstLine + i, "");
       continue;
     }
+    char text[k_size];
+    text[0] = 0;
+    const char * right = nullptr;
+    char value[24];
+    bool chevron = true;
     I18n::Message label = I18n::Message::WirelessConnect;
     switch (list[index]) {
       case Item::Connect: label = I18n::Message::WirelessConnect; break;
       case Item::Create: label = I18n::Message::WirelessCreate; break;
-      case Item::Stop: label = I18n::Message::WirelessStop; break;
+      case Item::Stop: label = I18n::Message::WirelessStop; chevron = false; break;
       case Item::Forget: label = I18n::Message::WirelessForget; break;
       case Item::Modules: label = I18n::Message::WirelessModules; break;
-      case Item::Unlink: label = I18n::Message::WirelessUnlink; break;
+      case Item::Unlink: label = I18n::Message::WirelessUnlink; chevron = false; break;
       case Item::Bluetooth:
-        label = (m_status.flags & k_statusBluetooth) ? I18n::Message::WirelessBluetoothDisable
-                                                     : I18n::Message::WirelessBluetoothEnable;
+        label = I18n::Message::WirelessBluetoothItem;
+        right = I18n::translate((m_status.flags & k_statusBluetooth) ? I18n::Message::WirelessOnTag
+                                                                     : I18n::Message::WirelessOffTag);
+        chevron = false;
         break;
       case Item::PiState: label = I18n::Message::WirelessPiState; break;
       case Item::RestartWifi: label = I18n::Message::WirelessRestartWifi; break;
       case Item::RebootPi: label = I18n::Message::WirelessRebootPi; break;
       case Item::PowerOffPi: label = I18n::Message::WirelessPowerOffPi; break;
-      case Item::Refresh: label = I18n::Message::WirelessRefresh; break;
+      case Item::Refresh: label = I18n::Message::WirelessRefresh; chevron = false; break;
+      case Item::Audio: label = I18n::Message::WirelessAudio; break;
+      case Item::ModuleMenu: label = I18n::Message::WirelessModuleMenu; break;
+      case Item::NewPassword: label = I18n::Message::WirelessNewPassword; break;
+      case Item::AudioSearch: label = I18n::Message::WirelessAudioSearch; break;
+      case Item::AudioReconnect:
+        label = I18n::Message::WirelessAudioReconnect;
+        right = m_audio.last;
+        chevron = false;
+        break;
+      case Item::AudioDisconnect: label = I18n::Message::WirelessAudioDisconnect; chevron = false; break;
+      case Item::AudioForget: label = I18n::Message::WirelessAudioForget; chevron = false; break;
+      case Item::AudioVolume:
+        label = I18n::Message::WirelessAudioVolume;
+        strlcpy(value, "< ", sizeof(value));
+        AppendNumber(value, sizeof(value), m_audio.volume);
+        strlcat(value, " % >", sizeof(value));
+        right = value;
+        chevron = false;
+        break;
+      case Item::AudioOffset: {
+        label = I18n::Message::WirelessAudioOffset;
+        int offset = m_audio.offset;
+        strlcpy(value, offset < 0 ? "< -" : (offset > 0 ? "< +" : "< "), sizeof(value));
+        AppendNumber(value, sizeof(value), offset < 0 ? -offset : offset);
+        strlcat(value, " ms >", sizeof(value));
+        right = value;
+        chevron = false;
+        break;
+      }
     }
-    m_view.setLine(k_firstItemLine + i, I18n::translate(label),
-                   index == m_selection ? LinesView::Style::Selected : LinesView::Style::Item);
+    strlcpy(text, I18n::translate(label), k_size);
+    m_view.setLine(firstLine + i, text, index == m_selection ? LinesView::Style::Selected : LinesView::Style::Item,
+                   ItemIcon(static_cast<int>(list[index])), 255, chevron, right);
   }
+}
+
+void WirelessController::renderHome() {
+  m_view.setLine(0, I18n::translate(I18n::Message::WirelessApp), LinesView::Style::Title);
+  renderStatusCard(1);
+  m_view.setLine(5, I18n::translate(I18n::Message::WirelessActions), LinesView::Style::Section);
+  renderItems(6, 10);
   m_view.setLine(11, I18n::translate(I18n::Message::WirelessHomeHint), LinesView::Style::Dim);
+}
+
+void WirelessController::renderModuleMenu() {
+  constexpr size_t k_size = LinesView::k_lineLength;
+  char line[k_size];
+  strlcpy(line, I18n::translate(I18n::Message::WirelessModuleMenuTitle), k_size);
+  m_view.setLine(0, line, LinesView::Style::Title, LinesView::Icon::None, 255, false,
+                 m_status.valid ? m_status.name : nullptr);
+  m_view.setLine(1, I18n::translate(I18n::Message::WirelessModuleMenuHelp), LinesView::Style::Dim);
+  renderItems(2, 10);
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessSubHint), LinesView::Style::Dim);
+}
+
+void WirelessController::renderAudio() {
+  constexpr size_t k_size = LinesView::k_lineLength;
+  using Style = LinesView::Style;
+  using Icon = LinesView::Icon;
+  char line[k_size];
+  m_view.setLine(0, I18n::translate(I18n::Message::WirelessAudio), Style::Title);
+  if (!m_session->isConnected()) {
+    m_view.setLine(1, I18n::translate(I18n::Message::WirelessWaiting), Style::Card, Icon::Plug);
+    m_view.setLine(2, "");
+  } else if (!m_audio.valid) {
+    m_view.setLine(1, I18n::translate(I18n::Message::WirelessAsking), Style::Card, Icon::Headphones);
+    m_view.setLine(2, "");
+  } else if (!(m_audio.flags & k_audioAvailable)) {
+    m_view.setLine(1, I18n::translate(I18n::Message::WirelessAudioUnavailable), Style::Error, Icon::Warning);
+    m_view.setLine(2, "");
+  } else if (m_audio.flags & k_audioConnected) {
+    m_view.setLine(1, m_audio.name, Style::Card, Icon::Headphones, 255, false,
+                   I18n::translate(I18n::Message::WirelessConnectedShort));
+    line[0] = 0;
+    if (m_audio.delay != 0xFFFF) {
+      strlcpy(line, I18n::translate(I18n::Message::WirelessAudioDelay), k_size);
+      AppendNumber(line, k_size, m_audio.delay);
+      strlcat(line, " ms", k_size);
+    }
+    m_view.setLine(2, line, Style::Dim);
+  } else {
+    m_view.setLine(1, I18n::translate(I18n::Message::WirelessNoHeadset), Style::Card, Icon::Headphones);
+    m_view.setLine(2, I18n::translate(I18n::Message::WirelessAudioMuted), Style::Dim);
+  }
+  m_view.setLine(3, I18n::translate(I18n::Message::WirelessActions), Style::Section);
+  renderItems(4, 8);
+  // Le son occupe la radio du module : le sans-fil ralentit
+  int next = wrap(I18n::translate((m_audio.valid && (m_audio.flags & k_audioConnected)) ? I18n::Message::WirelessAudioSlower
+                                                                                       : I18n::Message::WirelessAudioHelp),
+                  9, 10, Style::Dim);
+  while (next <= 10) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessAudioKeys), Style::Dim);
 }
 
 void WirelessController::renderList() {
   constexpr size_t k_size = LinesView::k_lineLength;
+  using Style = LinesView::Style;
+  using Icon = LinesView::Icon;
   I18n::Message title = m_listKind == ListKind::Networks ? I18n::Message::WirelessListNetworks
                        : (m_listKind == ListKind::Known ? I18n::Message::WirelessListKnown
-                                                       : I18n::Message::WirelessListModules);
-  m_view.setLine(0, I18n::translate(title), LinesView::Style::Title);
+                       : (m_listKind == ListKind::Audio ? I18n::Message::WirelessListAudio
+                                                       : I18n::Message::WirelessListModules));
+  m_view.setLine(0, I18n::translate(title), Style::Title);
   int line = 1;
-  if (!m_listDone) {
-    m_view.setLine(line++, I18n::translate(I18n::Message::WirelessSearching), LinesView::Style::Dim);
-  } else if (m_listError[0] != 0) {
-    line = wrap(m_listError, line, 3, LinesView::Style::Error);
-  } else if (m_entryCount == 0) {
-    m_view.setLine(line++, I18n::translate(I18n::Message::WirelessListEmpty), LinesView::Style::Dim);
+  if (!m_listDone && m_entryCount == 0) {
+    if (m_listKind == ListKind::Audio) {
+      // Consigne : le casque n'est visible qu'en mode appairage
+      line = wrap(I18n::translate(I18n::Message::WirelessAudioPairingHint), line, 3, Style::Text);
+    }
+    m_view.setLine(line++, I18n::translate(I18n::Message::WirelessSearching), Style::Dim, Icon::Search);
+  } else if (m_listDone && m_listError[0] != 0) {
+    line = wrap(m_listError, line, 3, Style::Error);
+  } else if (m_listDone && m_entryCount == 0) {
+    line = wrap(I18n::translate(m_listKind == ListKind::Audio ? I18n::Message::WirelessAudioNone
+                                : (m_listKind == ListKind::Modules ? I18n::Message::WirelessModulesNone
+                                                                  : I18n::Message::WirelessListEmpty)),
+                line, 3, Style::Dim);
   } else {
-    m_view.setLine(line++, I18n::translate(m_listKind == ListKind::Modules ? I18n::Message::WirelessModulesHelp
-                                                                          : I18n::Message::WirelessListLegend),
-                   LinesView::Style::Dim);
+    I18n::Message legend = m_listKind == ListKind::Modules ? I18n::Message::WirelessModulesHelp
+                          : (m_listKind == ListKind::Audio ? I18n::Message::WirelessAudioLegend
+                                                          : I18n::Message::WirelessListLegend);
+    m_view.setLine(line++, I18n::translate(legend), Style::Dim);
   }
   if (m_selection < m_scroll) {
     m_scroll = m_selection;
@@ -949,35 +1342,32 @@ void WirelessController::renderList() {
     }
     const Entry & entry = m_entries[index];
     char text[k_size];
-    text[0] = 0;
-    if (entry.signal != k_unknownByte) {
-      if (entry.signal < 10) {
-        strlcat(text, " ", k_size);
-      }
-      AppendNumber(text, k_size, entry.signal);
-      strlcat(text, " %  ", k_size);
-    }
-    strlcat(text, entry.name, k_size);
+    strlcpy(text, entry.name, k_size);
+    const char * tag = nullptr;
     if (m_listKind == ListKind::Networks && !(entry.flags & k_entrySecured)) {
-      strlcat(text, I18n::translate(I18n::Message::WirelessOpen), k_size);
+      tag = I18n::translate(I18n::Message::WirelessOpenTag);
     }
-    if (entry.flags & k_entryBluetooth) {
-      strlcat(text, I18n::translate(I18n::Message::WirelessBluetoothTag), k_size);
+    if (entry.flags & k_entryActive) {
+      tag = I18n::translate(m_listKind == ListKind::Modules ? I18n::Message::WirelessLinkedShort
+                                                            : I18n::Message::WirelessConnectedShort);
+    } else if (entry.flags & k_entryKnown) {
+      tag = I18n::translate(m_listKind == ListKind::Networks ? I18n::Message::WirelessKnownShort
+                                                             : I18n::Message::WirelessPairedShort);
     }
-    if (m_listKind == ListKind::Modules) {
-      if (entry.flags & k_entryActive) {
-        strlcat(text, " *", k_size);
-      } else if (entry.flags & k_entryKnown) {
-        strlcat(text, " +", k_size);
-      }
-    } else if (entry.flags & k_entryActive) {
-      strlcat(text, I18n::translate(I18n::Message::WirelessActiveTag), k_size);
-    } else if ((entry.flags & k_entryKnown) && m_listKind == ListKind::Networks) {
-      strlcat(text, I18n::translate(I18n::Message::WirelessKnownTag), k_size);
+    Icon icon = Icon::Wifi;
+    if (m_listKind == ListKind::Audio) {
+      icon = Icon::Headphones;
+    } else if (m_listKind == ListKind::Modules) {
+      icon = (entry.flags & k_entryBluetooth) ? Icon::Bluetooth : Icon::Module;
+    } else if (m_listKind == ListKind::Known) {
+      icon = Icon::Forget;
     }
-    m_view.setLine(firstRow + i, text, index == m_selection ? LinesView::Style::Selected : LinesView::Style::Item);
+    m_view.setLine(firstRow + i, text, index == m_selection ? Style::Selected : Style::Item, icon, entry.signal,
+                   false, tag);
   }
-  m_view.setLine(11, I18n::translate(I18n::Message::WirelessListHint), LinesView::Style::Dim);
+  m_view.setLine(11, I18n::translate(m_listKind == ListKind::Known ? I18n::Message::WirelessForgetHint
+                                                                   : I18n::Message::WirelessListHint),
+                 Style::Dim);
 }
 
 void WirelessController::renderInput() {

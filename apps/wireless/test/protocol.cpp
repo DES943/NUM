@@ -110,3 +110,18 @@ QUIZ_CASE(wireless_pi_state) {
   AppendDuration(text, sizeof(text), 720);
   quiz_assert(strcmp(text, "12 min") == 0);
 }
+
+QUIZ_CASE(wireless_audio) {
+  // Même message que pisim.wifi_service.encode_audio (tests/test_audio.py)
+  const uint8_t message[] = {k_repAudio, k_audioConnected | k_audioAvailable, 60, 0xB0, 0xFF, 150, 0,
+                             'A', 'i', 'r', 'P', 'o', 'd', 's', 0, 0};
+  AudioStatus audio;
+  quiz_assert(ParseAudio(message, sizeof(message), &audio));
+  quiz_assert(audio.flags & k_audioConnected && audio.volume == 60 && audio.offset == -80 && audio.delay == 150);
+  quiz_assert(strcmp(audio.name, "AirPods") == 0 && audio.last[0] == 0);
+  quiz_assert(!ParseAudio(message, 6, &audio));
+  uint8_t buffer[8];
+  quiz_assert(EncodeAudioSettings(buffer, sizeof(buffer), 140, -900) == 4);
+  quiz_assert(buffer[0] == k_reqAudioSettings && buffer[1] == 100);
+  quiz_assert(static_cast<int16_t>(buffer[2] | (buffer[3] << 8)) == -k_audioMaxOffset);
+}

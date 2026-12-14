@@ -7,6 +7,8 @@ apps_src += $(addprefix apps/labo/,\
   labo_view.cpp \
 )
 
+include apps/shared/link/Makefile
+
 app_images += apps/labo/labo_icon.png
 i18n_files += $(call i18n_without_universal_for,labo/base)
 

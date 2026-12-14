@@ -198,10 +198,11 @@ void LaboController::open(Entry entry) {
     case Entry::WirelessModules:
     case Entry::WirelessBluetooth:
     case Entry::WirelessPiState:
+    case Entry::WirelessAudio:
       Wireless::SetStartScreen(entry == Entry::WirelessModules ? Wireless::StartScreen::Modules
-                               : (entry == Entry::WirelessBluetooth ? Wireless::StartScreen::Bluetooth
-                               : (entry == Entry::WirelessPiState ? Wireless::StartScreen::PiState
-                                                                  : Wireless::StartScreen::Home)));
+                               : (entry == Entry::WirelessAudio ? Wireless::StartScreen::Audio
+                               : (entry == Entry::WirelessPiState || entry == Entry::WirelessBluetooth
+                                  ? Wireless::StartScreen::Module : Wireless::StartScreen::Home)));
       app = I18n::Message::WirelessApp;
       break;
     case Entry::Diagnostic:
