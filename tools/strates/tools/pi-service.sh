@@ -25,7 +25,17 @@ case "${1:-}" in
     cd "$ROOT"
     export NUM_ROOT
     make -B -j2 all
-    "$NUM_ROOT/tools/pi-sim/.venv/bin/python" -c 'import num_service, zeroconf, usb'
+    # Vérifier le moteur chargé par le compte du service et la première image.
+    test -s build/strates.so
+    "$NUM_ROOT/tools/pi-sim/.venv/bin/python" - <<'PYTHON'
+import num_service, native, zeroconf, usb
+from catalogue import installed, screen
+
+entries = installed()
+if not entries or not screen(entries, 0, "", 0, 512):
+    raise SystemExit("Catalogue de jeux indisponible")
+print(f"Catalogue prêt, {len(entries)} jeu(x)")
+PYTHON
     mkdir -p saves
     chmod 700 saves
     mkdir -p build
@@ -35,7 +45,14 @@ Environment=NUM_ROOT=$NUM_ROOT
 ExecStart=
 ExecStart=$NUM_ROOT/tools/pi-sim/.venv/bin/python $ROOT/num_service.py library \$PISIM_SANS_FIL \$PISIM_ARGS
 CONF
-    sudo install -D -m 644 build/80-strates.conf "$DROP"
+    # Sur la carte SD, rendre les fichiers persistants avant le redémarrage.
+    test -s build/80-strates.conf
+    sync -f "$ROOT"
+    sudo install -D -m 644 build/80-strates.conf "$DROP.tmp"
+    sync -d "$DROP.tmp"
+    cmp build/80-strates.conf "$DROP.tmp"
+    sudo mv -fT "$DROP.tmp" "$DROP"
+    sync -f "$DROP"
     ;;
   remove)
     if [[ -f "$DROP" ]] && grep -q 'num_service.py library' "$DROP"; then
@@ -52,4 +69,13 @@ CONF
 esac
 sudo systemctl daemon-reload
 sudo systemctl restart num-link
+if [[ "$1" == install ]]; then
+    # Le service vidéo peut être actif même si systemd a ignoré la surcharge.
+    pid=$(systemctl show -p MainPID --value num-link)
+    if [[ "$pid" == 0 ]] || ! grep -Fxzq -- "$ROOT/num_service.py" "/proc/$pid/cmdline"; then
+        echo "NUM Link a démarré sans Jeux du Pi. Vérifie le journal de num-link." >&2
+        exit 1
+    fi
+    echo "Jeux du Pi actif (PID $pid)"
+fi
 systemctl is-active num-link

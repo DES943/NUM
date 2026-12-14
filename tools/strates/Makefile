@@ -17,6 +17,8 @@ build:
 	mkdir -p build
 build/strates.so: $(SRC) $(HDR) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fPIC -shared $(SRC) -o $@.tmp
+	test -s $@.tmp
+	if [ "$$(uname -s)" = Linux ]; then sync -d $@.tmp; fi
 	mv $@.tmp $@
 build/%: tools/%.cpp $(SRC) $(HDR) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SRC) $< -o $@

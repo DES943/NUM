@@ -58,6 +58,8 @@ def serve_catalogue(link, session):
     deadline = 0
     entries = installed()
     status = ""
+    waiting_for_ack = True
+    print(f"Jeux du Pi : catalogue de {len(entries)} jeu(x)", flush=True)
     while session.connected:
         link.poll()
         session.tick()
@@ -65,7 +67,10 @@ def serve_catalogue(link, session):
             port,data = msg
             if port!=PORT or len(data)!=9 or data[0]!=75:
                 continue
-            keys = int.from_bytes(data[1:5],"little")
+            keys, ack, refresh = struct.unpack_from("<IHB", data, 1)
+            if waiting_for_ack and seq and not refresh and ack == seq - 1:
+                print(f"Jeux du Pi : catalogue affiché, image {ack} confirmée", flush=True)
+                waiting_for_ack = False
             pressed,old = keys & ~old,keys
             if entries and pressed & 192:
                 selected=(selected+(1 if pressed & 128 else -1))%len(entries)
@@ -74,6 +79,7 @@ def serve_catalogue(link, session):
                 try:
                     runpy.run_path(str(entries[selected][1]))["play"](link,session)
                     status=""
+                    waiting_for_ack = True
                 except Exception as err:
                     print("Jeu interrompu",repr(err),flush=True)
                     status="Erreur de lancement"
