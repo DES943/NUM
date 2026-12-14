@@ -5,6 +5,7 @@
 #include <apps/shared/link/waiting_view.h>
 #include "chat_state.h"
 #include "chat_view.h"
+#include "conversations.h"
 #include "transport.h"
 
 namespace Chat {
@@ -14,7 +15,7 @@ namespace Chat {
  * recus meme quand l'utilisateur ne tape rien. */
 class ChatController : public ViewController, public Timer {
 public:
-  ChatController(Responder * parentResponder, Transport * transport);
+  ChatController(Responder * parentResponder, Transport * transport, Conversations * conversations);
   View * view() override { return &m_frame; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
@@ -29,12 +30,16 @@ private:
   void insertText(const char * text);
   void deleteBeforeCursor();
   void updateInputScroll();             // garde le curseur visible
+  bool followPeer();                    // correspondant changé : son fil
+  void loadConversation(int conversation);
 
   ChatState m_state;
   ChatView m_view;
   Link::WaitingView m_waiting;   // fil vide et pas de module : écran d'attente commun
   Link::WaitingFrame m_frame;
   Transport * m_transport;
+  Conversations * m_conversations;      // dans le Snapshot : survit à la fermeture
+  int m_conversation;                   // fil affiché (-1 : aucun encore)
 };
 
 }

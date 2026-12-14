@@ -108,6 +108,7 @@ There are **no static C++ constructors on device**: the slot's `start()` (`ion/s
 - `Transport::takeFailedCount()` reports sent messages that were never acknowledged; the controller adds a red `Kind::Notice` line ("Message non remis"). A failed `send` keeps the text and shows `ChatState::banner` until the next key.
 - `ChatView` has three subviews: `reloadInput` on keys, `reloadHistory` on new messages, scrolling or banner (it only dirties the band occupied by bubbles, before or after), `reloadStatus` when the connection changes. A `LinkData` with nothing new redraws nothing.
 - Text uses `KDFont::TinyFont`. `Utf8::composeFrench` (`utf8.h`) turns a letter + combining accent into the precomposed letter when a message is stored, and combining marks do not count as glyphs for wrapping and the cursor.
+- History survives closing Discussion (until reset): `Conversations` (`conversations.*`, pure, `test/conversations.cpp`) lives in `App::Snapshot`, one conversation per correspondent (4 × 768-byte packed buffers, ~3.2 KB of RAM; oldest messages dropped first, least recent conversation reused). The key is `Transport::peerName()`: the pair named in MODULE behind the Pi, else the module, else the session's HELLO name (`Session::remoteName()`, « (Wi-Fi) »/« (module) » stripped).
 - To add a new link, implement `Transport` and add a branch in `app.h` and in the Makefile.
 
 ### Pong app (`apps/pong/`)

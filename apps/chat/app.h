@@ -25,6 +25,11 @@ public:
   public:
     App * unpack(Container * container) override;
     Descriptor * descriptor() override;
+    void reset() override { m_conversations.reset(); }
+    Conversations * conversations() { return &m_conversations; }
+  private:
+    // Fils de Discussion en RAM jusqu'au reset (point 17)
+    Conversations m_conversations;
   };
 private:
   App(Snapshot * snapshot);

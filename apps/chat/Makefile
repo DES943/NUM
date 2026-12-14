@@ -5,7 +5,10 @@ apps_src += $(addprefix apps/chat/,\
   app.cpp \
   chat_controller.cpp \
   chat_view.cpp \
+  conversations.cpp \
 )
+
+tests_src += apps/chat/conversations.cpp apps/chat/test/conversations.cpp
 
 include apps/shared/link/Makefile
 

@@ -6,15 +6,64 @@
 
 namespace Chat {
 
-ChatController::ChatController(Responder * parentResponder, Transport * transport) :
+ChatController::ChatController(Responder * parentResponder, Transport * transport, Conversations * conversations) :
   ViewController(parentResponder),
   Timer(1),                             // 1 tick = 300 ms
   m_state(),
   m_view(&m_state),
   m_waiting(NumIcons::Icon::Chat),
   m_frame(&m_view, &m_waiting),
-  m_transport(transport)
+  m_transport(transport),
+  m_conversations(conversations),
+  m_conversation(-1)
 {
+  // Rouvrir Discussion : le dernier fil, avant même la liaison
+  loadConversation(m_conversations->mostRecent());
+}
+
+/* ---------- Fils par correspondant ---------- */
+
+// « Mac de Martin (Wi-Fi) » -> « Mac de Martin » ; « NUM-0F0F (module) » -> « NUM-0F0F »
+static void PeerKey(const char * name, char * key, size_t size) {
+  strlcpy(key, name, size);
+  size_t length = strlen(key);
+  if (length > 0 && key[length - 1] == ')') {
+    char * open = strstr(key, " (");
+    if (open != nullptr && open != key) {
+      *open = 0;
+    }
+  }
+}
+
+void ChatController::loadConversation(int conversation) {
+  m_conversation = conversation;
+  m_state.count = 0;
+  m_state.scroll = 0;
+  if (conversation < 0) {
+    return;
+  }
+  int total = m_conversations->count(conversation);
+  int first = total > k_maxMessages ? total - k_maxMessages : 0;
+  for (int i = first; i < total; i++) {
+    Message & message = m_state.history[m_state.count];
+    if (m_conversations->messageAt(conversation, i, &message.kind, message.text, sizeof(message.text))) {
+      m_state.count++;
+    }
+  }
+}
+
+bool ChatController::followPeer() {
+  const char * name = m_transport->peerName();
+  if (name[0] == 0) {
+    return false;                       // pas encore connu : on garde le fil affiché
+  }
+  char key[k_peerNameSize];
+  PeerKey(name, key, sizeof(key));
+  if (m_conversation >= 0 && strcmp(m_conversations->peer(m_conversation), key) == 0) {
+    return false;
+  }
+  loadConversation(m_conversations->select(key));
+  return true;
 }
 
 /* ---------- Cycle de vie : on branche / debranche le timer ---------- */
@@ -41,7 +90,9 @@ void ChatController::viewDidDisappear() {
 
 /* Sans nouveau message ni changement d'état, rien n'est redessiné. */
 bool ChatController::fire() {
-  bool newMessages = pollIncoming();
+  // Le bon fil d'abord : les messages qui arrivent y vont
+  bool switched = followPeer();
+  bool newMessages = pollIncoming() || switched;
   newMessages = pollFailures() || newMessages;
   if (newMessages) {
     m_view.reloadHistory();
@@ -108,6 +159,10 @@ void ChatController::addMessage(const char * text, Kind kind) {
   m_state.history[m_state.count].kind = kind;
   strlcpy(m_state.history[m_state.count].text, text, sizeof(m_state.history[0].text));
   Utf8::composeFrench(m_state.history[m_state.count].text);
+  if (m_conversation < 0) {
+    m_conversation = m_conversations->select(m_transport->peerName()[0] != 0 ? m_transport->peerName() : "Module NUM");
+  }
+  m_conversations->append(m_conversation, kind, m_state.history[m_state.count].text);
   m_state.count++;
   // Si on a remonte dans le fil, on reste sur les memes messages
   if (m_state.scroll > 0 && m_state.scroll < m_state.count - 1) {

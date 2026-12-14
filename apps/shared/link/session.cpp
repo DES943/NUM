@@ -87,6 +87,7 @@ void Session::resetState() {
   SetSessionConnected(false);
   m_mtu = k_mtu;
   m_remoteCapabilities = 0;
+  m_remoteName[0] = 0;
   m_normalTx.clear();
   m_inFlight = false;
   m_inFlightSeq = 0;
@@ -249,6 +250,17 @@ void Session::handleControl(const Frame & frame) {
       }
       uint16_t remoteMtu = frame.payload[2] | (frame.payload[3] << 8);
       m_remoteCapabilities = frame.payload[5] | (frame.payload[6] << 8);
+      {
+        size_t nameLength = frame.length > 7 ? frame.payload[7] : 0;
+        if (nameLength > frame.length - 8 || frame.length < 8) {
+          nameLength = frame.length >= 8 ? frame.length - 8 : 0;
+        }
+        if (nameLength > k_remoteNameSize - 1) {
+          nameLength = k_remoteNameSize - 1;
+        }
+        memcpy(m_remoteName, frame.payload + 8, nameLength);
+        m_remoteName[nameLength] = 0;
+      }
       m_mtu = remoteMtu < k_mtu ? remoteMtu : k_mtu;
       if (m_mtu < 16) {
         m_mtu = 16;         // valeur absurde : on garde de quoi travailler

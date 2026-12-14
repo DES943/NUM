@@ -13,6 +13,7 @@ public:
   LoopbackTransport() : m_hasPending(false) { m_pending[0] = 0; }
 
   Connection connection() const override { return Connection::Correspondent; }
+  const char * peerName() const override { return "Écho"; }
 
   bool send(const char * text) override {
     strlcpy(m_pending, "Echo: ", sizeof(m_pending));

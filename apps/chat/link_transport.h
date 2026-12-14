@@ -75,6 +75,21 @@ public:
 
   int takeFailedCount() override { return m_session.takeFailedCount(); }
 
+  const char * peerName() const override {
+    if (!m_session.isConnected()) {
+      return "";
+    }
+    bool relay = m_session.remoteCapabilities() & Link::Session::k_capabilityRelay;
+    if (relay) {
+      // Derrière le Pi : le pair qu'il annonce, sinon le module lui-même
+      if (Link::ModulePeerLinked() && Link::ModulePeerName()[0] != 0) {
+        return Link::ModulePeerName();
+      }
+      return Link::ModuleName()[0] != 0 ? Link::ModuleName() : "Module NUM";
+    }
+    return m_session.remoteName();   // Mac ou module qui a pris la session
+  }
+
 private:
   bool pairingNoticeReceived(const uint8_t * data, size_t length) override {
     constexpr size_t idSize = Link::Session::k_pairingNoticeIdSize;

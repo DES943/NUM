@@ -17,6 +17,9 @@ public:
    * le dernier appel. Dans l'ordre d'envoi : ce sont les plus anciens
    * messages pas encore confirmés. */
   virtual int takeFailedCount() { return 0; }
+  /* Correspondant actuel, pour ranger le fil (une conversation par
+   * correspondant) : « Mac de Martin », « NUM-061C »… "" si inconnu. */
+  virtual const char * peerName() const { return ""; }
 };
 
 }

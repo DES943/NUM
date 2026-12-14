@@ -20,7 +20,7 @@ App::Descriptor * App::Snapshot::descriptor() {
 App::App(Snapshot * snapshot) :
   ::App(snapshot, &m_chatController),
   m_transport(),
-  m_chatController(&m_modalViewController, &m_transport)
+  m_chatController(&m_modalViewController, &m_transport, snapshot->conversations())
 {
 }
 

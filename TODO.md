@@ -86,6 +86,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Modules à proximité** (13) — fait, à reflasher : mDNS, réseaux NUM-xxxx visibles et Bluetooth dans une liste ; un clic rejoint le réseau si besoin puis relie.
 - [x] **Parcours sans fil** (16) — proposé et fait (`docs/sans-fil.md` §6.1).
 - [x] **BLE Pi ↔ Pi** (22) — fait : start_notify réessayé, cause claire ; à refaire en vrai.
+- [x] **Historique de Discussion** (17) — fait, à reflasher : gardé en RAM jusqu'au reset, un fil par correspondant (4 fils de 768 octets, ~3,2 Ko de RAM), les plus anciens messages tombent en premier.
 - [x] **Heure du Pi supprimée** (24) — fait, à reflasher.
 
 ### P10 — À faire plus tard (retours de tests de 688549e57)

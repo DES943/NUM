@@ -102,6 +102,9 @@ public:
   // Poignée de main faite
   bool isConnected() const { return m_connected; }
   uint16_t remoteCapabilities() const { return m_remoteCapabilities; }
+  // Nom lisible du HELLO de l'autre côté (« Mac de Martin (Wi-Fi) »), "" avant
+  const char * remoteName() const { return m_remoteName; }
+  static constexpr size_t k_remoteNameSize = 33;
   void setPairingHandler(PairingHandler * handler) { m_pairingHandler = handler; }
   // Fermeture volontaire : BYE puis coupure de la liaison
   void close();
@@ -212,6 +215,7 @@ private:
   bool m_connected;
   uint16_t m_mtu;
   uint16_t m_remoteCapabilities;
+  char m_remoteName[k_remoteNameSize];
 
   // Canal 2, émission (le message en tête de file est celui en attente d'ACK)
   MessageQueue m_normalTx;
