@@ -81,7 +81,7 @@ Casque audio (son des vidéos ; aussi : Labo > Connexions > Casque audio)
   num audio volume N    volume par défaut (%) ; num audio decalage MS (son plus tôt si positif)
 
 Vérifications
-  num selftest          vérification complète (ok / !! / --)
+  num selftest          vérification complète (ok / !! / --) ; --memoire : pic d'une conversion 1080p (long)
   num banc              banc vidéo (calculatrice branchée ; service suspendu)
   num version           version de pi-sim et de Python
   num demarrage         temps de démarrage (objectif : moins de 10 s)

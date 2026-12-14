@@ -968,6 +968,8 @@ def build_parser() -> argparse.ArgumentParser:
     checking.add_argument("--workers", type=int, default=None, metavar="N",
                           help="processus de conversion (par défaut : cœurs - 1, 3 au plus)")
     checking.add_argument("--rapide", action="store_true", help="sans la mesure de conversion")
+    checking.add_argument("--memoire", action="store_true",
+                          help="ajoute le pic de mémoire d'une conversion 1080p (plusieurs minutes sur le Pi)")
     checking.add_argument("--video", metavar="FICHIER",
                           help="mesurer la conversion sur cette vidéo au lieu d'une vidéo de test générée")
     return parser
@@ -1154,7 +1156,7 @@ def _dispatch(args) -> int:
     if args.command == "selftest":
         from . import selftest
         return selftest.run(_log, workers=args.workers, seconds=args.seconds, quick=args.rapide, source=args.video,
-                            imposed=args.workers_given)
+                            imposed=args.workers_given, memory=args.memoire)
     if args.command in ("video", "stream"):
         return run_video(args)
     if args.command == "pong":

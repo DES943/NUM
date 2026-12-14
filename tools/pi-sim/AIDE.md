@@ -518,11 +518,15 @@ Chaque ligne commence par « ok », « !! » (à corriger) ou « -- »
 - `--seconds N` : durée mesurée (10).
 - `--workers N` : processus de conversion.
 - `--rapide` : sans la mesure de conversion.
+- `--memoire` : ajoute le pic de mémoire pendant la conversion d'une
+  vidéo 1080p générée (plusieurs minutes sur le Pi ; utile après un
+  changement de la conversion).
 - `--natif`, `--materiel`, `--profil` : comme pour library.
 
 ```
 pisim selftest
 pisim selftest --profil pi
+pisim selftest --profil pi --memoire
 pisim selftest --video videos\film.mp4 --rapide
 ```
 

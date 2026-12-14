@@ -24,3 +24,17 @@ def test_selftest_conversion_lines():
     selftest.check_conversion(report, workers=0, seconds=2.0, formats=("160x120-16bits",))
     text = "\n".join(lines)
     assert "décodage" in text and "160x120-16bits" in text and "i/s" in text
+
+
+def test_selftest_skips_the_1080p_memory_test_unless_asked(monkeypatch):
+    """Le test 1080p (plusieurs minutes sur le Pi) n'est lancé qu'avec
+    --memoire ; sans, une ligne « -- » dit comment le lancer."""
+    called = []
+    monkeypatch.setattr(selftest, "make_test_video", lambda *a, **k: called.append(1) or (_ for _ in ()).throw(
+        RuntimeError("pas d'encodage ici")))
+    lines = []
+    report = selftest.Report(lines.append)
+    selftest.check_memory(report)
+    assert not called and any("--memoire" in line for line in lines)
+    selftest.check_memory(selftest.Report(lambda _: None), big=True)
+    assert called or selftest.video.decoders().av is None

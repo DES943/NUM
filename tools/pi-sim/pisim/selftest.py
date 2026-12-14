@@ -10,9 +10,11 @@ portable) sans calculatrice, en une minute environ.
    les processus de conversion, comparées aux 15 images/s par défaut.
    Puis le nombre de processus de conversion : 1, 2 et le choix par
    défaut comparés (Pi : 1, deux allaient moins vite).
-4. Mémoire du système et de pi-sim, cache choisi, coût de chaque module,
-   et le pic pendant la conversion d'une vidéo 1080p générée (processus
-   de conversion compris ; profil pi : 150 Mo au plus).
+4. Mémoire du système et de pi-sim, cache choisi, coût de chaque module ;
+   avec --memoire seulement, le pic pendant la conversion d'une vidéo
+   1080p générée (processus de conversion compris ; profil pi : 150 Mo au
+   plus). Long sur le Pi (400 images 1080p à encoder) : à lancer après un
+   changement de la conversion, pas à chaque vérification.
 5. USB : libusb trouvé, calculatrice branchée ou non (et, sous Linux,
    l'accès sans root : règle udev).
 
@@ -356,7 +358,7 @@ def measure_load(path, fmt_name="320x240-16bits", fps=15, cache_mb=None, workers
         cache.close()
 
 
-def check_memory(report, quick=False, seconds=16.0):
+def check_memory(report, quick=False, seconds=16.0, big=False):
     report.title("Mémoire")
     total, available = meter.total_memory(), meter.available_memory()
     pi = os.environ.get("PISIM_PROFIL") == "pi"
@@ -381,7 +383,12 @@ def check_memory(report, quick=False, seconds=16.0):
     if costs.get("Python") is not None:
         report.line(OK, "modules, chacun seul : " + ", ".join(
             f"{label} {meter.show_mb(cost)}" for label, cost in costs.items()))
-    if quick or video.decoders().av is None:
+    if not big:
+        report.line(SKIP, "pic de mémoire d'une conversion 1080p : non mesuré (pisim selftest --memoire, "
+                          "plusieurs minutes sur le Pi)")
+        return
+    if video.decoders().av is None:
+        report.line(SKIP, "pic de mémoire d'une conversion 1080p : PyAV absent")
         return
     folder = tempfile.mkdtemp(prefix="pisim-memoire-")
     path = os.path.join(folder, "test-1080p.mp4")
@@ -499,7 +506,7 @@ def check_bluetooth(report, root="/"):
         report.line(SKIP, "bless absent : Bluetooth indisponible (Wi-Fi seulement)")
 
 
-def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed=False) -> int:
+def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed=False, memory=False) -> int:
     report = Report(log)
     log("pisim selftest")
     check_modules(report)
@@ -509,7 +516,7 @@ def run(log=print, workers=None, seconds=10.0, quick=False, source=None, imposed
         report.line(SKIP, "sautée (--rapide)")
     else:
         check_conversion(report, workers=workers, seconds=seconds, source=source, imposed=imposed)
-    check_memory(report, quick=quick)
+    check_memory(report, quick=quick, big=memory)
     check_usb(report)
     check_bluetooth(report)
     log("")

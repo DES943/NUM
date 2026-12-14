@@ -270,7 +270,7 @@ Depuis, le **profil pi est automatique** sur une machine de moins de 1 Go
 | Cache des vidéos converties | ~100 Mo (quart du disponible) | 32 Mo |
 | Décodage dans le processus principal | oui | non (tout dans le processus de conversion) |
 
-Pic mesuré sur Mac (`pisim selftest`, vidéo 1080p générée, décodage
+Pic mesuré sur Mac (`pisim selftest --memoire`, vidéo 1080p générée, décodage
 logiciel, 320x240 16 bits, cache plein) :
 
 | Réglages | Pic | Principal (dont cache) | Conversion |
@@ -292,8 +292,11 @@ chacun. `VmRSS`, utilisé avant, comptait FFmpeg, numpy et Python une fois
 par processus : c'était une partie des 321 Mo. Pour comparer avec le
 système : `free -m -s 2` (colonne *available*).
 
-`pisim selftest` donne ce détail sur la machine (ligne « 1080p … pic ») et
-vérifie l'objectif du profil pi : 150 Mo au plus.
+`pisim selftest --memoire` donne ce détail sur la machine (ligne « 1080p …
+pic ») et vérifie l'objectif du profil pi : 150 Mo au plus. Sans
+`--memoire`, le selftest ne le mesure plus : encoder la vidéo 1080p de
+test prenait plusieurs minutes sur le Pi, pour une vérification utile
+seulement après un changement de la conversion.
 
 ## 7. Sans fil : calculatrice ↔ Pi ↔ Mac
 
