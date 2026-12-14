@@ -135,7 +135,7 @@ private:
  * Les entrées « prévues » (Internet, ChatGPT, YouTube) sont dans la
  * table mais pas encore visibles : il suffira de passer visible à vrai. */
 enum class Entry : uint8_t {
-  Chat, Files, Pong, Video, Diagnostic, Hide,
+  Chat, Files, Pong, Strates, Video, Diagnostic, Hide,
   Flash, Internet, ChatGPT, YouTube,
   WirelessNetworks, WirelessModules, WirelessBluetooth, WirelessPiState
 };
@@ -154,6 +154,7 @@ constexpr MenuItem k_menuItems[] = {
   {Tab::Link, Entry::Internet, false},
   {Tab::Link, Entry::ChatGPT, false},
   {Tab::Games, Entry::Pong, true},
+  {Tab::Games, Entry::Strates, true},
   {Tab::Media, Entry::Video, true},
   {Tab::Media, Entry::YouTube, false},
   {Tab::Wireless, Entry::WirelessNetworks, true},

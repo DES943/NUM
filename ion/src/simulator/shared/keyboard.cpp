@@ -4,6 +4,7 @@
 
 #include <ion/keyboard.h>
 #include <SDL.h>
+#include <stdlib.h>
 
 using namespace Ion::Keyboard;
 
@@ -65,6 +66,43 @@ State scan() {
 
   // Catch the physical keyboard events
   const uint8_t * SDLstate = SDL_GetKeyboardState(NULL);
+  if (getenv("STRATES_KEYS")) {
+    if (SDLstate[SDL_SCANCODE_W]) state.setKey(Key::Eight);
+    if (SDLstate[SDL_SCANCODE_A]) state.setKey(Key::Four);
+    if (SDLstate[SDL_SCANCODE_S]) state.setKey(Key::Five);
+    if (SDLstate[SDL_SCANCODE_D]) state.setKey(Key::Six);
+    if (SDLstate[SDL_SCANCODE_SPACE]) state.setKey(Key::OK);
+    if (SDLstate[SDL_SCANCODE_E]) state.setKey(Key::Zero);
+    if (SDLstate[SDL_SCANCODE_I]) state.setKey(Key::One);
+    if (SDLstate[SDL_SCANCODE_C]) state.setKey(Key::Two);
+    if (SDLstate[SDL_SCANCODE_H]) state.setKey(Key::Three);
+    if (SDLstate[SDL_SCANCODE_M]) state.setKey(Key::Ans);
+    if (SDLstate[SDL_SCANCODE_LCTRL]) state.setKey(Key::Dot);
+    if (SDLstate[SDL_SCANCODE_Q]) state.setKey(Key::LeftParenthesis);
+    if (SDLstate[SDL_SCANCODE_R]) state.setKey(Key::RightParenthesis);
+    if (SDLstate[SDL_SCANCODE_MINUS]) state.setKey(Key::Minus);
+    if (SDLstate[SDL_SCANCODE_EQUALS]) state.setKey(Key::Plus);
+    if (SDLstate[SDL_SCANCODE_V]) state.setKey(Key::Var);
+    if (SDLstate[SDL_SCANCODE_T]) state.setKey(Key::Toolbox);
+    if (SDLstate[SDL_SCANCODE_X]) state.setKey(Key::XNT);
+    if (SDLstate[SDL_SCANCODE_F]) state.setKey(Key::Multiplication);
+    if (SDLstate[SDL_SCANCODE_G]) state.setKey(Key::Division);
+    if (SDLstate[SDL_SCANCODE_F1]) state.setKey(Key::Sine);
+    if (SDLstate[SDL_SCANCODE_F2]) state.setKey(Key::Cosine);
+    if (SDLstate[SDL_SCANCODE_F3]) state.setKey(Key::Tangent);
+    if (SDLstate[SDL_SCANCODE_PAGEUP]) state.setKey(Key::Seven);
+    if (SDLstate[SDL_SCANCODE_PAGEDOWN]) state.setKey(Key::Nine);
+    if (SDLstate[SDL_SCANCODE_0]) state.setKey(Key::Zero);
+    if (SDLstate[SDL_SCANCODE_1]) state.setKey(Key::One);
+    if (SDLstate[SDL_SCANCODE_2]) state.setKey(Key::Two);
+    if (SDLstate[SDL_SCANCODE_3]) state.setKey(Key::Three);
+    if (SDLstate[SDL_SCANCODE_4]) state.setKey(Key::Four);
+    if (SDLstate[SDL_SCANCODE_5]) state.setKey(Key::Five);
+    if (SDLstate[SDL_SCANCODE_6]) state.setKey(Key::Six);
+    if (SDLstate[SDL_SCANCODE_7]) state.setKey(Key::Seven);
+    if (SDLstate[SDL_SCANCODE_8]) state.setKey(Key::Eight);
+    if (SDLstate[SDL_SCANCODE_9]) state.setKey(Key::Nine);
+  }
   for (int i = 0; i < sNumberOfKeyPairs; i++) {
     KeySDLKeyPair pair = sKeyPairs[i];
     if (SDLstate[pair.SDLKey()]) {

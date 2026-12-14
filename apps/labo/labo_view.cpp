@@ -9,6 +9,7 @@ static I18n::Message EntryName(Entry entry) {
   switch (entry) {
     case Entry::Chat: return I18n::Message::ChatApp;
     case Entry::Files: return I18n::Message::FilesApp;
+    case Entry::Strates: return I18n::Message::StratesApp;
     case Entry::Pong: return I18n::Message::PongApp;
     case Entry::Video: return I18n::Message::VideoApp;
     case Entry::Diagnostic: return I18n::Message::LaboDiagnostic;
@@ -29,6 +30,7 @@ static I18n::Message EntryHelp(Entry entry) {
   switch (entry) {
     case Entry::Chat: return I18n::Message::LaboChatHelp;
     case Entry::Files: return I18n::Message::LaboFilesHelp;
+    case Entry::Strates: return I18n::Message::StratesHelp;
     case Entry::Pong: return I18n::Message::LaboPongHelp;
     case Entry::Video: return I18n::Message::LaboVideoHelp;
     case Entry::Diagnostic: return I18n::Message::LaboDiagnosticHelp;

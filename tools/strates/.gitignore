@@ -1,0 +1,10 @@
+build/
+saves/
+__pycache__/
+*.log
+*.tmp
+*.pyc
+.DS_Store
+dist/strates-sim-*
+dist/*.bin
+dist/*.sha256

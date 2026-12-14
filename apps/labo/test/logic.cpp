@@ -114,6 +114,9 @@ QUIZ_CASE(labo_menu_tabs) {
   quiz_assert(!menu.moveRow(1));     // Internet, ChatGPT : pas encore visibles
   menu.nextTab(1);
   quiz_assert(menu.row() == 0 && menu.selected() == Entry::Pong);
+  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Games)) == 2);
+  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Strates);
+  quiz_assert(!menu.moveRow(1));
   menu.nextTab(1);
   quiz_assert(menu.selected() == Entry::Video);
   quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Media)) == 1);   // YouTube caché
