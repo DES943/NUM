@@ -102,7 +102,7 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 - [x] **Bascules de borne dans le bench** (20) — fait, testé sur Mac (relais simulé) : en Wi-Fi ou Bluetooth, le bench finit par « Wi-Fi du Pi : « Box », borne aa:bb…, fixée / non fixée ; N bascules de borne pendant la mesure » (enregistrement `REC_WIFI` 8 ; le Pi compte les bascules toutes les 3 s, une bascule plus courte peut échapper). Un pi-sim ancien sur le Pi : « inconnu ».
 
 **F — Bluetooth**
-- [ ] **Liaison BLE cassée pendant les fichiers** (21)
+- [x] **Liaison BLE cassée pendant les fichiers** (21) — fait, testé sur Mac avec une fausse radio qui perd, double et inverse des paquets (fichiers enchaînés + canal 3) : cause probable, bleak écrit « sans réponse » sans attendre `canSendWriteWithoutResponse` et CoreBluetooth jette alors l'écriture en silence ; un octet perdu casse tout le flux chiffré. Le Mac attend maintenant cette place, et les paquets BLE sont numérotés, accusés et renvoyés (`docs/sans-fil.md` §3). « pas de réponse » au bench suivant : c'était l'adaptateur éteint (point 23). À refaire en vrai : `bench --link ble` (Pi et Mac à jour tous les deux).
 - [ ] **Latence du canal 3 et débit calculatrice → Pi en BLE** (22)
 - [ ] **Adaptateur éteint après plantage** (23)
 

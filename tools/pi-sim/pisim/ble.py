@@ -16,8 +16,22 @@ Chaque paquet GATT commence par un octet :
 
 Le flux d'octets transporte exactement ce qui passe sur TCP (poignée de main,
 puis enregistrements chiffrés : pisim/secure.py) ; la sécurité ne dépend donc
-pas de l'appairage Bluetooth. GATT livre les paquets dans l'ordre et sans
-perte sur une connexion : aucun numéro n'est nécessaire.
+pas de l'appairage Bluetooth.
+
+Paquets numérotés (point 21) : GATT ne garantit rien pour les écritures sans
+réponse, et CoreBluetooth (bleak sur le Mac) en jette en silence quand sa
+file est pleine ; un octet perdu rendait l'enregistrement chiffré suivant
+« altéré ou hors d'ordre » et cassait la liaison. OUVRE porte maintenant un
+octet de drapeaux (bit 0 : je numérote) ; un Pi qui sait faire répond :
+
+- 0x05 OUVRE-OK (Pi -> Mac) + drapeaux ; dès lors, dans les deux sens :
+- 0x03 DONNÉES NUMÉROTÉES : numéro u16, puis la suite du flux ;
+- 0x04 ACCUSÉ : prochain numéro attendu u16 (cumulatif), drapeaux u8 (bit 0 :
+  trou, un paquet plus loin est arrivé : l'autre renvoie tout depuis ce
+  numéro ; répété toutes les 50 ms tant que le trou reste).
+
+Un Pi d'avant ignore l'octet de drapeaux et ne répond pas : le Mac reste
+alors aux paquets 0x00, comme avant.
 
 PacketPipe et PeripheralHub sont purs (testés sans radio, tests/test_ble.py) ;
 BlePeripheral et connect_central parlent à la radio.
@@ -36,6 +50,21 @@ TX_UUID = "4e554d02-6c69-6e6b-8000-00805f9b34fb"      # Pi -> Mac
 PKT_DATA = 0x00
 PKT_OPEN = 0x01
 PKT_CLOSE = 0x02
+PKT_SEQ = 0x03              # numéro u16 + données
+PKT_ACK = 0x04              # prochain numéro attendu u16, drapeaux u8 (bit 0 : trou)
+ACK_GAP = 0x01
+PKT_OPEN_OK = 0x05          # Pi -> Mac : drapeaux u8 (réponse à un OUVRE numéroté)
+OPEN_SEQUENCED = 0x01       # drapeau d'OUVRE : paquets numérotés
+
+SEQ_HEADER = 3
+SEQ_WINDOW = 64             # paquets envoyés sans accusé, au plus
+ACK_EVERY = 8               # un accusé tous les 8 paquets reçus…
+ACK_DELAY_S = 0.02          # … ou 20 ms après le premier pas encore accusé
+GAP_ACK_EVERY_S = 0.05      # trou : accusé répété, au plus toutes les 50 ms
+RESEND_GAP_S = 0.05         # renvois sur trou : au plus un par aller-retour (50 ms au moins)
+RESEND_MIN_S = 0.25         # aucun accusé depuis 2,5 aller-retour (0,25 à 2 s) : tout repart
+RESEND_MAX_S = 2.0
+OPEN_OK_WAIT_S = 1.5        # Mac : attente d'OUVRE-OK (Pi d'avant : pas de réponse)
 
 MIN_PACKET = 20             # ATT par défaut (MTU 23 - 3)
 # Annonce du Pi (BlePeripheral) : BlueZ l'arrête quand un central se connecte
@@ -71,12 +100,26 @@ BLUETOOTH_SILENT = ("le Bluetooth du Mac ne répond pas : allumé ? Réglages Sy
                     "sécurité > Bluetooth : autoriser le Terminal (ou l'app qui lance pisim)")
 
 
+def _seq_before(a: int, b: int) -> bool:
+    """a avant b, numéros u16 qui reviennent à 0."""
+    return a != b and ((b - a) & 0xFFFF) < 0x8000
+
+
+def open_packet(notify_size: int, sequenced: bool = True) -> bytes:
+    """OUVRE du Mac : taille des notifications acceptées, drapeaux."""
+    return bytes([PKT_OPEN]) + struct.pack("<H", notify_size) + bytes([OPEN_SEQUENCED if sequenced else 0])
+
+
 class PacketPipe:
     """Flux d'octets sur des paquets GATT : sendall / recv_exact comme
     secure.SocketPipe, close. send_packet(bytes) envoie un paquet entier
-    (en-tête compris) et bloque tant que la radio ne suit pas."""
+    (en-tête compris) et bloque tant que la radio ne suit pas.
 
-    def __init__(self, send_packet, packet_size: int, on_close=None, writer=False):
+    sequenced=True (fil d'envoi obligatoire) : paquets numérotés, accusés et
+    renvoyés (voir l'en-tête du module) ; une perte, un doublon ou un
+    désordre de la radio ne touche plus le flux."""
+
+    def __init__(self, send_packet, packet_size: int, on_close=None, writer=False, sequenced=False):
         self._send_packet = send_packet
         self.packet_size = max(MIN_PACKET, packet_size)
         self._on_close = on_close
@@ -93,9 +136,38 @@ class PacketPipe:
         self._writing = False
         self._write_error = None
         self._writer = None
+        # Numérotation : envoi (prochain numéro, paquets sans accusé), réception
+        self.sequenced = False
+        self.open_ok = threading.Event()
+        self._next_seq = 0
+        self._unacked = []                  # [numéro, paquet, envoyé à]
+        self._acked_at = 0.0
+        self._resend_at = 0.0
+        self._resend_all = False
+        self._last_ack_seen = None
+        self._expected = 0
+        self._ack_pending = 0               # paquets reçus pas encore accusés
+        self._ack_first = None
+        self._ack_now = False               # trou ou doublon : accusé tout de suite
+        self._gap_ack_at = 0.0
+        self._gap_open = False              # un paquet après un trou est arrivé : accusé répété
+        self._srtt = None                   # aller-retour lissé (accusés des paquets partis une fois)
+        self.resent = self.duplicates = self.gaps = 0
         if writer:
             self._writer = threading.Thread(target=self._write_loop, daemon=True, name="Bluetooth : envoi")
             self._writer.start()
+        if sequenced:
+            self.start_sequenced()
+
+    def start_sequenced(self) -> None:
+        """Passe aux paquets numérotés (Pi : OUVRE numéroté reçu ; Mac :
+        OUVRE-OK reçu). Seulement avec le fil d'envoi."""
+        if self._writer is None:
+            raise ValueError("paquets numérotés : fil d'envoi nécessaire (writer=True)")
+        with self._out_cond:
+            self.sequenced = True
+            self._acked_at = time.monotonic()
+            self._out_cond.notify_all()
 
     # Interface de secure.Channel
     def sendall(self, data: bytes) -> None:
@@ -130,25 +202,85 @@ class PacketPipe:
     def _error_text(self) -> str:
         return f" ({self._write_error})" if self._write_error is not None else ""
 
+    def _next_packets(self, now: float):
+        """Sous _out_cond : paquets à envoyer maintenant (accusé, renvois,
+        nouvelles données), ou [] et le délai avant la prochaine échéance."""
+        packets = []
+        wait = None
+        if self.sequenced:
+            # Accusé : tous les ACK_EVERY paquets, après ACK_DELAY_S, ou tout de suite (trou)
+            if self._gap_open and not self._ack_now:
+                if now - self._gap_ack_at >= GAP_ACK_EVERY_S:
+                    self._ack_now, self._gap_ack_at = True, now
+                else:
+                    wait = self._gap_ack_at + GAP_ACK_EVERY_S - now
+            if self._ack_pending or self._ack_now:
+                due = (self._ack_now or self._ack_pending >= ACK_EVERY
+                       or now - self._ack_first >= ACK_DELAY_S)
+                if due:
+                    packets.append(bytes([PKT_ACK]) + struct.pack("<H", self._expected)
+                                   + bytes([ACK_GAP if self._gap_open else 0]))
+                    self._ack_pending, self._ack_first, self._ack_now = 0, None, False
+                else:
+                    left = self._ack_first + ACK_DELAY_S - now
+                    wait = left if wait is None else min(wait, left)
+            # Renvois : accusé répété (trou chez l'autre) ou plus rien depuis resend_timeout()
+            if self._unacked:
+                timeout = self.resend_timeout()
+                stalled = now - max(self._acked_at, self._unacked[0][2]) >= timeout
+                if (self._resend_all and now >= self._resend_at) or stalled:
+                    for entry in self._unacked:
+                        packets.append(entry[1])
+                        entry[2] = now
+                        entry[3] = True                 # renvoyé : plus de mesure d'aller-retour
+                    self.resent += len(self._unacked)
+                    self._resend_all = False
+                    self._resend_at = now + max(RESEND_GAP_S, self._srtt or 0)
+                    self._acked_at = now
+                else:
+                    left = timeout - (now - max(self._acked_at, self._unacked[0][2]))
+                    if self._resend_all:
+                        left = min(left, self._resend_at - now)
+                    wait = left if wait is None else min(wait, left)
+            if self._out and len(self._unacked) < SEQ_WINDOW:
+                step = self.packet_size - SEQ_HEADER
+                chunk = bytes(self._out[:step])
+                del self._out[:step]
+                packet = bytes([PKT_SEQ]) + struct.pack("<H", self._next_seq) + chunk
+                self._unacked.append([self._next_seq, packet, now, False])
+                self._next_seq = (self._next_seq + 1) & 0xFFFF
+                packets.append(packet)
+        elif self._out:
+            step = self.packet_size - 1
+            packets.append(bytes([PKT_DATA]) + bytes(self._out[:step]))
+            del self._out[:step]
+        return packets, wait
+
+    def resend_timeout(self) -> float:
+        if self._srtt is None:
+            return RESEND_MAX_S / 2
+        return min(RESEND_MAX_S, max(RESEND_MIN_S, 2.5 * self._srtt + 0.05))
+
     def _write_loop(self) -> None:
         """Envoie la file par paquets aussi pleins que possible : pendant
         qu'un paquet part, les enregistrements suivants s'accumulent."""
-        step = self.packet_size - 1
         while True:
             with self._out_cond:
-                while not self._out and not self.closed and not self.remote_closed:
-                    self._out_cond.wait()
-                if not self._out or self.remote_closed:
-                    self._writing = False
-                    self._out_cond.notify_all()
-                    return
-                chunk = bytes(self._out[:step])
-                del self._out[:step]
+                while True:
+                    if self.remote_closed or (self.closed and not self._out):
+                        self._writing = False
+                        self._out_cond.notify_all()
+                        return
+                    packets, wait = self._next_packets(time.monotonic())
+                    if packets:
+                        break
+                    self._out_cond.wait(None if wait is None else max(0.001, wait))
                 self._writing = True
                 self._out_cond.notify_all()
             try:
-                self._send_packet(bytes([PKT_DATA]) + chunk)
-                self.packets_out += 1
+                for packet in packets:
+                    self._send_packet(packet)
+                    self.packets_out += 1
             except Exception as error:
                 with self._out_cond:
                     self._write_error = error
@@ -163,7 +295,8 @@ class PacketPipe:
     def _drain(self) -> None:
         deadline = time.monotonic() + PIPE_DRAIN_S
         with self._out_cond:
-            while (self._out or self._writing) and self._write_error is None and not self.remote_closed:
+            while ((self._out or self._writing or (self.sequenced and self._unacked))
+                   and self._write_error is None and not self.remote_closed):
                 wait = deadline - time.monotonic()
                 if wait <= 0:
                     break
@@ -186,18 +319,72 @@ class PacketPipe:
     def settimeout(self, seconds) -> None:
         self._timeout = seconds
 
-    # Côté radio
+    # Côté radio (ne bloque jamais : les accusés partent par le fil d'envoi)
     def on_packet(self, packet: bytes) -> None:
         if not packet:
             return
         kind = packet[0]
         if kind == PKT_DATA:
-            with self._cond:
-                self._buffer += packet[1:]
-                self.bytes_in += len(packet) - 1
-                self._cond.notify_all()
+            self._deliver(packet[1:])
+        elif kind == PKT_SEQ and len(packet) >= SEQ_HEADER:
+            if not self.sequenced and self._writer is not None:
+                self.start_sequenced()          # OUVRE-OK perdu : le Pi numérote, on suit
+            self._on_seq(struct.unpack("<H", packet[1:3])[0], packet[SEQ_HEADER:])
+        elif kind == PKT_ACK and len(packet) >= 3:
+            self._on_ack(struct.unpack("<H", packet[1:3])[0], len(packet) >= 4 and bool(packet[3] & ACK_GAP))
+        elif kind == PKT_OPEN_OK:
+            if len(packet) >= 2 and packet[1] & OPEN_SEQUENCED and self._writer is not None:
+                self.start_sequenced()
+            self.open_ok.set()
         elif kind == PKT_CLOSE:
             self.lost()
+
+    def _deliver(self, data: bytes) -> None:
+        with self._cond:
+            self._buffer += data
+            self.bytes_in += len(data)
+            self._cond.notify_all()
+
+    def _on_seq(self, seq: int, data: bytes) -> None:
+        now = time.monotonic()
+        with self._out_cond:
+            if seq == self._expected:
+                self._expected = (self._expected + 1) & 0xFFFF
+                self._gap_open = False
+                self._ack_pending += 1
+                if self._ack_first is None:
+                    self._ack_first = now
+                deliver = True
+            else:
+                deliver = False
+                if _seq_before(seq, self._expected):
+                    self.duplicates += 1        # déjà reçu (renvoi) : l'accusé s'est perdu
+                else:
+                    self.gaps += 1              # un paquet manque : l'autre renverra depuis le trou
+                    self._gap_open = True
+                if now - self._gap_ack_at >= GAP_ACK_EVERY_S:
+                    self._gap_ack_at = now
+                    self._ack_now = True
+            self._out_cond.notify_all()
+        if deliver:
+            self._deliver(data)
+
+    def _on_ack(self, next_seq: int, gap: bool = False) -> None:
+        now = time.monotonic()
+        with self._out_cond:
+            advanced = False
+            while self._unacked and _seq_before(self._unacked[0][0], next_seq):
+                entry = self._unacked.pop(0)
+                advanced = True
+                if not entry[3]:
+                    sample = now - entry[2]
+                    self._srtt = sample if self._srtt is None else 0.875 * self._srtt + 0.125 * sample
+            if advanced:
+                self._acked_at = now
+            if self._unacked and (gap or (not advanced and next_seq == self._last_ack_seen)):
+                self._resend_all = True          # trou chez l'autre : tout repart depuis next_seq
+            self._last_ack_seen = next_seq
+            self._out_cond.notify_all()
 
     def lost(self) -> None:
         """L'autre bout a fermé, ou la connexion radio est tombée."""
@@ -249,7 +436,10 @@ class PeripheralHub:
             if self.pipe is not None:
                 self.pipe.lost()            # liaison précédente oubliée
             size = struct.unpack("<H", packet[1:3])[0] if len(packet) >= 3 else DEFAULT_NOTIFY
-            pipe = PacketPipe(self._notify, size, writer=self.writer)
+            sequenced = self.writer and len(packet) >= 4 and bool(packet[3] & OPEN_SEQUENCED)
+            if sequenced:
+                self._notify(bytes([PKT_OPEN_OK, OPEN_SEQUENCED]))     # avant tout octet du flux
+            pipe = PacketPipe(self._notify, size, writer=self.writer, sequenced=sequenced)
             pipe._on_close = lambda: self._closed(pipe)
             self.pipe = pipe
             self._accept(pipe)
@@ -813,8 +1003,23 @@ def connect_central(timeout=10.0, name=None, log=print):
         runner.stop()
         raise
 
+    # CoreBluetooth jette en silence une écriture sans réponse quand sa file
+    # est pleine (canSendWriteWithoutResponse faux), et bleak ne l'attend
+    # pas : on l'attend ici (point 21). Autres systèmes : rien à attendre.
+    peripheral = getattr(getattr(client, "_backend", None), "_peripheral", None)
+    can_send = getattr(peripheral, "canSendWriteWithoutResponse", None)
+
+    async def write(packet: bytes) -> None:
+        if can_send is not None:
+            deadline = time.monotonic() + NOTIFY_TIMEOUT_S
+            while not can_send():
+                if time.monotonic() > deadline:
+                    raise ConnectionError("Bluetooth : la radio n'envoie plus rien")
+                await asyncio.sleep(0.002)
+        await client.write_gatt_char(RX_UUID, packet, response=False)
+
     def send_packet(packet: bytes) -> None:
-        runner.run(client.write_gatt_char(RX_UUID, packet, response=False), timeout=NOTIFY_TIMEOUT_S)
+        runner.run(write(packet), timeout=NOTIFY_TIMEOUT_S + 1)
 
     def on_close():
         try:
@@ -831,7 +1036,11 @@ def connect_central(timeout=10.0, name=None, log=print):
     except BaseException:
         on_close()
         raise
-    send_packet(bytes([PKT_OPEN]) + struct.pack("<H", notify_size))
+    send_packet(open_packet(notify_size))
+    if pipe.open_ok.wait(OPEN_OK_WAIT_S) and pipe.sequenced:
+        log("Bluetooth : paquets numérotés (pertes de la radio rattrapées)")
+    else:
+        log("Bluetooth : Pi d'avant, paquets non numérotés (mettre à jour pi-sim sur le Pi)")
     log(f"Bluetooth : connecté à « {device.name or device.address} » "
         f"(paquets de {write_size} octets vers le Pi, {notify_size} vers le Mac)")
     return pipe, device.name or device.address

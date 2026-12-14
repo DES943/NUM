@@ -833,3 +833,129 @@ def test_pi_identity_survives_reinstall_and_rename(tmp_path):
     kept = old.ident
     assert PairStore(str(tmp_path / "c.json"), "NUM-5B12", default_ident=ident).ident == kept
     assert wireless.stable_ident(str(tmp_path / "vide")) is None
+
+
+# --- Point 21 : paquets numérotés, radio qui perd, double et désordonne ---
+
+class _BadAir:
+    """Un sens de la radio : perd, double ou inverse des paquets numérotés
+    ou des accusés (comme CoreBluetooth qui jette une écriture sans réponse
+    quand sa file est pleine) ; OUVRE, OUVRE-OK et FERME passent."""
+
+    def __init__(self, deliver, seed, loss=0.05, dup=0.03, swap=0.03):
+        self.deliver = deliver
+        self.random = random.Random(seed)
+        self.loss, self.dup, self.swap = loss, dup, swap
+        self.held = None
+        self.lock = threading.Lock()
+        self.dropped = 0
+
+    def __call__(self, packet):
+        with self.lock:
+            if packet[0] not in (ble.PKT_SEQ, ble.PKT_ACK):
+                out = [packet]
+            else:
+                r = self.random.random()
+                if r < self.loss:
+                    self.dropped += 1
+                    out = []
+                elif r < self.loss + self.dup:
+                    out = [packet, packet]
+                elif r < self.loss + self.dup + self.swap and self.held is None:
+                    self.held = packet
+                    out = []
+                else:
+                    out = [packet]
+                    if self.held is not None:
+                        out.append(self.held)       # arrive après le suivant
+                        self.held = None
+            for p in out:
+                self.deliver(p)
+
+
+def test_sequenced_pipes_survive_a_bad_radio():
+    pipes = {}
+    up = _BadAir(lambda p: pipes["pi"].on_packet(p), 1)
+    down = _BadAir(lambda p: pipes["mac"].on_packet(p), 2)
+    pipes["mac"] = ble.PacketPipe(up, 182, writer=True, sequenced=True)
+    pipes["pi"] = ble.PacketPipe(down, 182, writer=True, sequenced=True)
+    data = bytes(random.Random(3).randrange(256) for _ in range(100_000))
+    back = data[::-1][:30_000]
+
+    def send_back():
+        for i in range(0, len(back), 700):
+            pipes["pi"].sendall(back[i:i + 700])
+    thread = threading.Thread(target=send_back)
+    thread.start()
+    for i in range(0, len(data), 1000):
+        pipes["mac"].sendall(data[i:i + 1000])
+    pipes["pi"].settimeout(20)
+    pipes["mac"].settimeout(20)
+    assert pipes["pi"].recv_exact(len(data)) == data
+    assert pipes["mac"].recv_exact(len(back)) == back
+    thread.join()
+    assert up.dropped and down.dropped and pipes["mac"].resent and pipes["pi"].gaps
+    for pipe in pipes.values():
+        pipe.close()
+
+
+def test_hub_answers_a_sequenced_open_first():
+    accepted, notified = [], []
+    hub = ble.PeripheralHub(notified.append, accepted.append, writer=True)
+    hub.on_write(ble.open_packet(100))
+    assert notified[0] == bytes([ble.PKT_OPEN_OK, ble.OPEN_SEQUENCED]) and accepted[-1].sequenced
+    accepted[-1].sendall(b"abc")
+    end = time.monotonic() + 2
+    while len(notified) < 2 and time.monotonic() < end:
+        time.sleep(0.01)
+    assert notified[1] == bytes([ble.PKT_SEQ, 0, 0]) + b"abc"
+    hub.on_write(bytes([ble.PKT_OPEN]) + struct.pack("<H", 100))   # Mac d'avant : pas numéroté
+    assert not accepted[-1].sequenced
+    for pipe in accepted:
+        pipe.lost()
+
+
+class BadRadio(FakeRadio):
+    """Fausse radio qui abîme le trafic dans les deux sens, extrémités
+    réelles (fils d'envoi, paquets numérotés négociés par OUVRE)."""
+
+    def __init__(self, server):
+        super().__init__(server)
+        self.hub = ble.PeripheralHub(self._notify, lambda pipe: server.accept_pipe(pipe, ("Bluetooth", 0)),
+                                     writer=True)
+        self.up = _BadAir(self._write, 4)
+        self.down = _BadAir(lambda p: self.central.on_packet(p) if self.central else None, 5)
+
+    def _notify(self, packet):
+        assert len(packet) <= self.mtu - 3
+        if self.central is None:
+            raise ConnectionError("radio coupée")
+        self.down(packet)
+
+    def connect(self, timeout=10.0, name=None, log=print):
+        self.connects += 1
+        self.central = ble.PacketPipe(self.up, self.write_size, writer=True)
+        self.up(ble.open_packet(self.mtu - 3))
+        assert self.central.open_ok.wait(2) and self.central.sequenced
+        return self.central, "NUM-test"
+
+
+def test_file_transfers_and_fast_channel_over_a_bad_radio(tmp_path):
+    """Le scénario du point 21 : fichiers enchaînés et canal 3 en même
+    temps, sur une radio qui perd 5 % des paquets : la liaison tient."""
+    setup = BleSetup(tmp_path)
+    setup.radio = BadRadio(setup.server)
+    try:
+        _pair(setup)
+        client = FileClient(setup.mac_session, setup.pump)
+        data = bytes(random.Random(7).randrange(32, 127) for _ in range(12_000))
+        for n in range(3):
+            for _ in range(20):
+                setup.mac_session.send_fast(4, bytes(13))
+            client.send(f"f{n}.py", data)
+            assert setup.calc.files.files[f"f{n}.py"] == data
+        assert setup.mac_link.connections == 1                      # jamais reconnecté
+        assert setup.radio.up.dropped and setup.radio.down.dropped
+        assert not any("altéré" in str(line) for line in setup.log)
+    finally:
+        setup.close()

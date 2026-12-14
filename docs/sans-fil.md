@@ -159,7 +159,25 @@ Réalisation (`pisim/ble.py`) :
   3 : le Pi n'a pas d'autre moyen de la connaître avec bless), `0x00`
   DONNÉES (la suite du flux), `0x02` FERME. Le flux transporte exactement
   ce qui passe sur TCP (poignée de main et enregistrements chiffrés).
-  GATT livre dans l'ordre et sans perte sur une connexion : pas de numéro.
+- **Paquets numérotés (point 21).** Pendant « canal 3 pendant des transferts
+  de fichier » de `bench --link ble`, la liaison cassait (« enregistrement
+  altéré ou hors d'ordre ») : GATT ne garantit rien pour les écritures sans
+  réponse, et CoreBluetooth jette en silence une écriture quand sa file est
+  pleine (`canSendWriteWithoutResponse` faux), ce que bleak n'attend pas ;
+  un seul octet perdu rend tous les enregistrements chiffrés suivants
+  invalides. Deux corrections : le Mac attend `canSendWriteWithoutResponse`
+  avant chaque écriture, et les paquets sont numérotés. OUVRE porte un
+  octet de drapeaux (bit 0 : numérotés) ; le Pi répond `0x05` OUVRE-OK
+  avant tout octet du flux, puis les deux sens envoient `0x03` + numéro u16
+  + données, et `0x04` ACCUSÉ + prochain numéro attendu u16 + drapeaux (bit
+  0 : trou). Accusé tous les 8 paquets ou après 20 ms ; un paquet arrivé
+  après un trou est jeté et l'accusé « trou », répété toutes les 50 ms,
+  fait tout renvoyer depuis le numéro manquant (64 paquets en route au
+  plus) ; sans accusé depuis 2,5 aller-retour mesurés (0,25 à 2 s), tout
+  repart. Doublons ignorés. Un Pi d'avant ne répond pas à OUVRE : le Mac
+  attend 1,5 s puis garde les paquets `0x00` non numérotés (il le dit).
+  Testé avec une fausse radio qui perd 5 %, double 3 % et inverse 3 % des
+  paquets dans les deux sens (`tests/test_ble.py`).
 - Pi : `--sans-fil --bluetooth` (`ble.BlePeripheral`, bibliothèque
   `bless` sur BlueZ par D-Bus ; compte dans le groupe `bluetooth`). Sur
   le Mac, utiliser `pisim pair --bluetooth` ou `--link ble`
