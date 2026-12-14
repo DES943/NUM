@@ -139,6 +139,7 @@ private:
   int m_scroll;
   char m_target[k_nameSize];         // réseau ou module choisi
   bool m_targetSecured;
+  bool m_linkAfterConnect;           // réseau NUM-xxxx d'un module rejoint : RELIER ensuite
   char m_input[k_passwordSize];      // mot de passe ou code : effacé dès l'envoi
   int m_inputLength;
   I18n::Message m_messageTitle;

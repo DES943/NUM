@@ -633,6 +633,34 @@ class BlePeripheral:
         self._runner.stop()
 
 
+NOTIFY_ATTEMPTS = 3          # start_notify : BlueZ (Pi central) finit parfois sa découverte des services en retard
+NOTIFY_START_TIMEOUT_S = (8.0, 12.0, 16.0)
+NOTIFY_RETRY_PAUSE_S = 1.0
+
+
+def start_notify_with_retry(run, start, attempts=NOTIFY_ATTEMPTS, timeouts=NOTIFY_START_TIMEOUT_S,
+                            pause=NOTIFY_RETRY_PAUSE_S, log=print, peer="le module", sleep=time.sleep):
+    """Abonnement aux notifications, avec nouveaux essais (journal du 14
+    décembre : connect, puis start_notify TX_UUID expiré, entre deux Pi).
+    run(coroutine, timeout) ; start() rend la coroutine. ConnectionError
+    avec une cause claire après le dernier essai."""
+    last = None
+    for attempt in range(attempts):
+        try:
+            run(start(), timeouts[min(attempt, len(timeouts) - 1)])
+            return attempt + 1
+        except Exception as error:              # TimeoutError, BleakError…
+            last = error
+            if attempt + 1 < attempts:
+                log(f"Bluetooth : notifications de « {peer} » pas prêtes ({type(error).__name__}) ; "
+                    f"nouvel essai {attempt + 2}/{attempts}")
+                sleep(pause * (attempt + 1))
+    raise ConnectionError(
+        f"« {peer} » a accepté la connexion Bluetooth mais n'ouvre pas ses notifications après {attempts} essais "
+        f"({type(last).__name__}{': ' + str(last) if str(last) else ''}) : l'autre module est peut-être occupé "
+        "(appairage d'un casque, autre liaison) ; réessayer, sinon sudo systemctl restart bluetooth sur l'autre Pi")
+
+
 def connect_central(timeout=10.0, name=None, log=print):
     """Mac : trouve un Pi qui annonce le service NUM Link (celui nommé name
     s'il est donné), s'y connecte et ouvre une liaison. -> (PacketPipe,
@@ -708,7 +736,12 @@ def connect_central(timeout=10.0, name=None, log=print):
 
     pipe = PacketPipe(send_packet, write_size, on_close=on_close)
     holder["pipe"] = pipe
-    runner.run(client.start_notify(TX_UUID, lambda _, data: pipe.on_packet(bytes(data))), timeout=10)
+    try:
+        start_notify_with_retry(runner.run, lambda: client.start_notify(TX_UUID, lambda _, data: pipe.on_packet(bytes(data))),
+                                log=log, peer=device.name or device.address)
+    except BaseException:
+        on_close()
+        raise
     send_packet(bytes([PKT_OPEN]) + struct.pack("<H", notify_size))
     log(f"Bluetooth : connecté à « {device.name or device.address} » "
         f"(paquets de {write_size} octets vers le Pi, {notify_size} vers le Mac)")

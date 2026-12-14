@@ -127,7 +127,7 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
     link = None
     hello = None
     relay_enabled = args is not None and getattr(args, "sans_fil", False)
-    if kind in ("wifi", "ble"):
+    if kind in ("wifi", "ble", "sans-fil"):
         from . import wireless
         # Wi-Fi : trames de 2036 octets de bout en bout (Mac -> Pi -> USB), comme
         # en USB direct ; Bluetooth : 512 (le débit radio ne gagne rien à plus)
@@ -140,8 +140,9 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         hello = Hello(mtu=_direct_mtu())
     session = Session(send_bytes=lambda data: link.send(data),
                       close_link=lambda: link.close_client(), log=_log, hello=hello)
-    if kind in ("wifi", "ble"):
-        link = _open_wifi(session, args, transport=kind)
+    if kind in ("wifi", "ble", "sans-fil"):
+        # sans-fil : Wi-Fi si le Pi y est joignable, sinon Bluetooth (point 10)
+        link = _open_wifi(session, args, transport="auto" if kind == "sans-fil" else kind)
         return link, session
     relay = None
     owner = session
@@ -221,6 +222,8 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         relay.module_info = module_info
         if getattr(args, "relier", None):
             _start_bridge(service, args)
+        else:
+            service.resume_link()       # module relié avant l'arrêt : relié de nouveau (point 10)
     if kind == "tcp":
         inner = TcpServerLink(owner, host, port, log=_log)
         _log(f"pi-sim écoute sur {inner.address[0]}:{inner.address[1]} "
@@ -294,6 +297,8 @@ def _open_wifi(session, args, pair_code=None, transport="wifi"):
         raise SystemExit("aucun Pi appairé : lancer d'abord « python -m pisim pair »")
     if transport == "ble":
         _log("Bluetooth : recherche du Pi (service NUM Link)")
+    elif transport == "auto":
+        _log("sans fil : Wi-Fi (mDNS) si le Pi y est, sinon Bluetooth")
     else:
         where = f"{target[0]}:{target[1]}" if target else "mDNS (_numlink._tcp)"
         _log(f"Wi-Fi : recherche du Pi ({where})")
@@ -797,12 +802,13 @@ def build_parser() -> argparse.ArgumentParser:
     tcp.add_argument("--port", type=int, default=DEFAULT_PORT)
     LINK_HELP = ("usb (vraie calculatrice : endpoints bulk s'ils existent, sinon endpoint 0 ; "
                  "par défaut), ep0 ou bulk (USB, transport forcé), tcp (simulateur), "
-                 "wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en Bluetooth : pisim pair)")
+                 "wifi ou ble (à travers un Pi appairé, en Wi-Fi ou en Bluetooth : pisim pair), "
+                 "sans-fil (Wi-Fi si le Pi y est joignable, sinon Bluetooth ; reconnexion automatique)")
     usb = sub.add_parser("usb", parents=[common, wireless_options, peer_options],
                          help="ouvrir la console de discussion et de fichiers avec la calculatrice",
                          description="Ouvre la console de discussion et de fichiers en USB par défaut. "
                                      "Ajoute --link wifi pour passer par un Pi déjà appairé.")
-    usb.add_argument("--link", choices=["usb", "ep0", "bulk", "wifi", "ble"], default="usb", help=LINK_HELP)
+    usb.add_argument("--link", choices=["usb", "ep0", "bulk", "wifi", "ble", "sans-fil"], default="usb", help=LINK_HELP)
     engine_options = argparse.ArgumentParser(add_help=False)
     engine_options.add_argument("--natif", choices=("auto", "oui", "non"), default=None,
                                 help="module natif des tuiles (C, compilé au premier usage) : auto (s'il "
@@ -816,7 +822,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      "de moins de 1 Go de mémoire, sinon pc")
     measure = sub.add_parser("bench", parents=[engine_options, peer_options],
                              help="mesurer latence et débit de la liaison")
-    measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi", "ble"], default="usb", help=LINK_HELP)
+    measure.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi", "ble", "sans-fil"], default="usb", help=LINK_HELP)
     measure.add_argument("--pings", type=int, default=100, help="nombre de PING (100)")
     measure.add_argument("--duration", type=float, default=10.0,
                          help="durée de chaque mesure de débit, en s (10)")
@@ -828,7 +834,7 @@ def build_parser() -> argparse.ArgumentParser:
     measure.add_argument("--port", type=int, default=DEFAULT_PORT)
 
     link_options = argparse.ArgumentParser(add_help=False, parents=[wireless_options, peer_options])
-    link_options.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi", "ble"], default="usb",
+    link_options.add_argument("--link", choices=["usb", "ep0", "bulk", "tcp", "wifi", "ble", "sans-fil"], default="usb",
                               help=LINK_HELP)
     link_options.add_argument("--host", default=DEFAULT_HOST)
     link_options.add_argument("--port", type=int, default=DEFAULT_PORT)

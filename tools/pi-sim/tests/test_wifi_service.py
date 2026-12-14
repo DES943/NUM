@@ -210,7 +210,9 @@ def test_bluetooth_modules_are_listed_and_linked_over_ble(tmp_path):
                                        bluetooth=switch, ble_scan=lambda timeout: ["NUM-0BEE", "NUM-C3D4"])
     out = _ask(session, service, bytes([ws.REQ_MODULES]), lambda m: m[0] == ws.REP_END)
     entries = [m for m in out if m[0] == ws.REP_ENTRY]
-    assert len(entries) == 1 and entries[0][3] & ws.ENTRY_BLUETOOTH and b"NUM-0BEE" in entries[0]
+    assert len(entries) == 2 and entries[0][3] & ws.ENTRY_BLUETOOTH and b"NUM-0BEE" in entries[0]
+    # Le réseau NUM-0F0F visible (simulé) : un module de plus, à rejoindre
+    assert entries[1][3] & ws.ENTRY_NETWORK and b"NUM-0F0F" in entries[1] and entries[1][2] == 55
     session.sent.clear()
     _ask(session, service, bytes([ws.REQ_LINK, 1]) + b"NUM-0BEE\0", lambda m: m[0] == ws.REP_RESULT)
     bridge = service.bridge
@@ -343,3 +345,62 @@ def test_same_network_password_and_no_scan_while_hosting(tmp_path):
     changed = create(bytes([ws.REQ_CREATE, 1]))
     assert changed != first
     assert create(bytes([ws.REQ_CREATE])) == changed
+
+
+def test_module_network_joined_then_linked_in_one_click(tmp_path):
+    """Point 13 : seul le réseau NUM-0F0F du module est visible. RELIER le
+    rejoint (mot de passe demandé la première fois, celui affiché sur
+    l'autre calculatrice), le trouve en mDNS et relie."""
+    found = Found("NUM-0F0F", "10.42.0.1", 5560, b"\x0f" * 8)
+    seen = []
+    session, service, store = _service(tmp_path, discover=lambda timeout: seen, make_bridge=FakeBridge)
+    _ask(session, service, bytes([ws.REQ_MODULES]), lambda m: m[0] == ws.REP_END)
+    assert "NUM-0F0F" in service.module_networks
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_LINK, 0]) + b"NUM-0F0F\0",
+               lambda m: m[0] == ws.REP_RESULT and m[2] == ws.RESULT_PASSWORD)
+    assert out[-1][1] == ws.REQ_LINK and service.bridge is None
+    # La calculatrice envoie le mot de passe (CONNECTER), puis RELIER de nouveau
+    session.sent.clear()
+    _ask(session, service, bytes([ws.REQ_CONNECT]) + b"NUM-0F0F\0motdepasse12\0", lambda m: m[0] == ws.REP_STATUS)
+    seen.append(found)
+    session.sent.clear()
+    _ask(session, service, bytes([ws.REQ_LINK, 0]) + b"NUM-0F0F\0",
+         lambda m: m[0] == ws.REP_RESULT and m[2] == ws.RESULT_PENDING and b"connexion" in m and b"seau" not in m)
+    end = time.monotonic() + 3
+    while service.bridge is None and time.monotonic() < end:
+        service.poll()
+        time.sleep(0.005)
+    bridge = service.bridge
+    assert bridge.args[0] == ("10.42.0.1", 5560) and bridge.args[3] == "wifi" and bridge.pair_code
+
+
+def test_paired_module_auto_transport_remembered_and_resumed(tmp_path):
+    """Point 10 : un module déjà appairé se relie sans code, en « auto »
+    (Wi-Fi, sinon Bluetooth) ; relié à l'arrêt = relié au démarrage ;
+    délié exprès = plus de reconnexion."""
+    found = Found("NUM-0F0F", "192.168.1.9", 5560, b"\x0f" * 8)
+    session, service, store = _service(tmp_path, discover=lambda timeout: [found], make_bridge=FakeBridge)
+    store.remember(found.ident, "NUM-0F0F", b"k" * 32)
+    _ask(session, service, bytes([ws.REQ_MODULES]), lambda m: m[0] == ws.REP_END)
+    session.sent.clear()
+    _ask(session, service, bytes([ws.REQ_LINK, 0]) + b"NUM-0F0F\0", lambda m: m[0] == ws.REP_RESULT)
+    bridge = service.bridge
+    assert bridge.args[3] == "auto" and bridge.pair_code is None and bridge.ble_name == "NUM-0F0F"
+    bridge.connected = True
+    service.poll()
+    assert dict((n, e) for _, n, e in store.pairs())["NUM-0F0F"]["relie"] is True
+    assert service.wifi.busy_calls == 1          # num-wifi occupe : pas de point d'accès de secours
+    # Redémarrage de pi-sim : nouveau service, même mémoire
+    session2, service2, _ = _service(tmp_path, make_bridge=FakeBridge)
+    service2.store = store
+    assert service2.resume_link() and service2.bridge.args[3] == "auto" and service2.bridge.args[1] == found.ident
+    service2.bridge.connected = True
+    session2.sent.clear()
+    service2.poll()
+    assert not any(m[0] == ws.REP_RESULT for m in session2.sent)     # reprise silencieuse
+    _ask(session2, service2, bytes([ws.REQ_UNLINK]), lambda m: m[0] == ws.REP_STATUS)
+    assert not dict((n, e) for _, n, e in store.pairs())["NUM-0F0F"]["relie"]
+    session3, service3, _ = _service(tmp_path, make_bridge=FakeBridge)
+    service3.store = store
+    assert not service3.resume_link()

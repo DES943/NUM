@@ -1088,8 +1088,13 @@ class WifiClientLink:
                  ble_name=None):
         self.session, self.store, self._log = session, store, log
         self.ble_name = ble_name            # Bluetooth : nom annoncé du module voulu
+        # "auto" (point 10) : à chaque essai, le Wi-Fi s'il trouve le pair,
+        # sinon le Bluetooth ; self.transport dit lequel sert maintenant
+        self.auto = transport == "auto"
+        if self.auto:
+            transport = "wifi"
         self.transport = transport          # "wifi" (TCP) ou "ble"
-        self.label = "Bluetooth" if transport == "ble" else "Wi-Fi"
+        self.label = "Bluetooth" if transport == "ble" else ("Wi-Fi ou Bluetooth" if self.auto else "Wi-Fi")
         self._ble_connect = ble_connect     # tests : remplace ble.connect_central
         self.target = target                # (hôte, port) donné par --pi, sinon mDNS
         self.want_id = want_id
@@ -1267,6 +1272,8 @@ class WifiClientLink:
                     return
             except (OSError, ConnectionError, TimeoutError, RuntimeError) as error:
                 message = str(error) or type(error).__name__
+            except Exception as error:          # BleakError & co : le fil ne meurt jamais, il réessaie
+                message = f"{type(error).__name__} : {error}" if str(error) else type(error).__name__
             if message != warned:
                 self._log(f"{self.label} : {message} ; nouvel essai toutes les {self.retry_s:g} s")
                 warned = message
@@ -1295,8 +1302,35 @@ class WifiClientLink:
         raise ConnectionError("aucun Pi NUM trouvé en mDNS (même réseau Wi-Fi ? sinon --pi ADRESSE)")
 
     def _connect_once(self) -> PeerConnection:
+        if self.auto:
+            return self._connect_auto()
         if self.transport == "ble":
             return self._connect_ble()
+        return self._connect_wifi()
+
+    def _connect_auto(self) -> PeerConnection:
+        """Wi-Fi d'abord (plus rapide), Bluetooth si le pair n'est pas
+        joignable en Wi-Fi ; jamais d'appairage par ici (pair déjà connu)."""
+        try:
+            connection = self._connect_wifi()
+            self.transport, self.label = "wifi", "Wi-Fi"
+            return connection
+        except secure.SecureError:
+            raise
+        except Exception as wifi_error:
+            from . import ble
+            if self._ble_connect is None and ble.available():
+                raise ConnectionError(f"Wi-Fi : {wifi_error} ; Bluetooth : {ble.available()}") from None
+            try:
+                connection = self._connect_ble()
+            except secure.SecureError:
+                raise
+            except Exception as ble_error:
+                raise ConnectionError(f"Wi-Fi : {wifi_error} ; Bluetooth : {ble_error}") from None
+            self.transport, self.label = "ble", "Bluetooth"
+            return connection
+
+    def _connect_wifi(self) -> PeerConnection:
         host, port = self._find()
         sock = socket.create_connection((host, port), timeout=5.0)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)

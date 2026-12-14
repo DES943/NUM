@@ -270,6 +270,7 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_piState.valid = false;
   m_listError[0] = 0;
   m_listKeep[0] = 0;
+  m_linkAfterConnect = false;
   m_target[0] = 0;
   m_input[0] = 0;
   m_message[0] = 0;
@@ -754,6 +755,7 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
       }
       if (event == Ion::Events::Back) {
         wipeInput();
+        m_linkAfterConnect = false;
         if (m_mode == Mode::Code) {
           sendSimple(k_reqUnlink);   // appairage abandonné
           m_waitingFor = 0;
@@ -977,8 +979,11 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
         setMode(Mode::Code);
         break;
       }
-      if (status == ResultStatus::PasswordNeeded && request == k_reqConnect) {
-        // Profil du Pi absent ou refusé : saisie, avec la raison du Pi
+      if (status == ResultStatus::PasswordNeeded && (request == k_reqConnect || request == k_reqLink)) {
+        /* Profil du Pi absent ou refusé : saisie, avec la raison du Pi.
+         * RELIER vers le réseau NUM-xxxx d'un module : une fois le réseau
+         * rejoint, la liaison repart toute seule (point 13) */
+        m_linkAfterConnect = request == k_reqLink;
         strlcpy(m_message, text, sizeof(m_message));
         m_targetSecured = true;
         wipeInput();
@@ -988,6 +993,18 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
       }
       if (request == k_reqStatus || request == k_reqCode || request == k_reqPiState) {
         break;                   // pi-sim trop ancien pour l'état du Pi : l'écran le dit
+      }
+      if (request == k_reqConnect && m_linkAfterConnect) {
+        m_linkAfterConnect = false;
+        if (status == ResultStatus::Ok) {
+          uint8_t buffer[k_maxMessage];
+          size_t relink = EncodeNamed(buffer, sizeof(buffer), k_reqLink, m_target, false);
+          if (send(buffer, relink, k_longTimeoutMs)) {
+            strlcpy(m_message, text, sizeof(m_message));
+            setMode(Mode::Busy);
+          }
+          break;
+        }
       }
       if (status == ResultStatus::Ok && request == k_reqLink) {
         strlcat(text, "\n\n", sizeof(text));
@@ -1464,7 +1481,9 @@ void WirelessController::renderList() {
     if (m_listKind == ListKind::Audio) {
       icon = Icon::Headphones;
     } else if (m_listKind == ListKind::Modules) {
-      icon = (entry.flags & k_entryBluetooth) ? Icon::Bluetooth : Icon::Board;
+      // Module à portée : en Wi-Fi (même réseau), son réseau NUM-xxxx visible, ou en Bluetooth
+      icon = (entry.flags & k_entryBluetooth) ? Icon::Bluetooth
+           : ((entry.flags & k_entryNetwork) ? Icon::Wifi : Icon::Board);
     } else if (m_listKind == ListKind::Known) {
       icon = Icon::Forget;
     }

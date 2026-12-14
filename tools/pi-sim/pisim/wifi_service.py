@@ -67,6 +67,10 @@ MODE_NONE, MODE_CLIENT, MODE_AP, MODE_UNAVAILABLE = 0, 1, 2, 3
 LIST_NETWORKS, LIST_KNOWN, LIST_MODULES, LIST_AUDIO = 0, 1, 2, 3
 AUDIO_FLAG_CONNECTED, AUDIO_FLAG_AVAILABLE, AUDIO_FLAG_SIMULATED = 1, 2, 4
 ENTRY_SECURED, ENTRY_ACTIVE, ENTRY_KNOWN, ENTRY_BLUETOOTH = 1, 2, 4, 8
+ENTRY_NETWORK = 16       # module : seul son réseau NUM-xxxx est visible (le rejoindre, puis se relier)
+MODULE_SSID_PREFIX = "NUM-"
+BUSY_PERIOD_S = 30.0     # liaison entre modules : « num-wifi occupe » (ni gardien ni point d'accès de secours)
+NETWORK_FIND_S = 12.0    # réseau d'un module rejoint : le temps de le trouver en mDNS
 STATUS_FLAG_WIFI_CONTROL, STATUS_FLAG_BLUETOOTH, STATUS_FLAG_LINKED, STATUS_FLAG_PEER = 1, 2, 4, 8
 STATUS_FLAG_POWER = 0x10            # REDÉMARRER et ÉTEINDRE acceptés (calculatrice en USB sur ce Pi)
 STATUS_FLAG_WIFI_STUCK = 0x20       # le gardien voit le Wi-Fi bloqué (docs/sans-fil.md §5.1)
@@ -208,6 +212,9 @@ class SystemWifi:
     def stop(self):
         return self._run("arreter", timeout=30)
 
+    def busy(self):
+        return self._run("occupe", timeout=10)
+
     def restart(self):
         return self._run("redemarrer-wifi", timeout=240)
 
@@ -287,6 +294,10 @@ class SimulatedWifi:
         self.mode = "point d'accès"
         return {"mode": self.mode, "reseau": self.name, "mot_de_passe": self.password, "adresse": "10.42.0.1"}
 
+    def busy(self):
+        self.busy_calls = getattr(self, "busy_calls", 0) + 1
+        return {"occupe": True}
+
     def stop(self):
         was = self.mode == "point d'accès"
         self.mode = "client" if self.known_networks else "aucun"
@@ -344,6 +355,8 @@ class WirelessService:
         self.bluetooth = bluetooth          # objet avec .active, .start(), .stop() (ble.BluetoothSwitch)
         self.bridge = None
         self.modules = {}                   # nom -> wireless.Found (dernière recherche)
+        self.module_networks = {}           # nom -> signal : réseau NUM-xxxx visible d'un module (point 13)
+        self._busy_at = 0.0
         self.modules_seen_at = None         # quand (time.monotonic) ; « module à portée » dans MODULE
         self._names = {}                    # nom affiché (NFKD) -> vrai nom (réseau ou module)
         self._outbox = queue.Queue()        # réponses prêtes (fil -> boucle principale)
@@ -368,7 +381,15 @@ class WirelessService:
                 self._close_bridge()
             elif self.bridge.connected and not getattr(self.bridge, "reported", False):
                 self.bridge.reported = True
-                self._reply(encode_result(REQ_LINK, RESULT_OK, f"relié à « {self.bridge.peer_name} »"))
+                self._remember_link(self.bridge.peer_name, True)
+                if not getattr(self.bridge, "resumed", False):
+                    self._reply(encode_result(REQ_LINK, RESULT_OK, f"relié à « {self.bridge.peer_name} »"))
+            if self.bridge is not None and self.wifi is not None and hasattr(self.wifi, "busy") \
+                    and time.monotonic() - self._busy_at >= BUSY_PERIOD_S:
+                # Liaison entre modules : le point d'accès de secours et le
+                # gardien attendent (point 12)
+                self._busy_at = time.monotonic()
+                threading.Thread(target=self._mark_busy, daemon=True, name="sans-fil : occupé").start()
         if self.halting is not None and self._outbox.empty() and not self._pending \
                 and time.monotonic() >= self.halting[1]:
             self._halt(self.halting[0])
@@ -727,6 +748,18 @@ class WirelessService:
                 self.ble_modules = {n for n in scan(3.0) if n not in self.modules and n != self.store.name}
             except Exception as error:      # bleak absent, adaptateur occupé
                 self._log(f"sans-fil : recherche Bluetooth impossible ({error})")
+        # Réseaux NUM-xxxx visibles (un module qui partage son réseau, hors de
+        # notre réseau) : un clic le rejoint, puis relie (point 13)
+        self.module_networks = {}
+        if self.wifi is not None:
+            try:
+                for n in self.wifi.scan():
+                    ssid = n.get("ssid", "")
+                    if (ssid.startswith(MODULE_SSID_PREFIX) and len(ssid) == 8 and ssid != self.store.name
+                            and ssid not in self.modules and ssid not in self.ble_modules and not n.get("actif")):
+                        self.module_networks[ssid] = n.get("signal")
+            except WifiError:
+                pass                        # en point d'accès : pas de recherche, mDNS et Bluetooth suffisent
         known_names = {name for _, name, _ in self.store.pairs()}
         linked = self.bridge.peer_name if self.bridge is not None and self.bridge.connected else None
         for name, f in self.modules.items():
@@ -735,7 +768,12 @@ class WirelessService:
         for name in sorted(self.ble_modules)[:MAX_ENTRIES - len(self.modules)]:
             flags = ENTRY_BLUETOOTH | (ENTRY_KNOWN if name in known_names else 0) | (ENTRY_ACTIVE if name == linked else 0)
             self._reply(encode_entry(LIST_MODULES, self._shown(name), None, flags))
-        self._reply(encode_end(LIST_MODULES, len(self.modules) + len(self.ble_modules)))
+        room = MAX_ENTRIES - len(self.modules) - len(self.ble_modules)
+        for name in sorted(self.module_networks, key=lambda n: -(self.module_networks[n] or 0))[:max(0, room)]:
+            flags = ENTRY_NETWORK | (ENTRY_KNOWN if name in known_names else 0)
+            self._reply(encode_entry(LIST_MODULES, self._shown(name), self.module_networks[name], flags))
+        self._reply(encode_end(LIST_MODULES, len(self.modules) + len(self.ble_modules)
+                               + min(len(self.module_networks), max(0, room))))
 
     def _link(self, body):
         if not body:
@@ -744,16 +782,56 @@ class WirelessService:
         bluetooth = bool(body[0] & 1)
         (name,) = split_strings(body[1:], 1)
         name = self._real(name)
-        found = None if bluetooth else self.modules.get(name)
-        if found is None and not bluetooth:
-            self._reply(encode_result(REQ_LINK, RESULT_ERROR, f"« {name} » introuvable : relancer la recherche"))
-            return
         if self.relay is None:
             self._reply(encode_result(REQ_LINK, RESULT_ERROR, "relais sans fil arrêté (--sans-fil)"))
             return
+        found = None if bluetooth else self.modules.get(name)
+        if found is None and not bluetooth:
+            if name in self.module_networks:
+                # Seul son réseau est visible : le rejoindre, puis relier (lent : dans un fil)
+                threading.Thread(target=self._guarded, args=(REQ_LINK, self._link_via_network, name.encode()),
+                                 daemon=True, name="sans-fil : réseau du module").start()
+                return
+            self._reply(encode_result(REQ_LINK, RESULT_ERROR, f"« {name} » introuvable : relancer la recherche"))
+            return
+        self._start_bridge(name, found, bluetooth)
+
+    def _link_via_network(self, body):
+        """Point 13 : rejoindre le réseau NUM-xxxx du module (profil connu :
+        sans rien demander ; sinon le mot de passe affiché sur sa
+        calculatrice), le trouver en mDNS, puis relier."""
+        from . import wireless
+        name = body.decode("utf-8")
+        self._reply(encode_result(REQ_LINK, RESULT_PENDING, f"connexion au réseau de « {name} »…"))
+        try:
+            self._need_wifi().connect(name, "")
+        except WifiError as error:
+            if error.need_password:
+                # Court (deux lignes à l'écran), sans « » (absents des polices)
+                self._reply(encode_result(REQ_LINK, RESULT_PASSWORD,
+                                          "Tapez le mot de passe affiché sur l'autre calculatrice (Partager le réseau)."))
+                return
+            raise
+        self._log(f"sans-fil : réseau du module « {name} » rejoint")
+        self._reply(encode_result(REQ_LINK, RESULT_PENDING, f"réseau de « {name} » rejoint, recherche du module…"))
+        discover = self._discover or (lambda timeout: wireless.discover(timeout))
+        end = time.monotonic() + NETWORK_FIND_S
+        found = None
+        while found is None and time.monotonic() < end:
+            found = next((f for f in discover(2.5) if f.name == name), None)
+        if found is None:
+            raise WifiError(f"réseau de « {name} » rejoint, mais le module ne répond pas (pi-sim arrêté sur ce module ?)")
+        self.modules[name] = found
+        self._start_bridge(name, found, False)
+
+    def _start_bridge(self, name, found, bluetooth, resumed=False):
+        """Pont vers le module name. Déjà appairé : plus jamais de code, et
+        transport « auto » (Wi-Fi si joignable, sinon Bluetooth, reconnexion
+        automatique ; point 10). Sinon : appairage avec le code affiché chez
+        l'autre."""
         self._close_bridge()
         ident = found.ident if found is not None else None
-        if ident is None and bluetooth:
+        if ident is None:
             ident = next((i for i, n, _ in self.store.pairs() if n == name), None)
         paired = ident is not None and self.store.key_for(ident) is not None
         pair_code = None
@@ -773,10 +851,38 @@ class WirelessService:
             from .bridge import Bridge
             make = Bridge
         target = (found.host, found.port) if found is not None else None
-        options = {"ble_name": name} if bluetooth else {}
+        transport = "auto" if paired else ("ble" if bluetooth else "wifi")
+        options = {"ble_name": name} if bluetooth or paired else {}
         self.bridge = make(self.relay, self.store, target=target, want_id=ident, pair_code=pair_code,
-                           transport="ble" if bluetooth else "wifi", log=self._log, **options)
-        self._reply(encode_result(REQ_LINK, RESULT_PENDING, f"connexion à « {name} »…"))
+                           transport=transport, log=self._log, **options)
+        if resumed:
+            self.bridge.resumed = True
+        else:
+            self._reply(encode_result(REQ_LINK, RESULT_PENDING, f"connexion à « {name} »…"))
+
+    def resume_link(self) -> bool:
+        """Au démarrage de pi-sim : le module relié au moment de l'arrêt (et
+        pas délié depuis) est relié de nouveau, en Wi-Fi ou en Bluetooth
+        (point 10). False s'il n'y en a pas."""
+        if self.relay is None or self.bridge is not None:
+            return False
+        for ident, name, entry in self.store.pairs():
+            if entry.get("relie") and self.store.key_for(ident) is not None:
+                self._log(f"sans-fil : reconnexion automatique à « {name} » (relié avant l'arrêt)")
+                self._start_bridge(name, None, False, resumed=True)
+                return True
+        return False
+
+    def _remember_link(self, name, linked):
+        for ident, known, _ in self.store.pairs():
+            if name is None or known == name:
+                self.store.note(ident, relie=linked)
+
+    def _mark_busy(self):
+        try:
+            self.wifi.busy()
+        except WifiError as error:
+            self._log(f"sans-fil : num-wifi occupe : {error}")
 
     def _code_typed(self, body):
         code = body[:4].decode("ascii", errors="ignore")
@@ -790,6 +896,7 @@ class WirelessService:
 
     def _unlink(self, body):
         was = self.bridge is not None
+        self._remember_link(None, False)    # délié exprès : pas de reconnexion au démarrage
         self._close_bridge()
         self._reply(encode_result(REQ_UNLINK, RESULT_OK, "module délié" if was else "aucun module relié"))
         self._reply(self.status_payload())

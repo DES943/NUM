@@ -34,6 +34,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import subprocess
@@ -1113,21 +1114,75 @@ def _status():
             "signal": signal, "interface": interface}
 
 
-def auto(wait_s=45):
+MODULE_SSID = re.compile(r"^NUM-[0-9A-F]{4}$")
+AUTO_JITTER_S = 8.0       # deux Pi allumés ensemble ne créent pas leur réseau au même instant
+
+
+def choose_role(own_name, networks, known_ssids):
+    """Rôle au démarrage sans réseau connu joint (point 12), pur : un seul
+    module héberge, l'autre le rejoint. networks : scan [{ssid, signal}] ;
+    known_ssids : réseaux dont le Pi a un profil.
+    -> ("rejoindre", ssid) : le réseau d'un autre module, déjà connu (le
+       plus fort), plutôt que d'en créer un second ;
+       ("attendre", ssid) : un réseau connu (box…) est visible : il va être
+       joint, ne pas le quitter pour un point d'accès ;
+       ("heberger", None) sinon."""
+    visible = [n for n in networks if n.get("ssid") and n["ssid"] != own_name]
+    modules = sorted((n for n in visible if MODULE_SSID.match(n["ssid"]) and n["ssid"] in known_ssids),
+                     key=lambda n: -(n.get("signal") or 0))
+    if modules:
+        return "rejoindre", modules[0]["ssid"]
+    for n in visible:
+        if n["ssid"] in known_ssids:
+            return "attendre", n["ssid"]
+    return "heberger", None
+
+
+def auto(wait_s=45, sleep=time.sleep, jitter=None):
     """Au démarrage (service num-wifi-secours) : point d'accès si aucun
-    réseau connu n'est joint en wait_s secondes."""
+    réseau connu n'est joint en wait_s secondes. Jamais pendant une liaison
+    entre modules ni une action de l'utilisateur (« num-wifi occupe »,
+    connecter, créer : journal du 14 décembre, le Pi quittait NUM-061C 11 s
+    après l'avoir rejoint pour lancer son propre réseau) ; un réseau de
+    module déjà connu est rejoint au lieu d'en créer un second."""
     try:
         dedupe_profiles()
     except WifiError:
         pass
     end = time.monotonic() + wait_s
-    while time.monotonic() < end:
+    while True:
+        state = status()
+        if state["mode"] in ("client", "point d'accès"):
+            return {"mode": state["mode"], "reseau": state.get("reseau"), "secours": False}
+        if time.monotonic() >= end:
+            break
+        sleep(3)
+    if recent_action():
+        return {"mode": state["mode"], "secours": False, "raison": "liaison ou action en cours"}
+    sleep(random.uniform(0, AUTO_JITTER_S) if jitter is None else jitter)
+    try:
+        networks = scan()
+    except WifiError:
+        networks = []
+    known_ssids = {p["ssid"] for p in wifi_profiles()}
+    role, ssid = choose_role(unique_name(), networks, known_ssids)
+    if role == "rejoindre":
+        try:
+            result = connect(ssid, "")
+            result["secours"] = False
+            result["role"] = "invité"
+            return result
+        except WifiError:
+            pass
+    elif role == "attendre":
         state = status()
         if state["mode"] == "client":
             return {"mode": "client", "reseau": state["reseau"], "secours": False}
-        time.sleep(3)
+    if recent_action() or status()["mode"] in ("client", "point d'accès"):
+        return {"mode": status()["mode"], "secours": False, "raison": "réseau rejoint pendant la recherche"}
     result = create(keep=True)
     result["secours"] = True
+    result["role"] = "hôte"
     return result
 
 
@@ -1248,6 +1303,7 @@ def build_parser():
     sub.add_parser("etat", help="mode, réseau, adresse")
     sub.add_parser("connus", help="réseaux mémorisés")
     sub.add_parser("nettoyer", help="un seul profil par réseau : supprime les doublons")
+    sub.add_parser("occupe", help="liaison entre modules en cours : ni gardien ni point d'accès de secours (2 min)")
     sub.add_parser("nom", help="nom unique du Pi")
     sub.add_parser("diagnostic", help="point d'accès : pays, canal, sécurité, journal")
     sub.add_parser("sante", help="interface, radio, erreurs du pilote, réseaux vus")
@@ -1295,6 +1351,9 @@ def main(argv=None):
             result = {"nom": unique_name()}
         elif args.command == "connus":
             result = known()
+        elif args.command == "occupe":
+            touch_action_stamp()
+            result = {"occupe": True}
         elif args.command == "nettoyer":
             result = {"supprimes": dedupe_profiles()}
         elif args.command == "diagnostic":

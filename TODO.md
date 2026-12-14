@@ -81,6 +81,11 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Liste des Wi-Fi** (14) — fait, à reflasher : rafraîchie toutes les 2 s, « Actualiser », message clair pendant que le Pi partage son réseau.
 - [x] **Pastille de Discussion** (15) — fait, à reflasher : verte aussi quand le Pi branché annonce un pair (pont Wi-Fi ou Bluetooth vers un autre module) ; testé avec deux Pi virtuels reliés.
 - [x] **Un profil par réseau** (18) — fait : doublons supprimés (`num-wifi nettoyer`, et à chaque connexion) ; à vérifier sur le Pi : `nmcli connection` ne doit plus montrer qu'un NUM-061C.
+- [x] **Appairage une fois, reconnexion auto** (10) — fait, testé avec Pi virtuels et radio simulée : module appairé relié en Wi-Fi sinon Bluetooth, sans code ; liaison refaite au démarrage ; Mac `--link sans-fil`.
+- [x] **Rôles entre modules** (12, 19) — fait : `num-wifi auto` rejoint un réseau de module connu au lieu d'en créer un second ; jamais de point d'accès de secours pendant une liaison (`num-wifi occupe`) ni après une action. À vérifier avec deux Pi allumés ensemble.
+- [x] **Modules à proximité** (13) — fait, à reflasher : mDNS, réseaux NUM-xxxx visibles et Bluetooth dans une liste ; un clic rejoint le réseau si besoin puis relie.
+- [x] **Parcours sans fil** (16) — proposé et fait (`docs/sans-fil.md` §6.1).
+- [x] **BLE Pi ↔ Pi** (22) — fait : start_notify réessayé, cause claire ; à refaire en vrai.
 - [x] **Heure du Pi supprimée** (24) — fait, à reflasher.
 
 ### P10 — À faire plus tard (retours de tests de 688549e57)

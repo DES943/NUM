@@ -58,6 +58,7 @@ constexpr uint8_t k_entrySecured = 1;
 constexpr uint8_t k_entryActive = 2;
 constexpr uint8_t k_entryKnown = 4;
 constexpr uint8_t k_entryBluetooth = 8;   // module vu en Bluetooth seulement
+constexpr uint8_t k_entryNetwork = 16;    // module : seulement son réseau NUM-xxxx est visible (le rejoindre d'abord)
 constexpr uint8_t k_statusWifiControl = 1;
 constexpr uint8_t k_statusBluetooth = 2;
 constexpr uint8_t k_statusLinked = 4;

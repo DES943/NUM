@@ -512,6 +512,51 @@ calculatrice A ─USB─ Pi A (relais habituel) ══Wi-Fi ou BLE══ Pi B (p
   calculatrice ; il se relie au vrai Pi exactement comme un second Pi
   (commandes : docs/pi.md §8).
 
+### 6.1 Parcours idéal (points 10, 12, 13, 16 du 14 décembre)
+
+Avant : choisir le Wi-Fi ou le Bluetooth soi-même, créer un réseau d'un
+côté, retaper un mot de passe qui changeait à chaque création, rejoindre
+de l'autre, puis relier ; un code à chaque nouvelle liaison ou presque, et
+les deux Pi se disputaient le point d'accès. Maintenant :
+
+1. **Première fois** (deux camarades, A et B) : sur B, Connexions > Se
+   connecter à un module. La liste réunit tout ce qui est à portée, une
+   ligne par module : même réseau Wi-Fi (mDNS, icône du Pi), réseau
+   `NUM-xxxx` partagé par l'autre (icône Wi-Fi et signal), ou Bluetooth
+   (icône Bluetooth) ; « appairé » à droite s'il est déjà connu, et une
+   ligne « Actualiser ». Un clic :
+   - module sur le même réseau ou en Bluetooth : appairage avec le code à
+     4 chiffres affiché sur la calculatrice de A ;
+   - seul le réseau `NUM-A` est visible : le Pi de B le rejoint (la
+     première fois, B tape le mot de passe affiché chez A, Connexions >
+     Partager le réseau du module), trouve A en mDNS et relie, sans autre
+     action (`_link_via_network`).
+2. **Ensuite, plus jamais de code ni de mot de passe** : la clé
+   d'appairage est gardée par les deux Pi, le profil du réseau `NUM-A`
+   aussi (un seul par SSID), et le réseau de A garde toujours le même mot
+   de passe. Un module appairé se relie en **auto** : Wi-Fi s'il est
+   joignable, sinon Bluetooth, à chaque essai (`WifiClientLink(transport=
+   "auto")` ; Mac : `--link sans-fil`). Une liaison perdue se refait toute
+   seule ; un module relié quand le Pi s'arrête est relié de nouveau au
+   démarrage (`relie` dans `sans-fil.json`), sauf après « Délier ».
+3. **Rôles** : un seul module héberge. Celui qui partage déjà son réseau le
+   garde ; l'autre le rejoint. Au démarrage sans réseau connu, `num-wifi
+   auto` rejoint le réseau d'un module déjà connu plutôt que d'en créer un
+   second (`choose_role`), attend un réseau connu visible (box), et tire un
+   délai de 0 à 8 s avant de créer le sien (deux Pi allumés ensemble). Le
+   point d'accès de secours ne démarre **jamais** pendant une liaison entre
+   modules (pi-sim fait `num-wifi occupe` toutes les 30 s tant qu'un pont
+   existe) ni dans les 2 min qui suivent une action de l'utilisateur.
+4. **Ce qu'on voit** : l'icône de connexion à côté de la batterie (pair
+   relié, Wi-Fi ou Bluetooth), une notification « NUM-A est relié » ou
+   « est parti », la pastille verte dans Discussion.
+
+Bluetooth entre deux Pi : `start_notify` est réessayé 3 fois (8, 12, 16 s,
+pause croissante) ; après le dernier échec, une cause claire (« a accepté
+la connexion Bluetooth mais n'ouvre pas ses notifications… ») au lieu
+d'une trace, et le fil de connexion ne meurt plus sur une erreur bleak
+(point 22).
+
 ## 7. Préparation d'Internet : le service « requête » (non codé)
 
 - **Port 5, canal 1** (fiable : réponses de quelques Ko). Ports 0 à 15 :

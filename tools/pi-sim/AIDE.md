@@ -352,8 +352,12 @@ pisim bench --link wifi
 pisim send essai.py --link wifi
 pisim pair --bluetooth
 pisim bench --link ble
+pisim bench --link sans-fil
 pisim scan --bluetooth
 ```
+
+`--link sans-fil` : Wi-Fi si le Pi y est joignable, sinon Bluetooth, à
+chaque essai, et reconnexion automatique (Pi déjà appairé : jamais de code).
 
 `pisim scan --bluetooth` liste les appareils Bluetooth que le Mac voit,
 avec leurs UUID annoncés (« NUM Link » devant un Pi qui annonce le

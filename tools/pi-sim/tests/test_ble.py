@@ -679,3 +679,41 @@ def test_tidy_keeps_the_most_recent_pair_of_a_name(tmp_path):
     gone = store.tidy()
     assert gone == [((b"\x01" * 16).hex(), "NUM-5B12")]
     assert sorted(name for _, name, _ in store.pairs()) == ["NUM-5B12", "NUM-AAAA"]
+
+
+def test_auto_transport_falls_back_to_bluetooth_without_a_code(setup):
+    """Point 10 : appairé une fois ; ensuite « auto » prend le Wi-Fi s'il
+    trouve le Pi, sinon le Bluetooth, sans redemander de code."""
+    _pair(setup)
+    setup.mac_link.close()
+    setup.until(lambda: setup.relay.peer is None and setup.pi_session.connected)
+    setup.mac_session = Session(lambda d: setup.mac_link.send(d), lambda: setup.mac_link.close_client(),
+                                log=setup.log.append, hello=Hello(name="Mac-test (Wi-Fi)"))
+    # Wi-Fi injoignable (adresse fermée) : Bluetooth
+    setup.mac_link = wireless.WifiClientLink(setup.mac_session, setup.mac_store, log=setup.log.append,
+                                             retry_s=0.2, transport="auto", target=("127.0.0.1", 1),
+                                             ble_connect=setup.radio.connect)
+    assert setup.mac_link.label == "Wi-Fi ou Bluetooth"
+    setup.until(lambda: setup.mac_session.connected)
+    assert setup.mac_link.transport == "ble" and setup.mac_link.label == "Bluetooth"
+    assert setup.mac_session.send_chat("auto")
+    setup.until(lambda: "auto" in setup.calc.chat)
+
+
+def test_start_notify_retried_then_clear_cause():
+    """Point 22 : start_notify expiré entre deux Pi (journal du 14 décembre)."""
+    calls, logs, pauses = [], [], []
+
+    def run(coroutine, timeout):
+        calls.append(timeout)
+        if len(calls) < 3:
+            raise TimeoutError()
+    assert ble.start_notify_with_retry(run, lambda: None, log=logs.append, peer="NUM-061C",
+                                       sleep=pauses.append) == 3
+    assert calls == list(ble.NOTIFY_START_TIMEOUT_S) and len(logs) == 2 and pauses == [1.0, 2.0]
+
+    def never(coroutine, timeout):
+        raise TimeoutError()
+    with pytest.raises(ConnectionError) as error:
+        ble.start_notify_with_retry(never, lambda: None, log=logs.append, peer="NUM-061C", sleep=lambda s: None)
+    assert "NUM-061C" in str(error.value) and "notifications" in str(error.value) and "3 essais" in str(error.value)

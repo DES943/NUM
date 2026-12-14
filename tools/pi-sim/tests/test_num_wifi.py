@@ -551,3 +551,43 @@ def test_sound_starts_only_bluealsa_and_stops_both():
     calls.clear()
     num_wifi.sound("arret", run=run)
     assert ["systemctl", "stop", "bluealsa"] in calls and ["systemctl", "stop", "bluealsa-aplay"] in calls
+
+
+def test_choose_role_one_host_only():
+    """Point 12 : un réseau de module déjà connu est rejoint plutôt que d'en
+    créer un second ; un réseau connu visible (box) est attendu."""
+    choose = num_wifi.choose_role
+    assert choose("NUM-5B12", [], set()) == ("heberger", None)
+    assert choose("NUM-5B12", [{"ssid": "NUM-061C", "signal": 40}], set()) == ("heberger", None)   # inconnu
+    assert choose("NUM-5B12", [{"ssid": "NUM-061C", "signal": 40}, {"ssid": "NUM-0F0F", "signal": 80}],
+                  {"NUM-061C", "NUM-0F0F"}) == ("rejoindre", "NUM-0F0F")
+    assert choose("NUM-5B12", [{"ssid": "NUM-5B12", "signal": 99}], {"NUM-5B12"}) == ("heberger", None)
+    assert choose("NUM-5B12", [{"ssid": "Box", "signal": 60}], {"Box"}) == ("attendre", "Box")
+
+
+def test_auto_joins_a_known_module_network_and_never_hosts_while_busy(nm, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(num_wifi.time, "monotonic", lambda: clock[0])
+
+    def sleep(s):
+        clock[0] += s
+    # Liaison entre modules en cours (num-wifi occupe) : pas de point d'accès
+    num_wifi.touch_action_stamp()
+    result = num_wifi.auto(wait_s=6, sleep=sleep, jitter=0)
+    assert result["secours"] is False and "en cours" in result["raison"]
+    assert not any(p["mode"] == "ap" for p in nm.profiles.values())
+    # Plus occupé ; le réseau de l'autre module est connu et visible : rejoint
+    os.utime(num_wifi.ACTION_STAMP, (0, 0))
+    nm.visible["NUM-061C"] = "WPA2"
+    nm.passwords["NUM-061C"] = "mot-de-passe-1"
+    nm.add("NUM-061C", "NUM-061C", psk="mot-de-passe-1")
+    result = num_wifi.auto(wait_s=6, sleep=sleep, jitter=0)
+    assert result["role"] == "invité" and result["mode"] == "client"
+    assert not any(p["mode"] == "ap" for p in nm.profiles.values())
+
+
+def test_auto_hosts_when_nothing_known_is_visible(nm, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(num_wifi.time, "monotonic", lambda: clock[0])
+    result = num_wifi.auto(wait_s=6, sleep=lambda s: clock.__setitem__(0, clock[0] + s), jitter=0)
+    assert result["secours"] is True and result["role"] == "hôte"
