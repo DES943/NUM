@@ -55,6 +55,13 @@ CLASSIC_AUDIO_UUIDS = ("0000110a", "0000110b", "0000110c", "0000110d", "0000110e
 DEFAULT_NOTIFY = 182        # MTU 185 de macOS, si le Mac n'en dit rien
 NOTIFY_TIMEOUT_S = 5.0
 NOTIFY_QUEUE = 64           # paquets confiés à la boucle Bluetooth, pas encore notifiés (~11 Ko)
+# Point 28 : avec writer=True, PacketPipe groupe le flux dans des paquets
+# pleins depuis un fil à lui. Avant, chaque enregistrement chiffré (crédit,
+# PING, écho du canal 3 de 40 octets) partait dans son propre paquet, et le
+# Mac attendait la fin de chaque écriture GATT avant de rendre la main à la
+# boucle de la session : ~30 Ko/s vers la calculatrice.
+PIPE_OUT_LIMIT = 32 * 1024  # octets en attente d'envoi au plus (au-delà, sendall attend)
+PIPE_DRAIN_S = 0.5          # fermeture : temps laissé pour vider la file
 # Annonce BLE classique : 31 octets. Drapeaux (3) + UUID 128 bits du service
 # (18) + nom (2 + longueur) : un nom de plus de 8 caractères ne tient plus et
 # BlueZ le coupe ou l'envoie dans la réponse au scan
@@ -69,7 +76,7 @@ class PacketPipe:
     secure.SocketPipe, close. send_packet(bytes) envoie un paquet entier
     (en-tête compris) et bloque tant que la radio ne suit pas."""
 
-    def __init__(self, send_packet, packet_size: int, on_close=None):
+    def __init__(self, send_packet, packet_size: int, on_close=None, writer=False):
         self._send_packet = send_packet
         self.packet_size = max(MIN_PACKET, packet_size)
         self._on_close = on_close
@@ -79,16 +86,88 @@ class PacketPipe:
         self.closed = False
         self.remote_closed = False
         self.bytes_in = self.bytes_out = 0
+        self.packets_out = 0
+        # Fil d'écriture (writer=True) : file d'octets, paquets pleins
+        self._out = bytearray()
+        self._out_cond = threading.Condition()
+        self._writing = False
+        self._write_error = None
+        self._writer = None
+        if writer:
+            self._writer = threading.Thread(target=self._write_loop, daemon=True, name="Bluetooth : envoi")
+            self._writer.start()
 
     # Interface de secure.Channel
     def sendall(self, data: bytes) -> None:
+        if self._writer is not None:
+            self._queue(bytes(data))
+            return
         step = self.packet_size - 1
         view = memoryview(bytes(data))
         for start in range(0, len(view), step):
             if self.closed or self.remote_closed:
                 raise ConnectionError("liaison Bluetooth fermée")
             self._send_packet(bytes([PKT_DATA]) + bytes(view[start:start + step]))
+            self.packets_out += 1
         self.bytes_out += len(data)
+
+    def _queue(self, data: bytes) -> None:
+        deadline = time.monotonic() + NOTIFY_TIMEOUT_S
+        with self._out_cond:
+            while True:
+                if self._write_error is not None or self.closed or self.remote_closed:
+                    raise ConnectionError(f"liaison Bluetooth fermée{self._error_text()}")
+                if len(self._out) < PIPE_OUT_LIMIT:
+                    break
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    raise ConnectionError("Bluetooth : la radio n'envoie plus rien")
+                self._out_cond.wait(wait)
+            self._out += data
+            self.bytes_out += len(data)
+            self._out_cond.notify_all()
+
+    def _error_text(self) -> str:
+        return f" ({self._write_error})" if self._write_error is not None else ""
+
+    def _write_loop(self) -> None:
+        """Envoie la file par paquets aussi pleins que possible : pendant
+        qu'un paquet part, les enregistrements suivants s'accumulent."""
+        step = self.packet_size - 1
+        while True:
+            with self._out_cond:
+                while not self._out and not self.closed and not self.remote_closed:
+                    self._out_cond.wait()
+                if not self._out or self.remote_closed:
+                    self._writing = False
+                    self._out_cond.notify_all()
+                    return
+                chunk = bytes(self._out[:step])
+                del self._out[:step]
+                self._writing = True
+                self._out_cond.notify_all()
+            try:
+                self._send_packet(bytes([PKT_DATA]) + chunk)
+                self.packets_out += 1
+            except Exception as error:
+                with self._out_cond:
+                    self._write_error = error
+                    self._writing = False
+                    self._out_cond.notify_all()
+                self.lost()
+                return
+            with self._out_cond:
+                self._writing = False
+                self._out_cond.notify_all()
+
+    def _drain(self) -> None:
+        deadline = time.monotonic() + PIPE_DRAIN_S
+        with self._out_cond:
+            while (self._out or self._writing) and self._write_error is None and not self.remote_closed:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    break
+                self._out_cond.wait(wait)
 
     def recv_exact(self, count: int) -> bytes:
         deadline = None if self._timeout is None else time.monotonic() + self._timeout
@@ -125,10 +204,16 @@ class PacketPipe:
         with self._cond:
             self.remote_closed = True
             self._cond.notify_all()
+        with self._out_cond:
+            self._out_cond.notify_all()
 
     def close(self) -> None:
         if self.closed:
             return
+        if self._writer is not None:
+            self._drain()
+            with self._out_cond:
+                self._out.clear()
         if not self.remote_closed:
             try:
                 self._send_packet(bytes([PKT_CLOSE]))
@@ -137,6 +222,8 @@ class PacketPipe:
         with self._cond:
             self.closed = True
             self._cond.notify_all()
+        with self._out_cond:
+            self._out_cond.notify_all()
         if self._on_close is not None:
             self._on_close()
 
@@ -146,10 +233,12 @@ class PeripheralHub:
     chaque paquet écrit dans RX ; accept(pipe) est appelé pour chaque OUVRE
     (PeerServer y fait la poignée de main) ; notify(paquet) envoie dans TX."""
 
-    def __init__(self, notify, accept, on_idle=None):
+    def __init__(self, notify, accept, on_idle=None, writer=False):
         """on_idle() : la liaison en cours vient de se fermer (fin normale,
-        poignée de main ratée, pair muet) ; l'annonce doit être relancée."""
+        poignée de main ratée, pair muet) ; l'annonce doit être relancée.
+        writer : paquets groupés par un fil d'envoi (PacketPipe)."""
         self._notify, self._accept = notify, accept
+        self.writer = writer
         self._on_idle = on_idle or (lambda: None)
         self.pipe = None
 
@@ -160,7 +249,7 @@ class PeripheralHub:
             if self.pipe is not None:
                 self.pipe.lost()            # liaison précédente oubliée
             size = struct.unpack("<H", packet[1:3])[0] if len(packet) >= 3 else DEFAULT_NOTIFY
-            pipe = PacketPipe(self._notify, size)
+            pipe = PacketPipe(self._notify, size, writer=self.writer)
             pipe._on_close = lambda: self._closed(pipe)
             self.pipe = pipe
             self._accept(pipe)
@@ -460,7 +549,7 @@ class BlePeripheral:
         self._wake = threading.Event()
         self._stopping = False
         self._hub = PeripheralHub(self._notify, lambda pipe: accept(pipe, ("Bluetooth", 0)),
-                                  on_idle=self._relaunch_soon)
+                                  on_idle=self._relaunch_soon, writer=True)
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(NOTIFY_QUEUE)
         self._last_error = None
@@ -734,7 +823,7 @@ def connect_central(timeout=10.0, name=None, log=print):
             pass
         runner.stop()
 
-    pipe = PacketPipe(send_packet, write_size, on_close=on_close)
+    pipe = PacketPipe(send_packet, write_size, on_close=on_close, writer=True)
     holder["pipe"] = pipe
     try:
         start_notify_with_retry(runner.run, lambda: client.start_notify(TX_UUID, lambda _, data: pipe.on_packet(bytes(data))),

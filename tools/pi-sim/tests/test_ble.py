@@ -33,6 +33,45 @@ def test_packet_pipe_streams_in_small_packets():
     del a_to_b, b_to_a
 
 
+def test_packet_pipe_writer_fills_packets_without_blocking():
+    """Point 28 : avec un fil d'envoi, les petits enregistrements partent
+    groupés dans des paquets pleins, dans l'ordre, et sendall ne bloque pas
+    sur la radio ; close vide la file avant FERME."""
+    import time as _time
+    packets = []
+
+    def slow_radio(packet):
+        _time.sleep(0.002)                 # une écriture GATT prend du temps
+        packets.append(packet)
+        b.on_packet(packet)
+
+    b = ble.PacketPipe(lambda p: None, 185)
+    a = ble.PacketPipe(slow_radio, 182, writer=True)
+    records = [bytes([i % 251]) * 40 for i in range(200)]      # 200 enregistrements de 40 octets
+    begin = _time.monotonic()
+    for record in records:
+        a.sendall(record)
+    assert _time.monotonic() - begin < 0.2                       # 200 × 2 ms si chacun attendait la radio
+    assert b.recv_exact(8000) == b"".join(records)
+    data_packets = [p for p in packets if p[0] == ble.PKT_DATA]
+    assert len(data_packets) <= 8000 // 181 + 3                 # ~45 paquets pleins au lieu de 200
+    a.sendall(b"fin")
+    a.close()
+    assert packets[-1] == bytes([ble.PKT_CLOSE]) and b.recv_exact(3) == b"fin"
+    with pytest.raises(ConnectionError):
+        a.sendall(b"x")
+
+
+def test_packet_pipe_writer_reports_a_dead_radio():
+    def broken(packet):
+        raise OSError("radio partie")
+    a = ble.PacketPipe(broken, 20, writer=True)
+    a.sendall(b"bonjour")
+    a._writer.join(1.0)
+    with pytest.raises(ConnectionError, match="radio partie"):
+        a.sendall(b"encore")
+
+
 def test_packet_pipe_close_and_timeout():
     a = ble.PacketPipe(lambda p: b.on_packet(p), 20)
     b = ble.PacketPipe(lambda p: a.on_packet(p), 20)
