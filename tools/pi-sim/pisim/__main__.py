@@ -214,6 +214,7 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
                                          service=service, notify=relay.notify)
         watcher.start()
         relay.extra.append(watcher)
+        relay.wifi_report = watcher.wifi_report
 
         def module_info():
             flags, signal, peer = watcher.state()

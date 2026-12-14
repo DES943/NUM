@@ -53,6 +53,7 @@ REC_BYE = 4
 REC_FLOW = 5                # crédits actifs : fenêtre u16 (trames du canal 3) [+ tranche u16 : fenêtre en tranches d'octets]
 REC_CREDIT = 6              # Pi -> pair : u16 trames du canal 3 parties vers l'USB (ou jetées)
 REC_UDP = 7                 # chaque sens : « je sais faire UDP » (sur le port TCP de la liaison)
+REC_WIFI = 8                # Mac -> Pi : demande vide ; Pi -> Mac : JSON {borne, fixee, bascules} (banc)
 
 MAX_RECORD = 16384
 DMAGIC = b"NWD1"            # datagramme UDP (DatagramCipher)

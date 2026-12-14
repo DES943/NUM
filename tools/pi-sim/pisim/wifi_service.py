@@ -244,6 +244,8 @@ class SimulatedWifi:
         self.delay = float(os.environ.get("PISIM_WIFI_DELAI", "0.3"))
         self.stuck = False          # essais : puce bloquée (réparée par restart)
         self.powered = []           # essais : redemarrer-pi, eteindre demandés
+        self.bssid = "f4:ca:e5:00:00:01"     # borne simulée (essais : bascules)
+        self.pinned_bssid = None
 
     def status(self):
         if self.stuck:
@@ -251,8 +253,11 @@ class SimulatedWifi:
         if self.mode == "point d'accès":
             return {"mode": self.mode, "nom": self.name, "reseau": self.name, "adresse": "10.42.0.1", "clients": 0}
         if self.mode == "client":
-            return {"mode": "client", "nom": self.name, "reseau": self.network, "adresse": "192.168.1.42",
-                    "signal": 72}
+            state = {"mode": "client", "nom": self.name, "reseau": self.network, "adresse": "192.168.1.42",
+                     "signal": 72, "borne": self.bssid}
+            if self.pinned_bssid:
+                state["borne_fixee"] = self.pinned_bssid
+            return state
         return {"mode": "aucun", "nom": self.name}
 
     def scan(self):

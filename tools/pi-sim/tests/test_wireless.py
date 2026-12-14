@@ -526,3 +526,40 @@ def test_relay_sends_notifications_and_module_changes(setup):
         setup.pump()
         time.sleep(0.002)
     assert len(setup.calc.session.modules) == count
+
+
+def test_bench_asks_the_pi_access_point(setup):
+    """Point 20 : le banc demande au Pi sa borne Wi-Fi (REC_WIFI), fixée ou
+    non, et le nombre de bascules ; un Pi d'avant ne répond pas : None."""
+    from pisim import bench, presence
+    from pisim.wifi_service import SimulatedWifi
+    _pair(setup)
+    assert setup.mac_link.ask_wifi(timeout=0.3) is None        # Pi qui ne répond pas
+    wifi = SimulatedWifi("NUM-test")
+    wifi.mode, wifi.network = "client", "Box-maison"
+    watcher = presence.ModuleWatcher(wifi=wifi, relay=setup.relay)
+    watcher.refresh_slow()
+    setup.relay.wifi_report = watcher.wifi_report
+    stop = threading.Event()
+
+    def pi_loop():
+        while not stop.is_set():
+            setup.relay.poll()
+            time.sleep(0.002)
+    thread = threading.Thread(target=pi_loop, daemon=True)
+    thread.start()
+    try:
+        before = setup.mac_link.ask_wifi()
+        wifi.bssid = "f4:ca:e5:00:00:02"                       # la box fait basculer le Pi
+        watcher.refresh_slow()
+        after = setup.mac_link.ask_wifi()
+        line = bench.wifi_line(before, after)
+        assert "non fixée" in line and "1 bascule de borne" in line
+        wifi.pinned_bssid = wifi.bssid
+        watcher.refresh_slow()
+        line = bench.wifi_line(after, setup.mac_link.ask_wifi())
+        assert "fixée (f4:ca:e5:00:00:02)" in line and "0 bascule de borne" in line
+    finally:
+        stop.set()
+        thread.join()
+    assert "inconnu" in bench.wifi_line(None, None)

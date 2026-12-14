@@ -13,6 +13,7 @@ distant (Mac, autre Pi) relié en TCP chiffré (secure.py).
 - discover / Advertiser : mDNS (zeroconf, ou avahi-publish sur le Pi).
 """
 
+import json
 import os
 import queue
 import re
@@ -755,6 +756,7 @@ class RelayLink:
         self.relayed_fast = 0
         self.extra = []                     # à fermer avec le relais (ble.BluetoothSwitch)
         self.services = []                  # servis à chaque poll (wifi_service.WirelessService et son pont)
+        self.wifi_report = lambda: {}         # REC_WIFI : borne, fixee, bascules (presence.ModuleWatcher)
         # Notifications (NOTIFY) et état du module (MODULE) : envoyés par le
         # relais lui-même, même quand un pair tient la session de la calculatrice
         from .presence import Notifier
@@ -966,6 +968,8 @@ class RelayLink:
                     for frame in Decoder(LARGE_MTU).feed(data):
                         if frame.channel == Channel.FAST:
                             self._hold_fast(frame, credit=False)
+            elif kind == secure.REC_WIFI:
+                peer.send(secure.REC_WIFI, json.dumps(self.wifi_report()).encode("utf-8"))
             elif kind == secure.REC_FLOW and len(data) >= 2:
                 self._down_window, self._down_unit = parse_flow(data)
                 self._down_outstanding = 0
@@ -1236,6 +1240,8 @@ class WifiClientLink:
         self.always_active = False
         self.timeouts = 0
         self.peer_name = None
+        self.wifi_report = None              # dernière réponse REC_WIFI du Pi
+        self._wifi_answer = threading.Event()
         # Canal 3 : trames envoyées dont le Pi n'a pas encore rendu le crédit
         # (None : Pi d'avant, sans contrôle de flux)
         self.flow_window = None
@@ -1287,6 +1293,22 @@ class WifiClientLink:
         udp = ", canal 3 en UDP" if self.conn.udp_alive() else ""
         return f"Wi-Fi via « {self.conn.name} » ({self.conn.address[0]}){udp}"
 
+    def ask_wifi(self, timeout=2.0):
+        """Borne Wi-Fi du Pi (banc, point 20) : {borne, fixee, bascules},
+        ou None (Pi d'avant, sans REC_WIFI, ou pas de liaison)."""
+        connection = self.conn
+        if connection is None:
+            return None
+        self._wifi_answer.clear()
+        self.wifi_report = None
+        if not connection.send(secure.REC_WIFI):
+            return None
+        end = time.monotonic() + timeout
+        while not self._wifi_answer.is_set() and time.monotonic() < end:
+            self.poll()
+            time.sleep(0.01)
+        return self.wifi_report if self._wifi_answer.is_set() else None
+
     def close(self) -> None:
         self._stop.set()
         if self.conn is not None:
@@ -1337,6 +1359,12 @@ class WifiClientLink:
                     self.session.feed_datagram(data)
             elif kind == secure.REC_UDP:
                 connection.start_udp_client()
+            elif kind == secure.REC_WIFI:
+                try:
+                    self.wifi_report = json.loads(bytes(data).decode("utf-8"))
+                except ValueError:
+                    self.wifi_report = {}
+                self._wifi_answer.set()
             elif kind == secure.REC_CALC_UP:
                 self.calc_up = True
                 self._reopen_at = None

@@ -475,6 +475,22 @@ def batch_sweep(bench, link, log, duration: float) -> list:
     return rows
 
 
+def wifi_line(before, after) -> str:
+    """Borne Wi-Fi du Pi pendant le banc (point 20) : fixée ou non
+    (num wifi fixer-borne) et bascules entre le début et la fin."""
+    if before is None or after is None:
+        return "Wi-Fi du Pi : inconnu (pi-sim du Pi trop ancien, ou pas de réponse)"
+    if not after.get("reseau"):
+        return "Wi-Fi du Pi : pas connecté à une box (point d'accès ou Bluetooth seul)"
+    pinned = after.get("fixee")
+    where = f"borne {after.get('borne') or '?'}"
+    state = (f"fixée ({pinned})" if pinned == after.get("borne") else f"fixée sur {pinned}, autre borne utilisée") \
+        if pinned else "non fixée"
+    roams = max(0, int(after.get("bascules", 0)) - int(before.get("bascules", 0)))
+    return (f"Wi-Fi du Pi : « {after['reseau']} », {where}, {state} ; "
+            f"{roams} bascule{'s' if roams > 1 else ''} de borne pendant la mesure")
+
+
 def run(link, session, log, pings: int = 100, duration: float = 10.0,
         connect_timeout: float = 15.0, file_size: int = 32768, batches: bool = False) -> int:
     bench = Bench(link, session, log=log)
@@ -487,8 +503,10 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
         cpu, memory = process.sample()      # charge de pi-sim pendant cette partie
         log(f"  pi-sim : CPU {cpu:.0f} %, mémoire {show_mb(memory / MB if memory else None)}")
 
+    ask_wifi = getattr(link, "ask_wifi", None)     # Wi-Fi ou Bluetooth : borne du Pi (point 20)
     try:
         bench.connect(connect_timeout)
+        wifi_before = ask_wifi() if ask_wifi else None
 
         log(f"latence aller-retour (PING/PONG, {pings} essais)…")
         before = link.timeouts
@@ -565,6 +583,8 @@ def run(link, session, log, pings: int = 100, duration: float = 10.0,
                 f"lecture {count * size / loaded['down'] / 1024:.1f} Ko/s")
             timeouts(before)
         log(f"pi-sim sur tout le banc : {process.describe()}")
+        if ask_wifi:
+            log(wifi_line(wifi_before, ask_wifi()))
     except BenchError as error:
         log(f"échec : {error}")
         return 1

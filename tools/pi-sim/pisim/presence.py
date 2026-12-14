@@ -111,6 +111,7 @@ class ModuleWatcher:
         self._lock = threading.Lock()
         self._wifi_state = {}
         self._headset = None
+        self.roams = 0                    # bascules de borne vues depuis le démarrage
         self._last = {}
         self._stop = threading.Event()
         self._thread = None
@@ -144,6 +145,12 @@ class ModuleWatcher:
             except Exception:
                 headset = None
         with self._lock:
+            previous = self._wifi_state
+            if (wifi_state.get("mode") == "client" and previous.get("mode") == "client"
+                    and wifi_state.get("reseau") == previous.get("reseau")
+                    and wifi_state.get("borne") and previous.get("borne")
+                    and wifi_state.get("borne") != previous.get("borne")):
+                self.roams += 1           # bascule d'une borne à l'autre du même réseau
             self._wifi_state, self._headset = wifi_state, headset
 
     def _peer(self):
@@ -159,6 +166,16 @@ class ModuleWatcher:
         modules = getattr(self.service, "modules", None) or {}
         seen = getattr(self.service, "modules_seen_at", None)
         return bool(modules) and seen is not None and self._clock() - seen < NEARBY_S
+
+    def wifi_report(self) -> dict:
+        """REC_WIFI (banc) : borne actuelle, borne fixée (num-wifi fixer-borne)
+        et bascules comptées depuis le démarrage."""
+        with self._lock:
+            wifi_state = dict(self._wifi_state)
+        client = wifi_state.get("mode") == "client"
+        return {"reseau": wifi_state.get("reseau") if client else None,
+                "borne": wifi_state.get("borne") if client else None,
+                "fixee": wifi_state.get("borne_fixee") or None, "bascules": self.roams}
 
     def snapshot(self) -> dict:
         with self._lock:

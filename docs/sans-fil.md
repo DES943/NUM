@@ -502,6 +502,13 @@ les demandes de bascule. `sudo num wifi liberer-borne "Livebox-XXXX"`
 revient au comportement normal. Revers : loin de la borne fixée, le Pi ne
 prend plus l'autre ; à réserver à un lieu fixe (maison).
 
+Pour vérifier l'effet, `pisim bench --link wifi` (ou `ble`) se termine par
+une ligne « Wi-Fi du Pi : « Box », borne …, fixée (…) / non fixée ; N
+bascules de borne pendant la mesure ». Le Mac la demande au Pi au début et à
+la fin du banc (enregistrement `REC_WIFI` 8, réponse JSON `borne`, `fixee`,
+`bascules`) ; le Pi compte les bascules à chaque relevé de `num-wifi etat`
+(toutes les 3 s), un aller-retour plus court peut donc lui échapper.
+
 ### 5.2 Protocole d'essai radio (casque Bluetooth classique), avant le point 10
 
 À suivre avant de réessayer les AirPods. Il protège le Pi sans rien coder :
