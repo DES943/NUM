@@ -130,6 +130,17 @@ MathVariableBoxController * AppsContainer::variableBoxController() {
 }
 
 void AppsContainer::suspend(bool checkIfOnOffKeyReleased) {
+  /* NUM : éteindre cache le Labo (il faudra refaire les 3 OK et le code).
+   * Une app du Labo ouverte se ferme d'abord : on se réveille sur l'Accueil,
+   * sans l'icône du Labo. */
+  if (Labo::IsActivated()) {
+    Labo::Deactivate();
+    Labo::SetUnlocked(false);
+    if (s_activeApp != nullptr
+        && s_activeApp->snapshot()->descriptor()->homeVisibility() != App::Descriptor::HomeVisibility::Always) {
+      switchTo(appSnapshotAtIndex(0));
+    }
+  }
   resetShiftAlphaStatus();
   GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();
   // Display the prompt if it has a message to display

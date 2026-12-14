@@ -75,7 +75,7 @@ There are **no static C++ constructors on device**: the slot's `start()` (`ion/s
 
 ### Labo (`apps/labo/`, `apps/files/`)
 
-- Hidden app that holds the NUM apps. Activation: Settings > À propos, 3 OK on « Numéro de série » within 3 s (`AboutController`, `Labo::TripleTap`) creates the record `labo.sys`. Storage is in RAM, so a reset removes it.
+- Hidden app that holds the NUM apps. Activation: Settings > À propos, 3 OK on « Numéro de série » within 3 s (`AboutController`, `Labo::TripleTap`) creates the record `labo.sys`. Storage is in RAM, so a reset removes it; switching off (On/Off or auto-suspend, `AppsContainer::suspend`) also hides it and closes an open Labo app.
 - `apps/labo/logic.h` is pure and tested in `test/logic.cpp`: `TripleTap`, `CodePad`, `Lockout`, `Menu` and the visibility rules. `labo_config.h` holds `k_laboCode` ("0123") and the timings. The code is discretion, not security.
 - `apps/labo/session.cpp` is compiled with `apps/` and used by Home, the container and Settings. It provides `IsActivated`/`Activate`/`Deactivate`, `RequestMenuOnNextOpen`/`TakeMenuRequest`, `ShownOnHome` and `OpenableByShortcut`.
 - Without the module (no USB cable, `Link::CablePlugged()` in `apps/shared/link/presence.cpp`; simulator: plugged unless `NUM_USB_BRANCHE=0`), Labo shows `Mode::NoModule` « Module NUM non branché » (animated `NumIcons::DrawScene`) with only Flash and Diagnostic (`k_entriesWithoutModule`, `NeedsModule`); it switches on `USBPlug` (plug and unplug) or the 300 ms timer.
