@@ -390,11 +390,10 @@ void LaboController::updateDiagnostic(bool redraw) {
   // NUM Link : ouverte seulement dans les apps du Labo
   Append(lines[1], I18n::translate(I18n::Message::LaboLinkLabel));
   Append(lines[1], I18n::translate(Ion::USB::Link::isActive() ? I18n::Message::LaboLinkOpen : I18n::Message::LaboLinkClosed));
-  // Version : le commit de NUM, puis la base Upsilon
+  // Version de NUM et son commit, comme dans Réglages > À propos
   Append(lines[2], I18n::translate(I18n::Message::LaboVersionLabel));
+  Append(lines[2], "NUM " NUM_VERSION " (");
   Append(lines[2], Ion::patchLevel());
-  Append(lines[2], " (Upsilon ");
-  Append(lines[2], Ion::upsilonVersion());
   Append(lines[2], ")");
   // Mémoire libre (stockage des scripts et données)
   Append(lines[3], I18n::translate(I18n::Message::LaboMemoryLabel));

@@ -84,8 +84,8 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 - [x] **Plus d'écran de compte rendu** (8) — fait (`docs/captures/video-fin-retour-liste.png`) : retour direct à la liste, le BILAN part toujours en silence (num banc).
 
 **C — Labo et interface**
-- [ ] **Icônes de la barre du haut** (9)
-- [ ] **Diagnostic : version de NUM** (10)
+- [x] **Icônes de la barre du haut** (9) — fait (`docs/captures/barre-icones.png`) : mini-icônes de 9 pixels collées en haut contre la batterie (shift/alpha passe à leur gauche) ; le titre est centré sur l'écran s'il tient, sinon dans la place libre, jamais recouvert (titres les plus longs : DISCUSSION, CONNEXIONS).
+- [x] **Diagnostic : version de NUM** (10) — fait (`docs/captures/labo-diagnostic.png`) : « NUM 1.0.0 (commit) » comme dans À propos.
 - [ ] **Écran d'attente et animations** (11)
 - [ ] **Chargement des réglages venus du Pi** (12)
 - [ ] **Labo caché à l'extinction** (13)
