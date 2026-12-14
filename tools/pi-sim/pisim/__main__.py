@@ -145,8 +145,8 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         return link, session
     relay = None
     owner = session
-    # MODULE (heure + nom) à chaque session : nom NUM-xxxx sur un Pi ou un
-    # Pi virtuel (--nom-module), heure seule ailleurs (Mac)
+    # MODULE (nom + état des connexions) à chaque session : nom NUM-xxxx sur
+    # un Pi ou un Pi virtuel (--nom-module), vide ailleurs (Mac). Plus d'heure.
     module_name = [getattr(args, "nom_module", None) or ""]
     if not module_name[0] and (relay_enabled or _is_local_pi()):
         from . import wireless

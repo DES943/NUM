@@ -125,7 +125,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 
 ### Idées (après les essais réels)
 - [x] **État du Pi** (partie F) — fait, testé sur le simulateur : Labo > Sans-fil > État du Pi (température, CPU, charge, mémoire, pi-sim, alimentation et chauffe, allumé depuis, version, modèle), redemandé toutes les 2 s (port 6, `0x0D`/`0x86`). À voir sur le vrai Pi.
-- [x] **Heure et nom du Pi** (partie F) — fait : message de contrôle MODULE (`0x19`) à chaque session ; la calculatrice règle son horloge et affiche `NUM-xxxx` dans À propos > Module NUM et le Diagnostic du Labo.
+- [x] **Nom du Pi** (partie F) — fait : message de contrôle MODULE (`0x19`) à chaque session ; la calculatrice affiche `NUM-xxxx` dans À propos > Module NUM et le Diagnostic du Labo. L'heure n'est plus envoyée (point 24 du 14 décembre : pas de RTC sur le Pi, note DS3231 dans docs/pi.md).
 - [x] **Démarrage rapide** (partie F) — fait, à mesurer sur le Pi (`num demarrage`) : sondages des vidéos gardés sur le disque (plus aucune vidéo décodée avant l'USB), `--demarrage-rapide` coupe cloud-init, les services inutiles et apt automatique, noyau en `quiet`.
 - [x] **Lecture seule** (partie F) — étudié (`docs/pi.md` §9) : overlayfs seul déconseillé (appairages et réseaux perdus, mémoire) ; racine en lecture seule + partition `/data` si besoin. `num lecture-seule` donne l'état.
 - [ ] `/envoyer` entre calculatrices sans bloquer le pont ; liste des pairs dans le Labo.

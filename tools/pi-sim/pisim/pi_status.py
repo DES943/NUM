@@ -21,15 +21,18 @@ UNKNOWN_TEMP = 0x7FFF
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-def module_payload(name: str = "", now: float = None) -> bytes:
-    """MODULE : année u16, mois, jour, heure, minute, seconde, jour de la
-    semaine (0 = lundi), puis le nom (UTF-8, 16 octets au plus) et \\0."""
-    t = time.localtime(now)
+MODULE_VERSION = 2
+UNKNOWN_SIGNAL = 255
+
+
+def module_payload(name: str = "", flags: int = 0, signal: int = None) -> bytes:
+    """MODULE v2 : version (2), drapeaux de connexion, signal Wi-Fi en %
+    (255 : inconnu), puis le nom (UTF-8, 16 octets au plus) et \0. Plus
+    d'heure : le Pi Zero 2 W n'a pas d'horloge temps réel (docs/pi.md)."""
     # 16 octets au plus ; un caractère coupé en deux est retiré
     encoded = (name or "").encode("utf-8")[:16].decode("utf-8", "ignore").encode("utf-8")
-    return (t.tm_year.to_bytes(2, "little")
-            + bytes([t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, min(t.tm_sec, 59), t.tm_wday])
-            + encoded + b"\0")
+    level = UNKNOWN_SIGNAL if signal is None else max(0, min(100, int(signal)))
+    return bytes([MODULE_VERSION, flags & 0xFF, level]) + encoded + b"\0"
 
 
 def _read(root: str, path: str):

@@ -222,6 +222,17 @@ désinstaller le PyAV de pip :
 .venv/bin/python -m pip uninstall av
 ```
 
+### Heure : pas d'horloge temps réel
+
+Le Pi Zero 2 W n'a pas d'horloge temps réel : sans réseau, il redémarre à
+la dernière heure enregistrée (fake-hwclock), puis la corrige au premier
+NTP. Il n'envoie donc plus d'heure à la calculatrice (message `MODULE`
+version 2, docs/protocole.md §5.1). Pour plus tard : un module RTC I²C
+DS3231 (avec pile CR1220, broches 1, 3, 5, 9 du GPIO ;
+`dtoverlay=i2c-rtc,ds3231` dans `config.txt`, puis retirer
+`fake-hwclock`) donnerait une heure juste hors ligne ; il faudrait alors
+réintroduire un envoi d'heure, avec un drapeau « heure sûre ».
+
 ## 6. Mémoire
 
 Premiers tests sur le Pi (sans `--profil pi`, échantillons seulement) :

@@ -169,7 +169,7 @@ la fiabilité du canal 1 et 2 s'occupe de la renvoyer.
 | `BYE` | `0x16` | 0 | fermeture propre |
 | `PAIRING_NOTICE` | `0x17` | 0 | avis d'appairage envoyé par le relais Pi |
 | `PAIRING_NOTICE_ACK` | `0x18` | 0 | réception de l'avis confirmée par Discussion |
-| `MODULE` | `0x19` | 0 | heure locale et nom du module, Pi → calculatrice (§5.1) |
+| `MODULE` | `0x19` | 0 | nom du module et état de ses connexions, Pi → calculatrice (§5.1) |
 | `MODULE_ACK` | `0x1A` | 0 | réception de `MODULE` confirmée |
 
 Une trame de type inconnu est ignorée (compatibilité future).
@@ -249,15 +249,24 @@ identifiant affiché pour éviter un doublon en cas de retransmission. Ces
 avis sont indépendants du canal normal du correspondant sans fil.
 
 **`MODULE`** (ajout de NUM) : quand la calculatrice annonce la capacité 6,
-pi-sim envoie après chaque poignée de main son heure locale et son nom :
-année u16, mois (1–12), jour, heure, minute, seconde, jour de la semaine
-(0 = lundi), puis le nom (UTF-8, 16 octets au plus) et `\0` ; nom vide
-sur un Mac (heure seule), `NUM-xxxx` sur un Pi ou un Pi virtuel
-(`--nom-module`). La calculatrice règle son horloge (RTC, mise en marche
-si besoin), garde le nom jusqu'au reset (Paramètres > À propos > Module
-NUM, Labo > Diagnostic) et répond `MODULE_ACK` ; sans accusé, pi-sim
-renvoie chaque seconde, 5 fois au plus. Le relais ne transmet jamais un
-`MODULE` venu d'un pair sans fil : seul le Pi branché donne son nom.
+pi-sim envoie après chaque poignée de main, puis à chaque changement
+d'état, la version `2`, un octet de drapeaux, le signal Wi-Fi en %
+(`255` : inconnu), puis le nom (UTF-8, 16 octets au plus) et `\0` ; nom
+vide sur un Mac, `NUM-xxxx` sur un Pi ou un Pi virtuel (`--nom-module`).
+Drapeaux : bit 0 relié à un Wi-Fi, 1 héberge son réseau `NUM-xxxx`, 2
+Bluetooth allumé, 3 un pair (Mac, autre module) est relié, 4 un autre
+module est à portée, 5 casque audio connecté, 6 le pair passe par le
+Bluetooth. La calculatrice garde le nom et l'état jusqu'au reset
+(Paramètres > À propos > Module NUM, Labo > Diagnostic, icône de
+connexion du Labo) et répond `MODULE_ACK` ; sans accusé, pi-sim renvoie
+chaque seconde, 5 fois au plus. Le relais ne transmet jamais un `MODULE`
+venu d'un pair sans fil : seul le Pi branché donne son nom.
+
+Plus aucune heure ne vient du Pi : le Pi Zero 2 W n'a pas d'horloge temps
+réel, son heure n'est juste qu'après une synchronisation réseau. Ancien
+format (avant la version 2, toujours accepté) : année u16, mois, jour,
+heure, minute, seconde, jour de la semaine, puis le nom ; la calculatrice
+n'en garde que le nom.
 
 **Codes `ERROR`** : `1` version non gérée, `2` port inconnu, `3` plus de
 place (stockage plein), `4` fichier refusé, `5` canal réinitialisé, `255`

@@ -362,28 +362,24 @@ QUIZ_CASE(link_session_bench) {
 }
 
 QUIZ_CASE(link_module_message) {
-  // 13/12/2026 14:05:09, dimanche (6), « NUM-2423 »
-  const uint8_t message[] = {0xEA, 0x07, 12, 13, 14, 5, 9, 6, 'N', 'U', 'M', '-', '2', '4', '2', '3', 0};
-  ModuleClock clock;
+  // Version 2 : Wi-Fi + pair relié, signal 70 %, « NUM-2423 »
+  const uint8_t message[] = {2, k_moduleWifi | k_modulePeer, 70, 'N', 'U', 'M', '-', '2', '4', '2', '3', 0};
+  ModuleState state;
   char name[k_moduleNameSize];
-  CHECK(ParseModuleMessage(message, sizeof(message), &clock, name, sizeof(name)));
-  CHECK(clock.year == 2026 && clock.month == 12 && clock.day == 13);
-  CHECK(clock.hour == 14 && clock.minute == 5 && clock.second == 9 && clock.weekday == 6);
+  CHECK(ParseModuleMessage(message, sizeof(message), &state, name, sizeof(name)));
+  CHECK(state.flags == (k_moduleWifi | k_modulePeer) && state.signal == 70);
   CHECK(strcmp(name, "NUM-2423") == 0);
-  // Sans nom, ni \0 final
-  CHECK(ParseModuleMessage(message, 8, &clock, name, sizeof(name)) && name[0] == 0);
-  // Trop court, mois ou heure impossibles
-  CHECK(!ParseModuleMessage(message, 7, &clock, name, sizeof(name)));
-  uint8_t bad[sizeof(message)];
-  memcpy(bad, message, sizeof(message));
-  bad[2] = 13;
-  CHECK(!ParseModuleMessage(bad, sizeof(bad), &clock, name, sizeof(name)));
-  memcpy(bad, message, sizeof(message));
-  bad[4] = 24;
-  CHECK(!ParseModuleMessage(bad, sizeof(bad), &clock, name, sizeof(name)));
+  // Sans nom, ni \0 final ; trop court
+  CHECK(ParseModuleMessage(message, 3, &state, name, sizeof(name)) && name[0] == 0);
+  CHECK(!ParseModuleMessage(message, 2, &state, name, sizeof(name)));
+  // Ancien pi-sim : l'heure (13/12/2026 14:05:09) est ignorée, le nom gardé
+  const uint8_t legacy[] = {0xEA, 0x07, 12, 13, 14, 5, 9, 6, 'N', 'U', 'M', '-', '2', '4', '2', '3', 0};
+  CHECK(ParseModuleMessage(legacy, sizeof(legacy), &state, name, sizeof(name)));
+  CHECK(strcmp(name, "NUM-2423") == 0 && state.flags == 0 && state.signal == k_moduleUnknownSignal);
+  CHECK(!ParseModuleMessage(legacy, 7, &state, name, sizeof(name)));
   // Nom trop long : coupé sans casser « é » (2 octets)
-  const uint8_t longName[] = {0xEA, 0x07, 1, 1, 0, 0, 0, 0, 'a', 'b', 'c', 0xC3, 0xA9};
+  const uint8_t longName[] = {2, 0, 255, 'a', 'b', 'c', 0xC3, 0xA9};
   char small[5];
-  CHECK(ParseModuleMessage(longName, sizeof(longName), &clock, small, sizeof(small)));
+  CHECK(ParseModuleMessage(longName, sizeof(longName), &state, small, sizeof(small)));
   CHECK(strcmp(small, "abc") == 0);
 }

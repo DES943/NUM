@@ -29,12 +29,12 @@ def _fake_root(tmp_path):
 
 
 def test_module_payload_layout():
-    now = time.mktime((2026, 12, 13, 14, 5, 9, 0, 0, -1))
-    payload = pi_status.module_payload("NUM-2423", now)
-    assert payload[:8] == bytes([0xEA, 0x07, 12, 13, 14, 5, 9, 6])     # dimanche = 6
-    assert payload[8:] == b"NUM-2423\0"
+    payload = pi_status.module_payload("NUM-2423", flags=0b1001, signal=70)
+    assert payload[:3] == bytes([2, 0b1001, 70])            # version 2, sans heure
+    assert payload[3:] == b"NUM-2423\0"
+    assert pi_status.module_payload("")[:3] == bytes([2, 0, 255])
     # Nom trop long : 16 octets au plus, sans caractère coupé
-    long = pi_status.module_payload("é" * 20, now)[8:-1]
+    long = pi_status.module_payload("é" * 20)[3:-1]
     assert len(long) <= 16 and long.decode("utf-8") == "é" * 8
 
 

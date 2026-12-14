@@ -1,7 +1,6 @@
 #include "labo_controller.h"
 #include <apps/shared/link/module_info.h>
 #include <apps/shared/link/presence.h>
-#include <ion/rtc.h>
 #include "session.h"
 #include "../apps_container.h"
 #include "../wireless/wireless_controller.h"
@@ -350,19 +349,12 @@ void LaboController::updateDiagnostic(bool redraw) {
       Append(lines[4], I18n::translate(I18n::Message::LaboBenchLost));
     }
   }
-  // Module NUM (nom et heure donnés par le Pi, message MODULE)
+  // Module NUM (nom donné par le Pi, message MODULE)
   Append(lines[5], I18n::translate(I18n::Message::LaboModuleLabel));
   if (Link::ModuleName()[0] == 0) {
     Append(lines[5], I18n::translate(I18n::Message::LaboModuleNone));
   } else {
     Append(lines[5], Link::ModuleName());
-  }
-  if (Link::ModuleClockReceived()) {
-    Ion::RTC::DateTime now = Ion::RTC::dateTime();
-    Append(lines[5], I18n::translate(I18n::Message::LaboModuleTime));
-    char clock[6] = {static_cast<char>('0' + now.tm_hour / 10), static_cast<char>('0' + now.tm_hour % 10), ':',
-                     static_cast<char>('0' + now.tm_min / 10), static_cast<char>('0' + now.tm_min % 10), 0};
-    Append(lines[5], clock);
   }
   for (int i = 0; i < Screen::k_diagnosticLines; i++) {
     if (strcmp(lines[i], m_screen.diagnostic[i]) != 0) {

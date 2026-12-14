@@ -3,7 +3,6 @@
 #include "apps/i18n.h"
 #include <escher/palette.h>
 #include <ion/timing.h>
-#include <ion/rtc.h>
 #include <apps/shared/link/module_info.h>
 #include <string.h>
 
@@ -1569,21 +1568,7 @@ void WirelessController::renderPiState() {
     }
     m_view.setLine(next++, line);
   }
-  // Heure de la calculatrice, réglée par le Pi (MODULE)
-  if (next <= 10) {
-    if (Link::ModuleClockReceived()) {
-      Ion::RTC::DateTime now = Ion::RTC::dateTime();
-      strlcpy(line, I18n::translate(I18n::Message::WirelessPiTime), k_size);
-      AppendTwoDigits(line, k_size, now.tm_hour);
-      strlcat(line, ":", k_size);
-      AppendTwoDigits(line, k_size, now.tm_min);
-      strlcat(line, I18n::translate(I18n::Message::WirelessPiTimeFromPi), k_size);
-      m_view.setLine(10, line, LinesView::Style::Dim);
-    } else {
-      m_view.setLine(10, I18n::translate(I18n::Message::WirelessPiTimeUnknown), LinesView::Style::Dim);
-    }
-  }
-  while (next < 10) {
+  while (next <= 10) {
     m_view.setLine(next++, "");
   }
   m_view.setLine(11, I18n::translate(I18n::Message::WirelessPiKeys), LinesView::Style::Dim);
