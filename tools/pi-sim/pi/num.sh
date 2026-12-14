@@ -73,7 +73,7 @@ Bluetooth (BLE ; aussi : Labo > Sans-fil > Bluetooth, jusqu'au redémarrage)
   sudo num bluetooth marche | arret   allume ou éteint tout de suite, et au démarrage
   num son               son Bluetooth (bluealsa) : état ; sudo num son marche | arret
 
-Casque audio (son des vidéos ; aussi : Labo > Bluetooth > Appareils audio)
+Casque audio (son des vidéos ; aussi : Labo > Connexions > Casque audio)
   num audio recherche   casques à portée (mettre le casque en mode appairage)
   num audio appairer ADRESSE_OU_NOM    appaire, marque de confiance, connecte
   num audio connecter | deconnecter | oublier [ADRESSE_OU_NOM]
