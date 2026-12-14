@@ -619,8 +619,6 @@ static const char * settingName(SettingRow row) {
     case SettingRow::Dither: return "Tramage";
     case SettingRow::Banner: return "Mesures au début";
     case SettingRow::Sound: return "Son (casque du module)";
-    case SettingRow::Volume: return "Volume de départ";
-    case SettingRow::Offset: return "Décalage du son";
     default: return "Valeurs par défaut";
   }
 }
@@ -665,12 +663,8 @@ static const char * settingHelp(SettingRow row, const Settings * s) {
     case SettingRow::Banner:
       return "Ligne de mesures au début de la lecture (haut/bas pendant la lecture).";
     case SettingRow::Sound:
-      return s->sound ? "Son sur le casque relié au module (Labo > Connexions > Casque audio)."
+      return s->sound ? "Son sur le casque du module. Pendant la lecture : Alpha + et Alpha - pour le volume, 0 : muet. Calibrer : Labo > Connexions > Casque audio."
                       : "Vidéos muettes, même avec un casque relié.";
-    case SettingRow::Volume:
-      return "Volume au début ; + et - pendant la lecture, 0 : muet.";
-    case SettingRow::Offset:
-      return "Son en retard sur l'image : augmenter. En avance : diminuer.";
     default:
       return "OK : 160x120, 16 bits, 15 i/s, delta oui, son oui.";
   }
@@ -693,8 +687,7 @@ void VideoView::drawSettings(KDContext * ctx, KDRect rect) const {
     SettingRow row = static_cast<SettingRow>(line);
     bool selected = line == m_status->settingSelected;
     KDColor background = selected ? k_selection : k_background;
-    bool enabled = (row != SettingRow::Dither || s->colors == Settings::Colors::Palette)
-                   && ((row != SettingRow::Volume && row != SettingRow::Offset) || s->sound);
+    bool enabled = row != SettingRow::Dither || s->colors == Settings::Colors::Palette;
     Text value;
     switch (row) {
       case SettingRow::Size: value.add(s->size == Settings::Size::Full ? "320x240" : "160x120"); break;
@@ -704,15 +697,6 @@ void VideoView::drawSettings(KDContext * ctx, KDRect rect) const {
       case SettingRow::Dither: value.add(enabled ? ditherName(s->dither) : "-"); break;
       case SettingRow::Banner: value.add(s->banner ? "oui" : "non"); break;
       case SettingRow::Sound: value.add(s->sound ? "oui" : "non"); break;
-      case SettingRow::Volume: value.number(s->volume).add(" %"); break;
-      case SettingRow::Offset:
-        if (s->offset > 0) {
-          value.add("+");
-        } else if (s->offset < 0) {
-          value.add("-");
-        }
-        value.number(s->offset < 0 ? -s->offset : s->offset).add(" ms");
-        break;
       default: break;
     }
     Text shown;

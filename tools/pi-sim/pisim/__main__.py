@@ -560,8 +560,8 @@ def run_prepare(args) -> int:
         return 1
     if not args.sans_son:
         from . import audio
-        side = audio.extract_sidecar(args.file, out)
-        _log(f"son gardé : {side}" if side else "pas de son gardé (vidéo muette ou ffmpeg absent)")
+        if not audio.store_audio_in_numv(args.file, out, log=_log):
+            _log("pas de son gardé (vidéo muette ou ffmpeg absent)")
     return 0
 
 
@@ -931,7 +931,7 @@ def build_parser() -> argparse.ArgumentParser:
     preparing.add_argument("--fps", type=int, default=15, help="images par seconde (15)")
     preparing.add_argument("--name", help="nom montré dans la liste (par défaut : celui du fichier)")
     preparing.add_argument("--sans-son", action="store_true",
-                           help="ne pas garder la piste audio (sinon NOM.son.mka à côté du .numv)")
+                           help="ne pas garder la piste audio (sinon rangée dans le .numv, sans réencodage)")
     streaming = sub.add_parser("stream", parents=[link_options, video_options, engine_options],
                                help="mire animée générée (app Vidéo)")
     streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
@@ -959,8 +959,10 @@ def build_parser() -> argparse.ArgumentParser:
     sound.add_argument("action", choices=["recherche", "scan", "appairer", "connecter", "deconnecter", "oublier",
                                           "etat", "volume", "decalage", "mire"])
     sound.add_argument("valeur", nargs="?", metavar="ADRESSE_OU_VALEUR",
-                       help="adresse du casque (AA:BB:…), volume en %%, décalage en ms, "
+                       help="adresse du casque (AA:BB:…), volume en %%, décalage en ms (±300), "
                             "ou fichier de la mire (mire : videos/synchro-320x240-16bits.mp4)")
+    sound.add_argument("--secondes", type=float, default=600.0,
+                       help="mire : durée (600 s, pour mesurer l'écart au début et à la fin)")
     checking = sub.add_parser("selftest", parents=[engine_options],
                               help="vérifier l'installation sans calculatrice (modules, moteurs, décodage "
                                    "matériel, conversion de chaque format, mémoire, USB)")
@@ -982,11 +984,11 @@ def run_audio(args) -> int:
         target = Path(args.valeur or Path(__file__).resolve().parent.parent / "videos" / "synchro-320x240-16bits.mp4")
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            subprocess.run(audio.sync_test_command(target), check=True)
+            subprocess.run(audio.sync_test_command(target, seconds=args.secondes), check=True)
         except (OSError, subprocess.CalledProcessError) as error:
             _log(f"mire : ffmpeg a échoué ({error})")
             return 1
-        print(f"mire écrite : {target} (éclair + bip chaque seconde)")
+        print(f"mire écrite : {target} ({args.secondes:.0f} s, éclair + bip chaque seconde)")
         return 0
     backend = audio.default_audio(log=_log)
     if backend is None:
@@ -1030,11 +1032,13 @@ def run_audio(args) -> int:
         elif action == "volume":
             if value is not None:
                 backend.set_volume(int(value))
-            print(f"volume : {backend.store.data.get('volume')} %")
+            print(f"volume : {backend.store.volume_for()} % (gardé pour ce casque)")
         elif action == "decalage":
+            current = backend.connected()
             if value is not None:
-                backend.store.set("decalage", max(-500, min(500, int(value))))
-            print(f"décalage du son : {backend.store.data.get('decalage')} ms (positif : son plus tôt)")
+                backend.store.set_for(current[0] if current else None, "decalage", audio.clamp_offset(int(value)))
+            print(f"réglage du son : {backend.store.offset_for(current[0] if current else None)} ms autour du "
+                  f"calcul automatique (±{audio.OFFSET_MAX_MS} ms, positif : son plus tôt ; gardé pour ce casque)")
         else:
             state = backend.status()
             if state["connecte"]:

@@ -68,6 +68,52 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **`num bluetooth arret` coupait seulement au prochain démarrage** — fait : adaptateur éteint tout de suite et au démarrage, gardé par install-pi.sh.
 - [ ] **Son des vidéos en Bluetooth** (10) — étude de faisabilité faite (voir le compte rendu), code pas commencé : à décider.
 
+### P16 — Retours des essais de 564d7956f (14 décembre 2026)
+Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage Mac par code, un seul profil NUM-061C, Wi-Fi par la box (933 Ko/s, fichiers 396 / 181 Ko/s, canal 3 20,2 ms), son dans les AirPods.
+
+**A — Son**
+- [x] **Synchronisation son/image** (1) — fait, testé sur le simulateur (casque simulé) : le son est l'horloge maître (position qui sort du casque = écrit − `snd_pcm_delay` − Delay BlueZ), tampon ALSA de 80 ms écrit par pi-sim (libasound par ctypes), image envoyée pour cette position + retard de l'image (file USB, réception, dessin) ; réglage fin ±300 ms par casque ; Labo > Connexions > Casque audio > Calibrer (bip + pavé éclairé). À mesurer avec les AirPods : mire de 10 min filmée à 240 i/s, début et fin (`docs/sans-fil.md` §5.3).
+- [x] **Volume trop faible** (2) — fait, à vérifier à l'oreille : volume absolu du casque (AVRCP, SoftVolume coupé dans bluealsa) ; sinon gain logiciel jusqu'à +4 dB avec limiteur.
+- [x] **Volume mémorisé par casque** (3) — fait : le Pi garde le dernier volume de chaque casque et l'envoie à la calculatrice au départ.
+- [x] **Alpha + / Alpha −** (4) — fait (0 reste muet).
+- [x] **Un seul fichier par vidéo** (5) — fait : `pisim prepare` range la piste audio dans le `.numv` (section, sans réencodage, lue par ffmpeg `subfile`) ; anciens `.numv` (sans son ou avec `NOM.son.mka`) toujours lus.
+
+**B — Vidéo**
+- [ ] **Miniatures dans la liste** (6)
+- [ ] **Nom donné par --name** (7)
+- [ ] **Plus d'écran de compte rendu** (8)
+
+**C — Labo et interface**
+- [ ] **Icônes de la barre du haut** (9)
+- [ ] **Diagnostic : version de NUM** (10)
+- [ ] **Écran d'attente et animations** (11)
+- [ ] **Chargement des réglages venus du Pi** (12)
+- [ ] **Labo caché à l'extinction** (13)
+- [ ] **Code du Labo au build** (14)
+
+**D — Notifications**
+- [ ] **Partout dans le Labo** (15)
+- [ ] **Plus belles** (16)
+- [ ] **Ne s'ouvrent plus toutes seules** (17)
+
+**E — Wi-Fi**
+- [ ] **Mot de passe du réseau du Pi** (18)
+- [ ] **Historique Wi-Fi de plusieurs démarrages** (19)
+- [ ] **Bascules de borne dans le bench** (20)
+
+**F — Bluetooth**
+- [ ] **Liaison BLE cassée pendant les fichiers** (21)
+- [ ] **Latence du canal 3 et débit calculatrice → Pi en BLE** (22)
+- [ ] **Adaptateur éteint après plantage** (23)
+
+**G — Pi, mémoire, outils**
+- [ ] **Swap zram perdu avec --demarrage-rapide** (24)
+- [ ] **Test 1080p facultatif et borné** (25)
+- [ ] **Selftest et num-link** (26)
+- [ ] **Démarrage** (27)
+- [ ] **Échantillons retirés** (28)
+- [ ] **« ce Pi » renommé** (29)
+
 ### P15 — Retours des essais réels de 79d142584 (14 décembre 2026)
 - [x] **Son des vidéos en Bluetooth** (1, 2) — fait, testé avec la radio simulée : `num audio`, agent qui n'accepte que le casque demandé, trust, reconnexion, bluealsa à la demande, piste audio du .mp4 et du .numv, synchro avec le Delay BlueZ + décalage. À tester avec les AirPods.
 - [x] **Casque côté calculatrice** (3) — fait, à reflasher : Connexions > Casque audio, volume sur + et −, muet sur 0, Vidéo > Réglages > Son.

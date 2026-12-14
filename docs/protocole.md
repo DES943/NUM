@@ -1325,7 +1325,7 @@ DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 | `0x24` AVANCE | secondes i16 (négatif : recule) |
 | `0x25` STOP | — (la calculatrice envoie ensuite son BILAN, §8.6) |
 | `0x26` VITESSE | pourcentage u16 (`100` normale, `200` : 2x tant que OK est tenu sur la calculatrice). Un Pi plus ancien l'ignore |
-| `0x27` VOLUME | volume u8 (%), muet u8 (0 ou 1) : touches + et − pendant la lecture. Le Pi règle le volume du casque (AVRCP, `bluealsa-cli`) ou, à défaut, relance le son au nouveau volume. Un Pi plus ancien l'ignore |
+| `0x27` VOLUME | volume u8 (%), muet u8 (0 ou 1) : Alpha + et Alpha − pendant la lecture (0 : muet). Le Pi le garde pour ce casque et règle le volume absolu du casque (AVRCP : SoftVolume coupé dans bluealsa, `bluealsa-cli volume`) ; sans volume absolu, il relance le son avec un gain logiciel (jusqu'à +4 dB à 100 %, limiteur contre la saturation). Le Pi l'envoie aussi à la calculatrice au départ d'une lecture. Un Pi plus ancien l'ignore |
 
 **Pi → calculatrice** :
 
@@ -1350,9 +1350,15 @@ Réglages, gardés dans le Snapshot de l'app jusqu'à la réinitialisation) :
 | 4 | delta : `1` oui |
 | 5 | tramage (256 couleurs) : `0` aucun, `1` léger (Bayer, `--dither bayer`), `2` fort (Floyd-Steinberg, `fs`) |
 | 6 | mesures affichées au début de la lecture (calculatrice seulement) |
-| 7 | son : `1` oui (facultatif, avec 8 à 10) |
-| 8 | volume au départ (%) |
-| 9–10 | décalage du son i16 (ms, positif : son plus tôt, −500 à 500) |
+| 7 | son : `1` oui (facultatif) |
+| 8 | (calculatrice d'avant la mémoire par casque seulement) volume au départ (%) ; absent ou 255 : celui gardé pour le casque |
+| 9–10 | (idem) décalage du son i16 (ms, positif : son plus tôt, −300 à 300) |
+
+La calculatrice envoie maintenant 8 octets : volume et réglage fin du son
+sont gardés par le Pi pour chaque casque (dernier volume choisi avec
+Alpha + / Alpha −, réglage de Casque audio > Calibrer). Au départ d'une
+lecture avec son, le Pi envoie VOLUME (`0x27`, Pi → calculatrice, même
+contenu) pour que le badge parte du bon volume.
 
 Valeurs par défaut : 160x120, 16 bits, 15 images/s, delta oui, tramage
 léger, mesures oui. Compatibilité : un pi-sim plus ancien ne met pas le
@@ -1633,7 +1639,8 @@ Python seul. Petit-boutiste :
 | 4 | version : 3 si des écarts sont écrits (bit 2), sinon 2 ; la 1, sans palette, se lit encore |
 | 5 | format (code §8.6) |
 | 6–7, 8–9 | largeur, hauteur u16 |
-| 10 | images/s nominal u8 ; 11 réservé |
+| 10 | images/s nominal u8 |
+| 11 | drapeaux u8 : bit 0, sections à la fin du fichier (ci-dessous) ; 0 dans un fichier plus ancien |
 | 12–15 | nombre d'images u32 |
 | 16–19 | durée u32 (ms) |
 | 20–27 | position de l'index u64 |
@@ -1665,6 +1672,15 @@ Python seul. Petit-boutiste :
   qui précède.
 - Échantillonnage de `prepare` : une demi-période d'avance, pour ne pas
   perdre d'images d'une source à 60/70 ms par image.
+- Sections (octet 11, bit 0) : après l'index, les données de chaque
+  section, puis la table (genre u8, position u64, longueur u64 par
+  section), et dans les 16 derniers octets du fichier `NUMX`, nombre de
+  sections u32, position de la table u64. Genres : 1 son (la piste audio
+  de la source copiée sans réencodage dans un conteneur Matroska ; lue
+  par ffmpeg directement dans le fichier, protocole `subfile`), 2
+  miniature, 3 titre complet (UTF-8). Un lecteur plus ancien ignore
+  l'octet 11 et lit les images comme avant. Les `.numv` d'avant gardent
+  leur son à côté (`NOM.son.mka`), toujours lu.
 
 ### 8.8 Sans-fil (port 6, canal 2)
 
@@ -1699,7 +1715,8 @@ renvoie. Messages ≤ 255 octets.
 | CONNECTER LE CASQUE | `0x14` | nom `\0` (casque déjà appairé) |
 | OUBLIER LE CASQUE | `0x15` | nom `\0` |
 | DÉCONNECTER LE CASQUE | `0x16` | — |
-| RÉGLAGES DU SON | `0x17` | volume u8 (%), décalage i16 (ms, positif : son plus tôt) : valeurs par défaut du Pi (réponse : CASQUE) |
+| RÉGLAGES DU SON | `0x17` | volume u8 (%), réglage fin i16 (ms, positif : son plus tôt, −300 à 300 autour du calcul automatique) : gardés pour le casque connecté (réponse : CASQUE ; aucune pendant le calibrage) |
+| CALIBRER | `0x18` | u8 : 1 commencer, 0 finir (RÉSULTAT) ; pendant le calibrage, le Pi joue un bip par seconde et envoie ÉCLAIR au moment où chaque bip sort du casque, moins le réglage fin (que RÉGLAGES DU SON change en direct) |
 
 | Réponse | Code | Contenu |
 |---|---|---|
@@ -1708,7 +1725,8 @@ renvoie. Messages ≤ 255 octets.
 | FIN DE LISTE | `0x83` | genre u8, nombre u8, drapeaux u8 (bit 0 erreur, bit 1 le Pi partage son réseau et ne peut pas chercher : la calculatrice l'affiche sans redemander), texte de l'erreur |
 | RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu, 4 mot de passe demandé), texte |
 | RÉSEAU CRÉÉ | `0x85` | nom, mot de passe, adresse du Pi |
-| CASQUE | `0x87` | drapeaux u8 (bit 0 casque connecté, 1 son Bluetooth disponible sur ce module, 2 simulé), volume u8 (%), décalage i16 (ms), retard annoncé par le casque u16 (ms, `0xFFFF` inconnu), puis nom du casque connecté, nom du dernier casque (chaînes) |
+| CASQUE | `0x87` | drapeaux u8 (bit 0 casque connecté, 1 son Bluetooth disponible sur ce module, 2 simulé), volume u8 (%), réglage fin i16 (ms), retard annoncé par le casque u16 (ms, `0xFFFF` inconnu), puis nom du casque connecté, nom du dernier casque (chaînes) ; volume et réglage sont ceux du casque connecté (sinon du dernier) |
+| ÉCLAIR | `0x88` | n° u8 : calibrage, le bip sort du casque maintenant (la calculatrice éclaire son pavé 100 ms) |
 | ÉTAT DU PI | `0x86` | température i16 (dixièmes de °C, `0x7FFF` inconnue), CPU u8 (%, 255 inconnu), mémoire totale u16, disponible u16, de pi-sim u16 (Mo, `0xFFFF` inconnue), throttling u32 (`vcgencmd get_throttled` : bit 0 sous-tension, 1–3 ralenti ; +16 depuis le démarrage ; `0xFFFFFFFF` inconnu), allumé depuis u32 (s), charge u16 (centièmes), puis version de pi-sim, modèle, nom (chaînes) |
 
 - Le mot de passe ne fait que passer : la calculatrice l'efface dès

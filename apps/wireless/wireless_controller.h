@@ -31,12 +31,19 @@ public:
   void setLine(int line, const char * text, Style style = Style::Text, Icon icon = Icon::None,
                uint8_t signal = 255, bool chevron = false, const char * right = nullptr);
   void reloadAll() { markRectAsDirty(bounds()); }
+  /* Panneau qui remplace les lignes first à last (calibrage du son) : sombre,
+   * ou éclairé au moment du bip ; first < 0 : aucun */
+  void setPanel(int first, int last, bool lit);
 private:
   static constexpr KDCoordinate k_top = 3;
   static constexpr KDCoordinate k_lineHeight = 18;
   static constexpr int k_rightLength = 20;
   KDRect lineRect(int line) const { return KDRect(0, k_top + line * k_lineHeight, bounds().width(), k_lineHeight); }
   void drawLine(KDContext * ctx, int line) const;
+  bool inPanel(int line) const { return m_panelFirst >= 0 && line >= m_panelFirst && line <= m_panelLast; }
+  int m_panelFirst = -1;
+  int m_panelLast = -1;
+  bool m_panelLit = false;
   char m_text[k_lines][k_lineLength];
   char m_right[k_lines][k_rightLength];
   Style m_style[k_lines];
@@ -60,11 +67,12 @@ public:
   void viewDidDisappear() override;
 
 private:
-  enum class Mode : uint8_t { Home, ModuleMenu, Audio, List, Password, Code, Message, Busy, PiState, Confirm, Shutdown };
+  enum class Mode : uint8_t { Home, ModuleMenu, Audio, List, Password, Code, Message, Busy, PiState, Confirm, Shutdown,
+                              Calibrate };
   enum class Item : uint8_t { Connect, Create, Stop, Forget, Modules, Unlink, Bluetooth, PiState,
                               RestartWifi, RebootPi, PowerOffPi, Refresh, Audio, ModuleMenu,
                               AudioSearch, AudioReconnect, AudioDisconnect, AudioForget, AudioVolume,
-                              AudioOffset, NewPassword };
+                              AudioOffset, NewPassword, AudioCalibrate };
   static constexpr int k_maxEntries = 24;
   static constexpr int k_maxItems = 12;
   static constexpr uint64_t k_piStatePeriodMs = 2000;   // état du Pi redemandé
@@ -76,7 +84,8 @@ private:
   static constexpr uint64_t k_codeTimeoutMs = 130000;
   static constexpr uint64_t k_restartTimeoutMs = 250000;   // quatre étapes de réparation au plus
   static constexpr int k_volumeStep = 10;
-  static constexpr int k_offsetStep = 20;
+  static constexpr int k_offsetStep = 10;
+  static constexpr uint64_t k_flashMs = 100;            // éclair du calibrage
 
   bool fire() override;
   bool pairingNoticeReceived(const uint8_t * data, size_t length) override;
@@ -112,6 +121,8 @@ private:
   void renderPiState();
   void renderConfirm();
   void renderShutdown();
+  void renderCalibrate();
+  void stopCalibration();
   void confirm();
   void askPiState();
   int wrap(const char * text, int firstLine, int maxLines, LinesView::Style style);
@@ -161,6 +172,8 @@ private:
   uint64_t m_piStateAskedAt;
   Item m_confirmItem;                // action à confirmer (Wi-Fi, redémarrage, arrêt du Pi)
   bool m_shutdownLost;               // arrêt du Pi : liaison perdue, on peut débrancher
+  uint64_t m_flashUntil;             // calibrage : écran éclairé jusqu'à cet instant
+  bool m_calibrating;                // le Pi joue les bips
 };
 
 }

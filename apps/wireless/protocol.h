@@ -37,7 +37,8 @@ constexpr uint8_t k_reqAudioPair = 0x13;       // nom\0
 constexpr uint8_t k_reqAudioConnect = 0x14;    // nom\0
 constexpr uint8_t k_reqAudioForget = 0x15;     // nom\0
 constexpr uint8_t k_reqAudioDisconnect = 0x16;
-constexpr uint8_t k_reqAudioSettings = 0x17;   // volume u8, décalage i16
+constexpr uint8_t k_reqAudioSettings = 0x17;   // volume u8, décalage i16 (gardés pour ce casque)
+constexpr uint8_t k_reqAudioCalibrate = 0x18;  // u8 : 1 commencer, 0 finir
 
 // Réponses
 constexpr uint8_t k_repStatus = 0x81;
@@ -47,6 +48,7 @@ constexpr uint8_t k_repResult = 0x84;
 constexpr uint8_t k_repCreated = 0x85;
 constexpr uint8_t k_repPiState = 0x86;
 constexpr uint8_t k_repAudio = 0x87;
+constexpr uint8_t k_repAudioFlash = 0x88;      // le bip du calibrage sort du casque maintenant
 
 enum class WifiMode : uint8_t { None = 0, Client = 1, AccessPoint = 2, Unavailable = 3 };
 enum class ListKind : uint8_t { Networks = 0, Known = 1, Modules = 2, Audio = 3 };
@@ -191,7 +193,7 @@ inline bool ParseResult(const uint8_t * data, size_t length, uint8_t * request, 
 constexpr uint8_t k_audioConnected = 1;
 constexpr uint8_t k_audioAvailable = 2;
 constexpr uint8_t k_audioSimulated = 4;
-constexpr int k_audioMaxOffset = 500;
+constexpr int k_audioMaxOffset = 300;          // réglage fin autour du calcul automatique du Pi
 
 struct AudioStatus {
   bool valid;

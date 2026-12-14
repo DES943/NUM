@@ -86,76 +86,203 @@ def test_store_and_simulated_headsets(tmp_path):
 
 
 def test_sync_follows_pause_seek_and_speed():
-    sync = audio.AudioSync(latency=0.2)
-    assert sync.update(0.0, 10.0, True) == ("start", 10.2)
+    sync = audio.AudioSync(shift=0.2)
+    assert sync.update(0.0, 10.0, True) == ("start", 9.8)   # le son part en avance de l'image
     assert sync.update(1.0, 11.0, True) is None             # suit la vidéo
     assert sync.update(2.0, 12.1, True) is None             # écart de 0,1 s : toléré
-    assert sync.update(3.0, 18.0, True) == ("start", 18.2)  # avance rapide : relancé
+    assert sync.update(3.0, 18.0, True) == ("start", 17.8)  # avance rapide : relancé
     assert sync.update(4.0, 19.0, False) == ("stop",)       # pause (ou 2x)
     assert sync.update(5.0, 19.0, False) is None
-    assert sync.update(6.0, 19.0, True) == ("start", 19.2)  # reprise
-    assert sync.update(7.0, 2.0, True) == ("start", 2.2)    # recul
+    assert sync.update(6.0, 19.0, True) == ("start", 18.8)  # reprise
+    assert sync.update(7.0, 2.0, True) == ("start", 1.8)    # recul
+    # Référence donnée par le son : la vidéo qui la suit ne relance rien
+    assert sync.update(9.0, 5.0, True, reference=5.02) is None
+    assert sync.update(9.1, 9.0, True, reference=5.1) == ("start", 8.8)
 
 
-def test_latency_uses_headset_delay_and_offset():
-    base = audio.latency_s(150, 0)
-    assert abs(base - (audio.APLAY_BUFFER_US / 1e6 + 0.150 - audio.VIDEO_LAG_MS / 1000)) < 1e-9
-    assert abs(audio.latency_s(150, 50) - base - 0.05) < 1e-9
-    assert audio.latency_s(None, 0) == base                 # retard inconnu : 150 ms supposés
+def test_clock_counts_buffers_and_headset():
+    clock = audio.AudioClock(headset_delay_s=0.15, buffer_frames=3840)
+    assert clock.heard(0.0) is None
+    clock.start(10.0)
+    clock.note(1.0, 3840, 3840)                 # tampon plein, rien encore sorti
+    assert clock.played_s(1.0) == 0.0
+    clock.note(2.0, 48000 + 3840, 3840)         # 1 s jouée
+    assert abs(clock.heard(2.0) - (10.0 + 1.0 - 0.15)) < 1e-9
+    assert abs(clock.heard(2.05) - (10.0 + 1.05 - 0.15)) < 1e-9    # extrapolé entre deux écritures
+    assert abs(clock.played_s(9.0) - (48000 + 3840) / 48000) < 1e-9  # jamais plus que l'écrit
+    assert abs(clock.output_delay_s() - (0.08 + 0.15)) < 1e-9
+    # bluealsa compte déjà le casque (délai plus grand que notre tampon) : pas deux fois
+    clock.note(3.0, 2 * 48000, 3840 + 9600)
+    assert clock.delay_included
+    assert abs(clock.heard(3.0) - (10.0 + (2 * 48000 - 13440) / 48000)) < 1e-9
 
 
-class FakeProcess:
-    def __init__(self, decode, play):
-        self.decode, self.play, self.stopped = decode, play, False
-
-    def poll(self):
-        return None
+class FakeFeed:
+    def __init__(self, position, gain):
+        self.position, self.gain, self.stopped = position, gain, False
+        self.clock = audio.AudioClock(headset_delay_s=0.15)
+        self.written, self.ended = 0, False
 
     def stop(self):
         self.stopped = True
 
+    def poll(self):
+        return None
 
-def test_player_restarts_on_jumps_and_volume():
-    spawned = []
-    player = audio.AudioPlayer("film.mp4", 150, 0, 60, spawn=lambda d, p: spawned.append(FakeProcess(d, p))
-                               or spawned[-1], log=lambda m: None)
-    player.follow(0.0, 0.0, True)
-    player.follow(0.5, 0.5, True)
-    assert len(spawned) == 1 and "-ss" in spawned[0].decode and "volume=0.60" in " ".join(spawned[0].decode)
-    assert spawned[0].play[:4] == ["aplay", "-q", "-D", "bluealsa"]
-    player.follow(1.0, 6.0, True)                           # avance de 5 s
-    assert len(spawned) == 2 and spawned[0].stopped
-    player.set_volume(80)
-    player.follow(1.1, 6.1, True)
-    assert len(spawned) == 3 and "volume=0.80" in " ".join(spawned[2].decode)
-    player.set_volume(80, muted=True)
-    player.follow(1.2, 6.2, True)
-    assert spawned[2].stopped and len(spawned) == 3         # muet : plus de son
+    def pids(self):
+        return [11, 12]
+
+
+def test_player_is_the_master_clock():
+    feeds = []
+    player = audio.AudioPlayer("film.mp4", 150, 0, 60, spawn=lambda p, g: feeds.append(FakeFeed(p, g)) or feeds[-1],
+                               log=lambda m: None, display_lag=lambda: 0.05)
+    player.follow(0.0, 10.0, True)
+    feed = feeds[0]
+    assert abs(feed.position - 9.95) < 1e-9 and feed.clock.origin == feed.position
+    # Rien n'est encore sorti du casque : la vidéo attend sur sa position
+    assert abs(player.video_position(0.1) - 10.0) < 1e-9
+    feed.clock.note(0.5, 48000, 3840)           # 0,92 s jouées
+    heard = feed.position + (48000 - 3840) / 48000 - 0.15
+    assert abs(player.video_position(0.5) - (heard + 0.05)) < 1e-9
+    # La vidéo suit : aucune relance
+    player.follow(0.5, player.video_position(0.5), True)
+    assert len(feeds) == 1
+    # Réglage manuel en direct : la vidéo bouge, le son continue
+    player.set_offset(100)
+    assert abs(player.video_position(0.5) - (heard + 0.05 - 0.1)) < 1e-9 and len(feeds) == 1
+    # Son muet trop longtemps (casque parti) : la vidéo reprend son horloge
+    player.follow(1.0, 20.0, True)
+    assert len(feeds) == 2 and feeds[0].stopped
+    assert player.video_position(1.0 + audio.START_HOLD_S + 0.1) is None
     player.close()
+    assert feeds[1].stopped and player.pids() == []
+
+
+def test_player_restarts_on_volume_with_software_gain():
+    feeds = []
+    player = audio.AudioPlayer("film.mp4", 150, 0, 60, spawn=lambda p, g: feeds.append(FakeFeed(p, g)) or feeds[-1],
+                               log=lambda m: None)
+    player.follow(0.0, 0.0, True)
+    assert feeds[0].gain == audio.software_gain(60)
+    player.set_volume(100)
+    player.follow(0.1, 0.1, True)
+    assert len(feeds) == 2 and feeds[1].gain == audio.software_gain(100) > 1.0
+    player.set_volume(100, muted=True)
+    player.follow(0.2, 0.2, True)
+    assert feeds[1].stopped and len(feeds) == 2             # muet : plus de son
+    hardware = audio.AudioPlayer("film.mp4", spawn=lambda p, g: feeds.append(FakeFeed(p, g)) or feeds[-1],
+                                 software_volume=False)
+    hardware.follow(0.0, 0.0, True)
+    hardware.set_volume(90, restart=False)
+    assert feeds[-1].gain == 1.0 and not feeds[-1].stopped  # volume du casque : pas de relance
     silent = audio.AudioPlayer(None)
     silent.follow(0.0, 0.0, True)                           # vidéo sans son : rien
     assert not silent.active
 
 
-def test_sidecar_names(tmp_path):
-    assert audio.sidecar_path("/v/film.numv") == "/v/film.son.mka"
-    numv = tmp_path / "film.numv"
-    numv.write_bytes(b"x")
-    assert audio.audio_source_for(str(numv)) is None
+def test_gain_and_commands():
+    assert audio.software_gain(0) == 0 and audio.software_gain(100) == audio.BOOST_AT_100
+    argv = audio.audio_command("film.mp4", 3.0, 1.6)
+    assert "volume=1.60,alimiter=limit=0.95:level=disabled" in argv
+    assert "-af" not in audio.audio_command("film.mp4", 3.0, 1.0)
+    numv_argv = audio.audio_command("/v/film.numv", 0, 1.0, section=(100, 900))
+    assert numv_argv[numv_argv.index("-i") + 1] == "subfile,,start,100,end,900,,:/v/film.numv"
+    assert audio.aplay_command()[-2] == "--buffer-time=80000"
+    assert audio.parse_soft_volume("Volume: 127\nSoftVolume: false\n") is False
+    assert audio.parse_soft_volume("SoftVolume: true") is True and audio.parse_soft_volume("") is None
+    assert audio.clamp_offset(900) == 300 and audio.clamp_offset(-900) == -300
+
+
+def test_feed_plays_in_real_time_with_a_short_buffer():
+    clock = audio.AudioClock(headset_delay_s=0.0)
+    output = audio.FakeOutput(buffer_ms=60)
+    clock.buffer_frames = output.buffer_frames
+    clock.start(5.0)
+    feed = audio.Feed(audio.ToneReader(5.0, amplitude=0.5, seconds=0.5), output, clock, log=lambda m: None)
+    import time as _time
+    began = _time.monotonic()
+    _time.sleep(0.3)
+    heard = clock.heard(_time.monotonic())
+    assert heard is not None and 5.0 + 0.3 - 0.15 < heard < 5.0 + 0.3 + 0.08
+    assert clock.max_delay_frames <= output.buffer_frames + audio.CHUNK_FRAMES
+    feed.stop()
+    assert feed.ended and _time.monotonic() - began < 1.5
+
+
+def test_tone_reader_beeps_each_second():
+    reader = audio.ToneReader(0.95, amplitude=0.5)
+    data = reader.read(audio.RATE // 10 * audio.FRAME_BYTES)     # 0,95 -> 1,05 s
+    first_half = data[:len(data) // 2]
+    assert not any(first_half[: (audio.RATE // 20 - 10) * 4])  # silence avant la seconde entière
+    assert any(data[len(data) // 2 + 40:])                      # bip après
+
+
+def test_calibration_flashes_once_per_beep():
+    calibration = audio.Calibration(lambda: None, simulated=True)
+    assert not calibration.due(None) and not calibration.due(0.5)
+    assert calibration.due(1.001) and not calibration.due(1.5)
+    assert calibration.due(2.2) and not calibration.due(2.9)
+    sent = []
+    calibration = audio.Calibration(lambda: sent.append(1), offset_ms=0, simulated=True, headset_delay_ms=0)
+    calibration.start()
+    import time as _time
+    _time.sleep(1.4)
+    calibration.stop()
+    assert len(sent) == 1
+
+
+def test_numv_sections_hold_audio(tmp_path):
+    from pisim import numv
+    path = str(tmp_path / "film.numv")
+    writer = numv.Writer(path, video.FORMATS["160x120-16bits"], 15, "film")
+    writer.write((0, numv.KEY, [], None))
+    writer.close()
+    before = open(path, "rb").read()
+    assert numv.read_sections(path) == {} and audio.audio_source_for(path) is None
+    numv.write_sections(path, {numv.SECTION_AUDIO: b"son" * 10, numv.SECTION_TITLE: "Été".encode()})
+    sections = numv.read_sections(path)
+    assert sections[numv.SECTION_AUDIO][1] == 30 and numv.title_of(path) == "Été"
+    assert open(path, "rb").read()[64:len(before)] == before[64:]       # tuiles et index intacts
+    source, section = audio.audio_source_for(path)
+    assert source == path and section == (sections[numv.SECTION_AUDIO][0], sections[numv.SECTION_AUDIO][0] + 30)
+    assert list(numv.iter_images(path))                                 # toujours lisible
+    numv.write_sections(path, {numv.SECTION_AUDIO: None})               # retirée
+    assert numv.SECTION_AUDIO not in numv.read_sections(path) and numv.title_of(path) == "Été"
+    numv.write_sections(path, {numv.SECTION_TITLE: None})
+    assert open(path, "rb").read() == before
+    # Ancien .numv avec son NOM.son.mka à côté : toujours lu
     (tmp_path / "film.son.mka").write_bytes(b"x")
-    assert audio.audio_source_for(str(numv)) == str(tmp_path / "film.son.mka")
+    assert audio.audio_source_for(path) == (str(tmp_path / "film.son.mka"), None)
     assert audio.audio_source_for(str(tmp_path / "absent.mp4")) is None
 
 
 def test_play_settings_carry_sound():
     old = library.PlaySettings(1, 0, 15).encode()
     assert len(old) == 7 and library.PlaySettings.decode(old).sound      # ancienne calculatrice : son oui
+    muted = library.PlaySettings.decode(library.PlaySettings(1, 0, 15, sound=False).encode())
+    assert not muted.sound and muted.volume is None and muted.offset is None   # réglages du casque
     settings = library.PlaySettings(1, 0, 15, sound=False, volume=40, offset=-120)
     data = settings.encode()
     assert len(data) == 11
     back = library.PlaySettings.decode(data)
     assert (back.sound, back.volume, back.offset) == (False, 40, -120)
     assert back.key() == library.PlaySettings(1, 0, 15).key()           # le son ne change pas la conversion
+    # Volume 255 : celui gardé pour le casque
+    assert library.PlaySettings.decode(bytes([1, 1, 0, 15, 1, 1, 1, 1, 255, 0, 0])).volume is None
+
+
+def test_store_keeps_volume_and_offset_per_headset(tmp_path):
+    store = audio.AudioStore(str(tmp_path / "audio.json"))
+    headsets = audio.SimulatedAudio(store, log=lambda m: None, delay=0)
+    headsets.pair("F4:AF:E7:01:02:03")
+    headsets.set_volume(100)
+    store.set_for("F4:AF:E7:01:02:03", "decalage", 120)
+    again = audio.AudioStore(store.path)
+    assert again.volume_for("F4:AF:E7:01:02:03") == 100 and again.offset_for("F4:AF:E7:01:02:03") == 120
+    assert headsets.status()["volume"] == 100 and headsets.status()["decalage"] == 120
+    again.headsets["00:1B:66:AA:BB:CC"] = {"nom": "autre", "volume": 30}
+    assert again.volume_for("00:1B:66:AA:BB:CC") == 30
 
 
 def _audio_service(tmp_path):
@@ -186,7 +313,17 @@ def test_service_scan_pair_status_forget(tmp_path):
     # Réglages par défaut
     session.port_handlers[ws.PORT_WIRELESS](ws.PORT_WIRELESS, bytes([ws.REQ_AUDIO_SETTINGS, 35]) +
                                             (-80).to_bytes(2, "little", signed=True))
-    assert headsets.store.data["volume"] == 35 and headsets.store.data["decalage"] == -80
+    assert headsets.store.volume_for() == 35 and headsets.store.offset_for() == -80
+    # Calibrage : des éclairs, puis fin
+    session.sent.clear()
+    sent = _ask(session, service, bytes([ws.REQ_AUDIO_CALIBRATE, 1]), lambda m: m[0] == ws.REP_AUDIO_FLASH)
+    assert any(m[0] == ws.REP_RESULT and m[1] == ws.REQ_AUDIO_CALIBRATE for m in sent)
+    session.port_handlers[ws.PORT_WIRELESS](ws.PORT_WIRELESS, bytes([ws.REQ_AUDIO_SETTINGS, 35]) +
+                                            (250).to_bytes(2, "little", signed=True))
+    assert service.calibration.offset_s == 0.25 and headsets.store.offset_for() == 250
+    _ask(session, service, bytes([ws.REQ_AUDIO_CALIBRATE, 0]),
+         lambda m: m[0] == ws.REP_RESULT and m[1] == ws.REQ_AUDIO_CALIBRATE and b"termin" in m)
+    assert service.calibration is None
     session.sent.clear()
     _ask(session, service, bytes([ws.REQ_AUDIO_FORGET]) + name,
          lambda m: m[0] == ws.REP_RESULT and m[1] == ws.REQ_AUDIO_FORGET)
@@ -229,19 +366,3 @@ def test_sync_test_command_flashes_and_beeps_together():
     sound = argv[argv.index("-i", argv.index("-i") + 1) + 1]
     assert "lt(mod(t\\,1)\\,0.1)" in video and "lt(mod(t\\,1)\\,0.1)" in sound
     assert "d=10" in video and "d=10" in sound and argv[-1] == "/x/mire.mp4"
-
-
-def test_player_pids_follow_the_pipe():
-    class FakePipe:
-        def stop(self):
-            pass
-
-        def pids(self):
-            return [11, 12]
-
-    player = audio.AudioPlayer("/x/a.mp4", 150, spawn=lambda d, p: FakePipe())
-    assert player.pids() == []
-    player.follow(0.0, 0.0, True)
-    assert player.pids() == [11, 12]
-    player.close()
-    assert player.pids() == []

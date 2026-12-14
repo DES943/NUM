@@ -614,10 +614,6 @@ void Settings::encode(uint8_t * out) const {
   out[5] = static_cast<uint8_t>(dither);
   out[6] = banner ? 1 : 0;
   out[7] = sound ? 1 : 0;
-  out[8] = volume > 100 ? 100 : volume;
-  uint16_t raw = static_cast<uint16_t>(offset);
-  out[9] = raw & 0xFF;
-  out[10] = raw >> 8;
 }
 
 bool Settings::decode(const uint8_t * data, size_t length) {
@@ -638,13 +634,8 @@ bool Settings::decode(const uint8_t * data, size_t length) {
   dither = static_cast<Dither>(data[5]);
   banner = data[6] != 0;
   sound = true;
-  volume = 60;
-  offset = 0;
   if (length >= k_encodedSize) {
     sound = data[7] != 0;
-    volume = data[8] > 100 ? 100 : data[8];
-    int16_t value = static_cast<int16_t>(data[9] | (data[10] << 8));
-    offset = value < -k_maxOffset ? -k_maxOffset : (value > k_maxOffset ? k_maxOffset : value);
   }
   return true;
 }
@@ -704,6 +695,14 @@ size_t EncodeVolume(uint8_t volume, bool muted, uint8_t * out) {
   out[1] = volume > 100 ? 100 : volume;
   out[2] = muted ? 1 : 0;
   return 3;
+}
+
+bool ParseVolume(const uint8_t * payload, size_t length, uint8_t * volume) {
+  if (length < 2 || payload[0] != k_volume) {
+    return false;
+  }
+  *volume = payload[1] > 100 ? 100 : payload[1];
+  return true;
 }
 
 size_t EncodeSpeed(uint16_t percent, uint8_t * out) {

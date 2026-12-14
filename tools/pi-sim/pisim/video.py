@@ -1484,6 +1484,9 @@ class Streamer:
         self.end_note = None            # pourquoi le BILAN manque (voir _finish_stream)
         self.audio = None               # audio.AudioPlayer : son sur le casque Bluetooth, ou None
         self.on_volume = None           # fonction(volume, muet) : volume du casque (AVRCP)
+        self.volume = None              # volume du casque au départ (%) : annoncé à la calculatrice
+        self._frame_bytes = 2048.0      # taille moyenne d'une trame (retard de la file USB)
+        self._link_rate = 600_000.0     # débit de la liaison (octets/s), moyenne glissante
 
     def pump(self):
         self.link.poll()
@@ -1717,6 +1720,16 @@ class Streamer:
             self.pump()
         return asked
 
+    def display_lag(self) -> float:
+        """Temps (s) entre le choix d'une image et son affichage : la file de
+        la liaison (trames en attente à son débit), puis réception, décodage
+        et dessin sur la calculatrice (audio.VIDEO_LAG_MS)."""
+        from .audio import VIDEO_LAG_MS
+        queued = getattr(self.link, "queued_frames", 0) or 0
+        if callable(queued):
+            queued = queued()
+        return VIDEO_LAG_MS / 1000 + min(0.5, queued * self._frame_bytes / max(50_000.0, self._link_rate))
+
     def run(self, source, name: str, duration=None, loop=False, report=True) -> dict:
         """Envoie jusqu'à la fin de la source (ou duration secondes, ou STOP) ;
         renvoie les chiffres de pi-sim et le BILAN de la calculatrice.
@@ -1742,6 +1755,11 @@ class Streamer:
             self.pump()
             time.sleep(0.001)
         self.link.always_active = True
+        if self.audio is not None and self.audio.active:
+            self.audio.display_lag = self.display_lag
+            if self.volume is not None:
+                # Volume gardé pour ce casque : la calculatrice l'affiche (Alpha + / Alpha −)
+                self.session.send_normal(PORT_CATALOG, bytes([VOLUME, max(0, min(100, self.volume)), 0]))
         from .meter import ProcessMeter
         from . import priority
         priority.set_thread("haute")    # l'envoi passe avant la conversion (Windows)
@@ -1763,6 +1781,7 @@ class Streamer:
         preparing = False
         prepare_began = last_prepare = 0.0
         last_report, images_at_report, bytes_at_report = start, 0, 0
+        rate_mark = (start, 0)
         last_position = 0.0
         period = 1.0 / self.fps
         interrupted = False
@@ -1815,8 +1834,15 @@ class Streamer:
                     target = None
                     self._position_due = True
                 if self.audio is not None:
-                    # Son : seulement à vitesse normale, pendant que la vidéo avance
-                    self.audio.follow(now, media_time(now), paused_at is None and not preparing and speed == 1.0)
+                    # Son : seulement à vitesse normale, pendant que la vidéo
+                    # avance. Ensuite le son est l'horloge maître : la vidéo
+                    # envoie l'image de la position qui sort du casque (plus
+                    # le retard de l'image), elle attend ou saute des images
+                    playing = paused_at is None and not preparing and speed == 1.0
+                    self.audio.follow(now, media_time(now), playing)
+                    heard = self.audio.video_position(time.monotonic()) if playing else None
+                    if heard is not None:
+                        media_base, media_start = heard, now
                 if now - last_usage >= USAGE_PERIOD:
                     self._send_usage(source, media_time(now))
                     last_usage = now
@@ -1930,6 +1956,12 @@ class Streamer:
                             self.stride = lower
                             stride_changed = now
                 target += self.stride * base
+                if now - rate_mark[0] >= 1.0:
+                    # Débit de la liaison : il donne le retard de la file (son)
+                    sent = self.bytes - rate_mark[1]
+                    if sent > 0:
+                        self._link_rate = 0.5 * self._link_rate + 0.5 * sent / (now - rate_mark[0])
+                    rate_mark = (now, self.bytes)
                 if report and now - last_report >= 1.0:
                     span = now - last_report
                     u = self.usage or {}
@@ -1988,7 +2020,8 @@ class Streamer:
             "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
             "usage": self.usage_summary(), "stages": stage_report(stages),
             "audio": None if self.audio is None or not self.audio.active else
-            {"starts": self.audio.starts, "latency_ms": round(self.audio.sync.latency * 1000)},
+            {"starts": self.audio.starts, "shift_ms": round(self.audio.sync.shift * 1000),
+             "delays_ms": list(self.audio.delays[:1] + self.audio.delays[-1:])},
             "usb_host": usb_host_report(link_stats.since(usb_mark), sent_seconds, self.images)
             if usb_mark is not None else None,
         }
@@ -2048,8 +2081,12 @@ def print_result(result: dict, log) -> None:
         log("         charge : " + ", ".join(parts))
     a = result.get("audio")
     if a:
-        log(f"         son : retard compensé {a['latency_ms']} ms (casque + aplay + vidéo - décalage), "
-            f"lancé {a['starts']} fois (départ, reprise, avance)")
+        delays = a.get("delays_ms") or []
+        text = f"         son : horloge maître, lancé {a['starts']} fois (départ, reprise, avance)"
+        if delays:
+            text += f" ; retard du son {delays[0]} ms au début, {delays[-1]} ms à la fin (tampons + casque)"
+        text += f" ; avance sur l'image {a.get('shift_ms', 0)} ms (retard de l'image - réglage)"
+        log(text)
     stages = stage_text(result.get("stages"))
     if stages:
         log(f"         par image envoyée : {stages} ; écart final {stride_text(result.get('stride', 1))}")

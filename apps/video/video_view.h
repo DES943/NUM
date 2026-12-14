@@ -27,8 +27,6 @@ enum class SettingRow : uint8_t {
   Dither,
   Banner,
   Sound,
-  Volume,
-  Offset,
   Defaults,
   Count
 };

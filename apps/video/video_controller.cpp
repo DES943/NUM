@@ -199,10 +199,12 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
     updateProgress(now);
     return true;
   }
-  if (event == Ion::Events::Plus || event == Ion::Events::Minus || event == Ion::Events::Zero) {
-    // Volume du casque : + et −, 0 muet ; affiché quelques instants
-    changeVolume(event == Ion::Events::Plus ? k_volumeStep : (event == Ion::Events::Minus ? -k_volumeStep : 0),
-                 event == Ion::Events::Zero, now);
+  /* Volume du casque : Alpha + et Alpha − (minuscule ou majuscule selon le
+   * verrou alpha), 0 muet ; affiché quelques instants */
+  bool volumeUp = event == Ion::Events::LowerZ || event == Ion::Events::UpperZ;
+  bool volumeDown = event == Ion::Events::Space || event == Ion::Events::Event::ShiftAlphaKey(Ion::Keyboard::Key::Minus);
+  if (volumeUp || volumeDown || event == Ion::Events::Zero) {
+    changeVolume(volumeUp ? k_volumeStep : (volumeDown ? -k_volumeStep : 0), event == Ion::Events::Zero, now);
     return true;
   }
   if (event == Ion::Events::Back) {
@@ -468,26 +470,7 @@ void VideoController::changeSetting(int direction) {
       break;
     case SettingRow::Sound:
       s->sound = !s->sound;
-      m_view.reloadRow(static_cast<int>(SettingRow::Volume));
-      m_view.reloadRow(static_cast<int>(SettingRow::Offset));
       break;
-    case SettingRow::Volume: {
-      if (!s->sound) {
-        return;
-      }
-      int volume = s->volume + direction * k_volumeStep;
-      s->volume = volume < 0 ? 100 : (volume > 100 ? 0 : volume);
-      break;
-    }
-    case SettingRow::Offset: {
-      if (!s->sound) {
-        return;
-      }
-      int offset = s->offset + direction * 20;
-      s->offset = offset < -Settings::k_maxOffset ? -Settings::k_maxOffset
-                : (offset > Settings::k_maxOffset ? Settings::k_maxOffset : offset);
-      break;
-    }
     default:
       if (direction > 0) {
         s->reset();
@@ -682,6 +665,14 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       }
       return;
     }
+    case k_volume: {
+      // Volume gardé pour ce casque, au départ de la lecture
+      uint8_t volume;
+      if (ParseVolume(message, length, &volume)) {
+        m_status.volume = volume;
+      }
+      return;
+    }
     case k_position: {
       Position position;
       if (!ParsePosition(message, length, &position)) {
@@ -753,7 +744,7 @@ void VideoController::startStream(uint64_t now) {
   m_bufferedMs = k_unknownMs;
   m_status.fast = false;
   m_status.volumeBadge = false;
-  m_status.volume = m_settings->volume;
+  m_status.volume = 60;          // le Pi envoie le volume gardé pour le casque (VOLUME)
   m_status.muted = false;
   m_okHold.cancel();
   m_scrub.cancel();

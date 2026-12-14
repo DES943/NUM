@@ -48,10 +48,7 @@ SCAN_S = 8.0                # recherche BR/EDR
 CONNECT_TRIES = 3
 RECONNECT_DELAY_S = 5.0     # au lancement : le Bluetooth a le temps de s'allumer
 NUM_WIFI = "/usr/local/sbin/num-wifi"
-DEFAULT_VOLUME = 60         # %
-APLAY_BUFFER_US = 100_000   # tampon d'aplay : il compte dans le retard du son
-VIDEO_LAG_MS = 40           # la calculatrice affiche une image ~40 ms après son envoi (USB + décodage)
-RESYNC_S = 0.15             # écart son / vidéo au-delà duquel le son est relancé
+DEFAULT_VOLUME = 60         # % (casque neuf ; ensuite le dernier volume choisi pour ce casque)
 NO_HEADSET = "Aucun casque connecté"
 
 
@@ -310,8 +307,10 @@ def store_path() -> str:
 
 
 class AudioStore:
-    """Casques appairés par NUM, dernier casque, volume (%), décalage (ms),
-    son oui/non. Écrit à chaque changement (petit fichier)."""
+    """Casques appairés par NUM, dernier casque, et pour chaque casque son
+    dernier volume (%) et son réglage de décalage (ms, positif : son plus
+    tôt). Les valeurs globales « volume »/« decalage » servent aux casques
+    neufs. Écrit à chaque changement (petit fichier)."""
 
     def __init__(self, path: str = None):
         self.path = path or store_path()
@@ -343,7 +342,8 @@ class AudioStore:
         return self.data.get("dernier", "")
 
     def remember(self, address: str, name: str) -> None:
-        self.headsets[address] = {"nom": name, "vu": time.strftime("%Y-%m-%d %H:%M")}
+        entry = self.headsets.setdefault(address, {})
+        entry.update(nom=name, vu=time.strftime("%Y-%m-%d %H:%M"))
         self.data["dernier"] = address
         self.save()
 
@@ -354,6 +354,24 @@ class AudioStore:
         self.save()
 
     def set(self, key: str, value) -> None:
+        self.data[key] = value
+        self.save()
+
+    # Réglages par casque (le casque connecté, sinon le dernier)
+
+    def volume_for(self, address: str = None) -> int:
+        entry = self.headsets.get(address or self.last, {})
+        return int(entry.get("volume", self.data.get("volume", DEFAULT_VOLUME)))
+
+    def offset_for(self, address: str = None) -> int:
+        entry = self.headsets.get(address or self.last, {})
+        return clamp_offset(entry.get("decalage", self.data.get("decalage", 0)))
+
+    def set_for(self, address: str, key: str, value) -> None:
+        """volume ou decalage d'un casque (aussi la valeur des casques neufs)."""
+        address = address or self.last
+        if address:
+            self.headsets.setdefault(address, {})[key] = value
         self.data[key] = value
         self.save()
 
@@ -515,29 +533,44 @@ class SystemAudio:
         return None
 
     def set_volume(self, percent: int) -> bool:
-        """Volume du casque (AVRCP) par bluealsa-cli ; False : volume
-        logiciel (le lecteur l'applique au prochain départ)."""
+        """Volume du casque, mémorisé pour ce casque. True : volume absolu du
+        casque (AVRCP, SoftVolume coupé dans bluealsa), le son part à pleine
+        échelle ; False : volume logiciel (gain du lecteur, limiteur)."""
         percent = max(0, min(100, int(percent)))
-        self.store.set("volume", percent)
+        current = self.connected()
+        self.store.set_for(current[0] if current else None, "volume", percent)
         if not shutil.which("bluealsa-cli"):
             return False
         try:
-            pcms = self._run_process(["bluealsa-cli", "list-pcms"], capture_output=True, text=True,
-                                     timeout=5).stdout.split()
-            level = str(round(percent * 127 / 100))
-            done = False
+            pcms = [p for p in self._run_process(["bluealsa-cli", "list-pcms"], capture_output=True, text=True,
+                                                 timeout=5).stdout.split() if p.endswith("/a2dpsrc/sink")]
+            native = False
             for pcm in pcms:
-                if pcm.endswith("/a2dpsrc/sink"):
-                    self._run_process(["bluealsa-cli", "volume", pcm, level], capture_output=True, timeout=5)
-                    done = True
-            return done
+                native = self._native_volume(pcm) or native
+                # Volume absolu : le niveau du casque ; sinon bluealsa reste à
+                # fond et le lecteur applique le gain (une seule atténuation)
+                level = str(round(percent * 127 / 100)) if native else "127"
+                self._run_process(["bluealsa-cli", "volume", pcm, level], capture_output=True, timeout=5)
+            return native
         except (OSError, subprocess.TimeoutExpired):
             return False
 
+    def _native_volume(self, pcm: str) -> bool:
+        """Coupe le volume logiciel de bluealsa (AVRCP absolu) ; True si le
+        casque l'accepte (SoftVolume reste false)."""
+        for state in ("off", "n"):
+            result = self._run_process(["bluealsa-cli", "soft-volume", pcm, state], capture_output=True,
+                                       text=True, timeout=5)
+            if getattr(result, "returncode", 1) == 0:
+                break
+        info = self._run_process(["bluealsa-cli", "info", pcm], capture_output=True, text=True, timeout=5).stdout
+        return parse_soft_volume(info) is False
+
     def status(self) -> dict:
         current = self.connected()
-        result = {"connecte": bool(current), "volume": self.store.data.get("volume", DEFAULT_VOLUME),
-                  "decalage": self.store.data.get("decalage", 0), "connus": len(self.store.headsets)}
+        address = current[0] if current else None
+        result = {"connecte": bool(current), "volume": self.store.volume_for(address),
+                  "decalage": self.store.offset_for(address), "connus": len(self.store.headsets)}
         if current:
             result.update(adresse=current[0], nom=current[1], retard_ms=self.delay_ms(current[0]))
         elif self.store.last:
@@ -557,6 +590,14 @@ class SystemAudio:
             return True
         except AudioError:
             return False
+
+
+def parse_soft_volume(text: str):
+    """« SoftVolume: false » (bluealsa-cli info) -> False ; absent : None."""
+    match = re.search(r"SoftVolume:\s*(\w+)", text or "", re.IGNORECASE)
+    if not match:
+        return None
+    return match.group(1).lower() in ("true", "yes", "on", "1")
 
 
 def explain(output: str, what: str) -> str:
@@ -644,12 +685,12 @@ class SimulatedAudio:
     def set_volume(self, percent: int) -> bool:
         percent = max(0, min(100, int(percent)))
         self.volume_calls.append(percent)
-        self.store.set("volume", percent)
+        self.store.set_for(self.current, "volume", percent)
         return True
 
     def status(self) -> dict:
-        result = {"connecte": self.current is not None, "volume": self.store.data.get("volume", DEFAULT_VOLUME),
-                  "decalage": self.store.data.get("decalage", 0), "connus": len(self.store.headsets)}
+        result = {"connecte": self.current is not None, "volume": self.store.volume_for(self.current),
+                  "decalage": self.store.offset_for(self.current), "connus": len(self.store.headsets)}
         if self.current:
             result.update(adresse=self.current, nom=self.devices[self.current], retard_ms=150.0)
         elif self.store.last:
@@ -689,45 +730,101 @@ def shared():
     return _shared
 
 
-def player_spawn(backend):
-    """Lecteur réel (ffmpeg | aplay) ; casques simulés : faux lecteur muet."""
-    if getattr(backend, "simulated", False):
-        return lambda decode, play: _SilentPipe(decode)
-    return None
+# --- Lecture synchronisée : le son est l'horloge maître ---
+#
+# Comme un lecteur vidéo classique : le son part à une position et ne
+# s'arrête plus (pas de relance pour rattraper l'image) ; la vidéo regarde
+# quelle position sort *vraiment* du casque et envoie l'image qui doit être
+# affichée à cet instant (elle attend ou saute des images). Position
+# entendue = départ + (trames écrites − trames encore en attente dans les
+# tampons, snd_pcm_delay) / débit − retard du casque (Delay BlueZ, s'il
+# n'est pas déjà compté par bluealsa) ; l'image envoyée maintenant
+# s'affiche après la file USB, la réception et le dessin (`display_lag`),
+# d'où un décalage « shift » = retard de l'image − réglage manuel.
+
+RATE = 48000
+CHANNELS = 2
+FRAME_BYTES = 4                     # S16_LE stéréo
+CHUNK_FRAMES = 960                  # 20 ms par écriture
+AUDIO_BUFFER_MS = 80                # tampon ALSA demandé : 50 à 100 ms, sans coupures
+VIDEO_LAG_MS = 40                   # image envoyée -> affichée (réception, décodage, écran), sans la file USB
+OFFSET_MAX_MS = 300                 # réglage manuel : ±300 ms autour du calcul automatique
+START_HOLD_S = 1.5                  # son pas encore sorti : la vidéo l'attend au plus autant
+RESYNC_S = 0.15                     # écart vidéo / son au-delà duquel le son repart (avance, recul…)
+BOOST_AT_100 = 1.6                  # gain logiciel à 100 % (+4 dB), limiteur contre la saturation
+DEFAULT_HEADSET_DELAY_MS = 150.0    # casque qui n'annonce rien
 
 
-class _SilentPipe:
-    def __init__(self, decode):
-        self.command = decode
-
-    def poll(self):
-        return None
-
-    def stop(self):
-        pass
+def clamp_offset(offset_ms) -> int:
+    return max(-OFFSET_MAX_MS, min(OFFSET_MAX_MS, int(offset_ms or 0)))
 
 
-# --- Lecture synchronisée ---
+class AudioClock:
+    """Pur : position (s) du son qui sort du casque.
 
-def latency_s(headset_delay_ms, offset_ms: int = 0) -> float:
-    """Temps entre l'écriture d'un échantillon et le moment où il sort du
-    casque, moins le retard de l'image sur la calculatrice : le son doit
-    partir d'autant en avance sur la vidéo."""
-    delay = headset_delay_ms if headset_delay_ms is not None else 150.0
-    return (APLAY_BUFFER_US / 1000 + delay + offset_ms - VIDEO_LAG_MS) / 1000
+    start(origin) au départ d'une lecture ; note(now, written, delay) après
+    chaque écriture (trames écrites depuis le départ, trames encore en
+    attente : snd_pcm_delay). heard(now) : None tant que rien n'a été
+    écrit ; sinon origin + trames jouées / débit (extrapolé depuis la
+    dernière note, jamais au-delà de ce qui a été écrit) − retard du casque.
+    Le retard du casque n'est retiré que si la sortie ne le compte pas déjà
+    (bluealsa peut l'ajouter à snd_pcm_delay : délai plus grand que notre
+    propre tampon)."""
+
+    def __init__(self, rate=RATE, headset_delay_s=DEFAULT_HEADSET_DELAY_MS / 1000, buffer_frames=None):
+        self.rate = rate
+        self.headset_delay_s = headset_delay_s
+        self.buffer_frames = buffer_frames
+        self.delay_included = False     # snd_pcm_delay compte déjà le casque
+        self.origin = None
+        self._note = None
+        self.max_delay_frames = 0
+
+    def start(self, origin: float) -> None:
+        self.origin, self._note = origin, None
+
+    def note(self, now: float, written: int, delay: int) -> None:
+        delay = max(0, int(delay))
+        self.max_delay_frames = max(self.max_delay_frames, delay)
+        if self.buffer_frames and delay > self.buffer_frames + self.rate * 0.05:
+            self.delay_included = True
+        self._note = (now, written, delay)
+
+    def played_s(self, now: float):
+        if self._note is None:
+            return None
+        noted_at, written, delay = self._note
+        if written <= delay:
+            return 0.0                  # rien n'est encore sorti des tampons
+        played = (written - delay) / self.rate + max(0.0, now - noted_at)
+        return min(played, written / self.rate)
+
+    def output_delay_s(self, now: float = None) -> float:
+        """Retard total du son : tampons + casque (affiché dans les bilans)."""
+        delay = self._note[2] / self.rate if self._note else 0.0
+        return delay + (0.0 if self.delay_included else self.headset_delay_s)
+
+    def heard(self, now: float):
+        played = self.played_s(now)
+        if played is None or self.origin is None:
+            return None
+        return self.origin + played - (0.0 if self.delay_included else self.headset_delay_s)
 
 
 class AudioSync:
-    """Pur : suit la vidéo et dit quand (re)lancer ou couper le son.
-    update(now, media_s, playing) -> ("start", position) | ("stop",) | None.
-    playing : lecture à vitesse normale (pas en pause, pas en préparation,
-    pas en 2x). Le son est relancé dès que la vidéo s'écarte de plus de
-    RESYNC_S de ce que le son joue (avance, recul, reprise)."""
+    """Pur : décide quand (re)lancer ou couper le son.
+    update(now, media_s, playing, reference) -> ("start", position) |
+    ("stop",) | None. reference : position que le son impose à la vidéo
+    (AudioPlayer.video_position) ; None : le son suit l'horloge murale
+    depuis son départ. Le son repart quand la vidéo s'en écarte de plus de
+    RESYNC_S (avance, recul, changement de vidéo), et il part en avance de
+    shift (retard de l'image − réglage manuel) pour que l'image n'ait pas à
+    sauter au départ."""
 
-    def __init__(self, latency: float = 0.0):
-        self.latency = latency
+    def __init__(self, shift: float = 0.0):
+        self.shift = shift
         self.running = False
-        self._origin = None             # (instant, position) du dernier départ
+        self._origin = None             # (instant, position vidéo) du dernier départ
 
     def expected(self, now: float):
         if not self.running or self._origin is None:
@@ -735,32 +832,453 @@ class AudioSync:
         started, position = self._origin
         return position + (now - started)
 
-    def update(self, now: float, media_s: float, playing: bool):
+    def update(self, now: float, media_s: float, playing: bool, reference=None):
         if not playing:
             if self.running:
                 self.running = False
                 return ("stop",)
             return None
-        expected = self.expected(now)
+        expected = reference if (reference is not None and self.running) else self.expected(now)
         if expected is not None and abs(expected - media_s) <= RESYNC_S:
             return None
         self.running = True
         self._origin = (now, media_s)
-        return ("start", max(0.0, media_s + self.latency))
+        return ("start", max(0.0, media_s - self.shift))
 
 
-def audio_command(source: str, position: float, volume: int, ffmpeg="ffmpeg"):
-    """ffmpeg : piste audio de source depuis position, en PCM 48 kHz stéréo."""
+def software_gain(volume: int, boost: float = BOOST_AT_100) -> float:
+    """Volume logiciel (casque sans volume absolu AVRCP) : 0-100 % -> gain,
+    jusqu'à +4 dB à 100 % (un limiteur évite la saturation)."""
+    volume = max(0, min(100, int(volume)))
+    return round(boost * (volume / 100) ** 1.5, 3)
+
+
+def audio_command(source: str, position: float, gain: float = 1.0, ffmpeg="ffmpeg", section=None):
+    """ffmpeg : piste audio de source depuis position, en PCM 48 kHz stéréo.
+    section : (début, fin) en octets de la piste rangée dans un .numv
+    (protocole subfile de ffmpeg, sans copie). Au-dessus de 1, un limiteur
+    évite la saturation."""
+    path = source if section is None else f"subfile,,start,{section[0]},end,{section[1]},,:{source}"
     command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, position):.3f}",
-               "-i", source, "-vn", "-sn", "-dn"]
-    if volume != 100:
-        command += ["-af", f"volume={max(0, volume) / 100:.2f}"]
-    return command + ["-f", "s16le", "-ar", "48000", "-ac", "2", "-"]
+               "-i", path, "-vn", "-sn", "-dn"]
+    filters = []
+    if abs(gain - 1.0) > 1e-3:
+        filters.append(f"volume={max(0.0, gain):.2f}")
+    if gain > 1.0:
+        filters.append("alimiter=limit=0.95:level=disabled")
+    if filters:
+        command += ["-af", ",".join(filters)]
+    return command + ["-f", "s16le", "-ar", str(RATE), "-ac", str(CHANNELS), "-"]
 
 
-def aplay_command(device: str = "bluealsa"):
-    return ["aplay", "-q", "-D", device, "-f", "S16_LE", "-r", "48000", "-c", "2",
-            f"--buffer-time={APLAY_BUFFER_US}", "-"]
+def aplay_command(device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS):
+    return ["aplay", "-q", "-D", device, "-f", "S16_LE", "-r", str(RATE), "-c", str(CHANNELS),
+            f"--buffer-time={buffer_ms * 1000}", "-"]
+
+
+# Sources de PCM
+
+class FfmpegReader:
+    """PCM décodé par ffmpeg (sous-processus)."""
+
+    def __init__(self, argv):
+        self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def read(self, size: int) -> bytes:
+        return self.process.stdout.read(size)
+
+    def pids(self) -> list:
+        return [self.process.pid] if self.process.poll() is None else []
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+        try:
+            self.process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        try:
+            self.process.stdout.close()
+        except OSError:
+            pass
+
+
+class ToneReader:
+    """PCM calculé : un bip de 1 kHz de 100 ms à chaque seconde entière de
+    la position (mire du calibrage) ; amplitude 0 : silence (casques
+    simulés). seconds : durée (None : sans fin)."""
+
+    def __init__(self, position: float = 0.0, amplitude: float = 0.5, seconds=None):
+        import math
+        self.frame = int(round(position * RATE))
+        self.end = None if seconds is None else self.frame + int(seconds * RATE)
+        self.amplitude = amplitude
+        self._closed = False
+        beep = []
+        for i in range(RATE // 10):
+            value = int(32767 * amplitude * math.sin(2 * math.pi * 1000 * i / RATE)) if amplitude else 0
+            beep.append(value)
+        self._beep = beep
+
+    def read(self, size: int) -> bytes:
+        if self._closed:
+            return b""
+        frames = size // FRAME_BYTES
+        if self.end is not None:
+            frames = min(frames, self.end - self.frame)
+            if frames <= 0:
+                return b""
+        out = bytearray(frames * FRAME_BYTES)
+        if self.amplitude:
+            for k in range(frames):
+                offset = (self.frame + k) % RATE
+                if offset < len(self._beep):
+                    value = self._beep[offset].to_bytes(2, "little", signed=True)
+                    out[4 * k:4 * k + 2] = value
+                    out[4 * k + 2:4 * k + 4] = value
+        self.frame += frames
+        return bytes(out)
+
+    def pids(self) -> list:
+        return []
+
+    def close(self) -> None:
+        self._closed = True
+
+
+# Sorties
+
+class AlsaOutput:
+    """Sortie ALSA directe (libasound par ctypes, sans dépendance) : tampon
+    court (snd_pcm_set_params, AUDIO_BUFFER_MS) et snd_pcm_delay, le vrai
+    retard des tampons. Lève OSError si libasound ou le périphérique
+    manquent."""
+
+    def __init__(self, device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS):
+        import ctypes
+        import ctypes.util
+        name = ctypes.util.find_library("asound") or "libasound.so.2"
+        lib = ctypes.CDLL(name)
+        lib.snd_pcm_open.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        lib.snd_pcm_set_params.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                                           ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
+        lib.snd_pcm_get_params.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong),
+                                           ctypes.POINTER(ctypes.c_ulong)]
+        lib.snd_pcm_writei.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_ulong]
+        lib.snd_pcm_writei.restype = ctypes.c_long
+        lib.snd_pcm_delay.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_long)]
+        lib.snd_pcm_recover.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        for function in ("snd_pcm_drop", "snd_pcm_close"):
+            getattr(lib, function).argtypes = [ctypes.c_void_p]
+        self._ctypes, self._lib = ctypes, lib
+        handle = ctypes.c_void_p()
+        error = lib.snd_pcm_open(ctypes.byref(handle), device.encode(), 0, 0)      # PLAYBACK, bloquant
+        if error < 0:
+            raise OSError(f"snd_pcm_open {device} : {error}")
+        self._pcm = handle
+        # S16_LE = 2, RW_INTERLEAVED = 3, rééchantillonnage permis
+        error = lib.snd_pcm_set_params(handle, 2, 3, CHANNELS, RATE, 1, buffer_ms * 1000)
+        if error < 0:
+            lib.snd_pcm_close(handle)
+            raise OSError(f"snd_pcm_set_params : {error}")
+        buffer_size, period_size = ctypes.c_ulong(), ctypes.c_ulong()
+        if lib.snd_pcm_get_params(handle, ctypes.byref(buffer_size), ctypes.byref(period_size)) >= 0:
+            self.buffer_frames = int(buffer_size.value)
+        else:
+            self.buffer_frames = RATE * buffer_ms // 1000
+        self.name = f"alsa {device}"
+
+    def write(self, data: bytes) -> None:
+        frames = len(data) // FRAME_BYTES
+        offset = 0
+        while frames > 0:
+            done = self._lib.snd_pcm_writei(self._pcm, data[offset * FRAME_BYTES:], frames)
+            if done < 0:
+                if self._lib.snd_pcm_recover(self._pcm, int(done), 1) < 0:
+                    raise OSError(f"snd_pcm_writei : {done}")
+                continue                # sous-alimentation rattrapée : on réécrit
+            frames -= done
+            offset += done
+
+    def delay_frames(self, written: int) -> int:
+        delay = self._ctypes.c_long()
+        if self._lib.snd_pcm_delay(self._pcm, self._ctypes.byref(delay)) < 0:
+            return min(written, self.buffer_frames)
+        return int(delay.value)
+
+    def close(self) -> None:
+        if self._pcm is not None:
+            self._lib.snd_pcm_drop(self._pcm)
+            self._lib.snd_pcm_close(self._pcm)
+            self._pcm = None
+
+
+class AplayOutput:
+    """Repli sans libasound : aplay par un tube réduit à 4 Ko ; le retard
+    est estimé (tampon d'aplay + tube), pas mesuré."""
+
+    def __init__(self, device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS):
+        self.process = subprocess.Popen(aplay_command(device, buffer_ms), stdin=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
+        pipe_bytes = 65536
+        try:
+            import fcntl
+            pipe_bytes = fcntl.fcntl(self.process.stdin.fileno(), 1031, 4096)     # F_SETPIPE_SZ
+        except (ImportError, OSError):
+            pass
+        self.buffer_frames = RATE * buffer_ms // 1000 + pipe_bytes // FRAME_BYTES
+        self.name = f"aplay {device}"
+
+    def write(self, data: bytes) -> None:
+        self.process.stdin.write(data)
+
+    def delay_frames(self, written: int) -> int:
+        return min(written, self.buffer_frames)
+
+    def pids(self) -> list:
+        return [self.process.pid] if self.process.poll() is None else []
+
+    def close(self) -> None:
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        if self.process.poll() is None:
+            self.process.terminate()
+        try:
+            self.process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+
+class FakeOutput:
+    """Casque simulé : consomme en temps réel, retard fixe (tampon de
+    buffer_ms). Essais et Mac."""
+
+    def __init__(self, buffer_ms: int = AUDIO_BUFFER_MS, clock=time.monotonic, sleep=time.sleep):
+        self.buffer_frames = RATE * buffer_ms // 1000
+        self._clock, self._sleep = clock, sleep
+        self._started = None
+        self.written = 0
+        self.name = "simulée"
+
+    def _played(self) -> int:
+        if self._started is None:
+            return 0
+        return min(self.written, int((self._clock() - self._started) * RATE))
+
+    def write(self, data: bytes) -> None:
+        frames = len(data) // FRAME_BYTES
+        while self.written - self._played() + frames > self.buffer_frames and self._started is not None:
+            self._sleep(0.005)
+        self.written += frames
+        if self._started is None and self.written >= self.buffer_frames // 2:
+            self._started = self._clock()       # départ quand le tampon est à moitié plein
+
+    def delay_frames(self, written: int) -> int:
+        return self.written - self._played()
+
+    def close(self) -> None:
+        pass
+
+
+def open_output(device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS, log=print):
+    """ALSA direct (retard mesuré), sinon aplay (retard estimé)."""
+    try:
+        return AlsaOutput(device, buffer_ms)
+    except (OSError, AttributeError) as error:
+        log(f"son : ALSA direct indisponible ({error}), aplay à la place")
+    return AplayOutput(device, buffer_ms)
+
+
+class Feed:
+    """Un fil lit le PCM (reader) et l'écrit dans la sortie (output) par
+    morceaux de 20 ms ; après chaque écriture, l'horloge note les trames
+    écrites et le retard des tampons."""
+
+    def __init__(self, reader, output, clock: AudioClock, log=print):
+        self.reader, self.output, self.clock, self._log = reader, output, clock, log
+        self.written = 0
+        self.ended = False
+        self.error = None
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True, name="son : lecture")
+        self.thread.start()
+
+    def _run(self):
+        try:
+            from . import priority
+            priority.set_thread("haute")
+        except Exception:
+            pass
+        try:
+            while not self._stop.is_set():
+                data = self.reader.read(CHUNK_FRAMES * FRAME_BYTES)
+                if not data:
+                    break
+                data = data[:len(data) // FRAME_BYTES * FRAME_BYTES]
+                if not data:
+                    continue
+                self.output.write(data)
+                self.written += len(data) // FRAME_BYTES
+                self.clock.note(time.monotonic(), self.written, self.output.delay_frames(self.written))
+        except Exception as error:
+            if not self._stop.is_set():
+                self.error = error
+                self._log(f"son : lecture interrompue ({error})")
+        finally:
+            self.ended = True
+
+    def poll(self):
+        return 0 if self.ended else None
+
+    def pids(self) -> list:
+        pids = []
+        for part in (self.reader, self.output):
+            if hasattr(part, "pids"):
+                pids += part.pids()
+        return pids
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self.reader.close()         # ffmpeg s'arrête : read() rend b""
+        except Exception:
+            pass
+        self.thread.join(timeout=1.0)
+        try:
+            self.output.close()
+        except Exception:
+            pass
+
+
+class AudioPlayer:
+    """Joue le son d'une vidéo, horloge maître de la lecture.
+
+    follow(now, media_s, playing) à chaque tour du Streamer : (re)lance ou
+    coupe le son ; video_position(now) donne ensuite la position de la
+    vidéo à envoyer (None : la vidéo garde sa propre horloge). Muet sans
+    casque connecté ou sans piste audio. spawn(position, gain) -> objet
+    avec stop(), poll(), pids() et .clock (essais : faux lecteur) ; par
+    défaut ffmpeg -> ALSA (bluealsa)."""
+
+    def __init__(self, source_path, headset_delay_ms=None, offset_ms=0, volume=DEFAULT_VOLUME, spawn=None,
+                 log=print, software_volume=True, section=None, simulated=False, display_lag=None):
+        self.source = source_path
+        self.section = section          # piste rangée dans un .numv : (début, fin) en octets
+        self.volume = volume
+        self.muted = False
+        self.software_volume = software_volume
+        self.simulated = simulated
+        self.headset_delay_s = (headset_delay_ms if headset_delay_ms is not None
+                                else DEFAULT_HEADSET_DELAY_MS) / 1000
+        self.offset_s = clamp_offset(offset_ms) / 1000
+        # Retard de l'image (s) : file USB + réception + affichage, fourni par le Streamer
+        self.display_lag = display_lag or (lambda: VIDEO_LAG_MS / 1000)
+        self.sync = AudioSync(self.shift())
+        self._spawn = spawn or self._spawn_feed
+        self._log = log
+        self._process = None
+        self._started_at = None
+        self.starts = 0
+        self.position = None            # dernière position de départ (son)
+        self.delays = []                # retard total du son (ms) relevé à chaque départ, puis à la fin
+
+    @property
+    def active(self) -> bool:
+        return self.source is not None
+
+    def shift(self) -> float:
+        """Avance du son sur la vidéo : retard de l'image − réglage manuel."""
+        return self.display_lag() - self.offset_s
+
+    def set_offset(self, offset_ms: int) -> None:
+        """Réglage manuel en direct (calibrage) : la vidéo suit, sans relance."""
+        self.offset_s = clamp_offset(offset_ms) / 1000
+        self.sync.shift = self.shift()
+
+    def follow(self, now: float, media_s: float, playing: bool) -> None:
+        if not self.active:
+            return
+        action = self.sync.update(now, media_s, playing and not self.muted, self.video_position(now))
+        if action is None:
+            return
+        self._stop_process()
+        if action[0] == "start":
+            self.sync.shift = self.shift()
+            position = max(0.0, media_s - self.sync.shift)
+            self.position = position
+            self.starts += 1
+            self._started_at = now
+            gain = software_gain(self.volume) if self.software_volume else 1.0
+            self._process = self._spawn(position, gain)
+            clock = getattr(self._process, "clock", None)
+            if clock is not None:
+                clock.start(position)
+
+    def video_position(self, now: float):
+        """Position de la vidéo imposée par le son (s), ou None. Tant que le
+        son n'est pas encore sorti du casque (départ, après une avance),
+        la vidéo attend sur la position de départ, START_HOLD_S au plus."""
+        process = self._process
+        if process is None or not self.sync.running:
+            return None
+        clock = getattr(process, "clock", None)
+        if clock is None:
+            return None
+        heard = clock.heard(now)
+        shift = self.sync.shift
+        if heard is None or heard < clock.origin:
+            if self._started_at is not None and now - self._started_at > START_HOLD_S:
+                return None             # le son ne sort pas : la vidéo n'attend plus
+            return clock.origin + shift
+        if getattr(process, "ended", False) and clock.played_s(now) is not None \
+                and clock.played_s(now) * clock.rate >= getattr(process, "written", 0) - 1:
+            return None                 # fin de la piste ou panne : la vidéo garde son horloge
+        return heard + shift
+
+    def output_delay_ms(self, now: float = None):
+        clock = getattr(self._process, "clock", None)
+        return None if clock is None else round(clock.output_delay_s() * 1000)
+
+    def set_volume(self, percent: int, muted: bool = False, restart: bool = True) -> None:
+        changed = percent != self.volume or muted != self.muted
+        self.volume, self.muted = percent, muted
+        if changed and restart and self.software_volume:
+            self.sync.running = False       # relancé au prochain follow, avec le nouveau gain
+            self._stop_process()
+
+    def _stop_process(self) -> None:
+        if self._process is not None:
+            delay = self.output_delay_ms()
+            if delay is not None:
+                self.delays.append(delay)
+            try:
+                self._process.stop()
+            except Exception:
+                pass
+            self._process = None
+
+    def close(self) -> None:
+        self.sync.running = False
+        self._stop_process()
+
+    def pids(self) -> list:
+        """Processus du son (ffmpeg, aplay) : comptés dans la charge du Pi."""
+        process = self._process
+        return [] if process is None or not hasattr(process, "pids") else process.pids()
+
+    def _spawn_feed(self, position: float, gain: float):
+        clock = AudioClock(headset_delay_s=self.headset_delay_s)
+        if self.simulated:
+            reader, output = ToneReader(position, amplitude=0.0), FakeOutput()
+        else:
+            reader = FfmpegReader(audio_command(self.source, position, gain, section=self.section))
+            output = open_output(log=self._log)
+        clock.buffer_frames = getattr(output, "buffer_frames", None)
+        feed = Feed(reader, output, clock, self._log)
+        feed.clock = clock
+        return feed
 
 
 def has_audio(path: str) -> bool:
@@ -785,133 +1303,137 @@ def has_audio(path: str) -> bool:
 
 
 def sidecar_path(numv_path: str) -> str:
-    """Son d'un .numv préparé : NOM.numv -> NOM.son.mka (même dossier)."""
+    """Ancien son à côté d'un .numv (avant la section son) : NOM.son.mka."""
     base = numv_path[:-5] if numv_path.lower().endswith(".numv") else numv_path
     return base + ".son.mka"
 
 
 def audio_source_for(path: str):
-    """Fichier dont on lit le son pour une vidéo : la vidéo elle-même, ou le
-    .son.mka d'un .numv ; None : vidéo muette."""
+    """D'où lire le son d'une vidéo : (fichier, section) ; section =
+    (début, fin) en octets de la piste rangée dans un .numv, sinon None.
+    None : vidéo muette. Les .numv d'avant gardent leur NOM.son.mka."""
     if not path:
         return None
     if path.lower().endswith(".numv"):
+        from . import numv
+        where = numv.read_sections(path).get(numv.SECTION_AUDIO)
+        if where is not None and where[1] > 0:
+            return path, (where[0], where[0] + where[1])
         side = sidecar_path(path)
-        return side if os.path.exists(side) else None
-    return path if has_audio(path) else None
+        return (side, None) if os.path.exists(side) else None
+    return (path, None) if has_audio(path) else None
 
 
-def extract_sidecar(source: str, numv_path: str, run=subprocess.run) -> str:
-    """pisim prepare : garde la piste audio de source à côté du .numv
-    (copiée telle quelle dans un .mka, sinon en Opus 96 kb/s). None : pas de
-    son ou pas de ffmpeg."""
+def extract_audio(source: str, run=subprocess.run):
+    """pisim prepare : la piste audio de source, copiée sans réencodage dans
+    un conteneur Matroska (sinon en Opus 96 kb/s si la copie échoue) ; rend
+    les octets, ou None (pas de son, pas de ffmpeg)."""
     if not shutil.which("ffmpeg") or not has_audio(source):
         return None
-    target = sidecar_path(numv_path)
-    for codec in (["-c:a", "copy"], ["-c:a", "libopus", "-b:a", "96k"]):
-        try:
-            result = run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", source,
-                          "-vn", "-sn", "-dn", "-map", "0:a:0", *codec, target], capture_output=True, timeout=600)
-            if result.returncode == 0 and os.path.exists(target):
-                return target
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="pisim-son-") as folder:
+        target = os.path.join(folder, "son.mka")
+        for codec in (["-c:a", "copy"], ["-c:a", "libopus", "-b:a", "96k"]):
+            try:
+                result = run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", source,
+                              "-vn", "-sn", "-dn", "-map", "0:a:0", *codec, "-f", "matroska", target],
+                             capture_output=True, timeout=600)
+                if result.returncode == 0 and os.path.exists(target) and os.path.getsize(target) > 0:
+                    with open(target, "rb") as file:
+                        return file.read()
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     return None
 
 
-class AudioPlayer:
-    """Joue le son d'une vidéo en suivant le Streamer : follow(now, media_s,
-    playing) à chaque tour de sa boucle. Muet sans casque connecté ou sans
-    piste audio. spawn(argv_ffmpeg, argv_aplay) -> objet avec stop() et
-    poll() (tests : faux lecteur)."""
-
-    def __init__(self, source_path, headset_delay_ms=None, offset_ms=0, volume=DEFAULT_VOLUME, spawn=None,
-                 log=print, software_volume=True):
-        self.source = source_path
-        self.volume = volume
-        self.muted = False
-        self.software_volume = software_volume
-        self.sync = AudioSync(latency_s(headset_delay_ms, offset_ms))
-        self._spawn = spawn or self._spawn_pipe
-        self._log = log
-        self._process = None
-        self.starts = 0
-        self.position = None            # dernière position de départ
-
-    @property
-    def active(self) -> bool:
-        return self.source is not None
-
-    def follow(self, now: float, media_s: float, playing: bool) -> None:
-        if not self.active:
-            return
-        action = self.sync.update(now, media_s, playing and not self.muted)
-        if action is None:
-            return
-        self._stop_process()
-        if action[0] == "start":
-            self.position = action[1]
-            self.starts += 1
-            volume = self.volume if self.software_volume else 100
-            self._process = self._spawn(audio_command(self.source, action[1], volume), aplay_command())
-
-    def set_volume(self, percent: int, muted: bool = False, restart: bool = True) -> None:
-        changed = percent != self.volume or muted != self.muted
-        self.volume, self.muted = percent, muted
-        if changed and restart and self.software_volume:
-            self.sync.running = False       # relancé au prochain follow, avec le nouveau volume
-            self._stop_process()
-
-    def _stop_process(self) -> None:
-        if self._process is not None:
-            try:
-                self._process.stop()
-            except Exception:
-                pass
-            self._process = None
-
-    def close(self) -> None:
-        self.sync.running = False
-        self._stop_process()
-
-    def pids(self) -> list:
-        """Processus du son (ffmpeg, aplay) : comptés dans la charge du Pi."""
-        process = self._process
-        return [] if process is None or not hasattr(process, "pids") else process.pids()
-
-    def _spawn_pipe(self, decode, play):
-        return _Pipe(decode, play, self._log)
-
-
-class _Pipe:
-    """ffmpeg | aplay, arrêtables d'un coup."""
-
-    def __init__(self, decode, play, log):
-        self.decoder = self.player = None
+def store_audio_in_numv(source: str, numv_path: str, log=print) -> bool:
+    """Range la piste audio de source dans le .numv (section 1) et retire
+    l'ancien NOM.son.mka s'il traîne à côté."""
+    data = extract_audio(source)
+    if data is None:
+        return False
+    from . import numv
+    numv.write_sections(numv_path, {numv.SECTION_AUDIO: data})
+    side = sidecar_path(numv_path)
+    if os.path.exists(side):
         try:
-            self.decoder = subprocess.Popen(decode, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            self.player = subprocess.Popen(play, stdin=self.decoder.stdout, stderr=subprocess.DEVNULL)
-            self.decoder.stdout.close()     # aplay seul lit le tube
-        except OSError as error:
-            log(f"audio : lecture impossible ({error})")
-            self.stop()
+            os.unlink(side)
+        except OSError:
+            pass
+    log(f"son : piste audio rangée dans {os.path.basename(numv_path)} ({len(data) / 1024:.0f} Ko)")
+    return True
 
-    def poll(self):
-        return None if self.player is None else self.player.poll()
 
-    def pids(self):
-        return [p.pid for p in (self.decoder, self.player) if p is not None and p.poll() is None]
+class Calibration:
+    """Assistant de calibrage (Labo > Connexions > Casque audio > Calibrer) :
+    un bip chaque seconde dans le casque ; au moment où chaque bip doit
+    sortir du casque (moins le réglage manuel), on_flash() fait clignoter
+    l'écran de la calculatrice. L'utilisateur règle le décalage avec les
+    flèches jusqu'à ce que l'éclair et le bip tombent ensemble."""
 
-    def stop(self):
-        for process in (self.decoder, self.player):
-            if process is not None and process.poll() is None:
-                process.terminate()
-        for process in (self.decoder, self.player):
-            if process is not None:
+    def __init__(self, on_flash, headset_delay_ms=None, offset_ms=0, simulated=False, log=print,
+                 flash_lag_ms=20, spawn=None):
+        self.on_flash, self._log = on_flash, log
+        self.headset_delay_s = (headset_delay_ms if headset_delay_ms is not None
+                                else DEFAULT_HEADSET_DELAY_MS) / 1000
+        self.offset_s = clamp_offset(offset_ms) / 1000
+        self.flash_lag_s = flash_lag_ms / 1000      # message -> écran de la calculatrice
+        self.simulated = simulated
+        self._spawn = spawn
+        self.flashes = 0
+        self._next = 1
+        self._feed = None
+        self._stop = threading.Event()
+        self._thread = None
+
+    def set_offset(self, offset_ms: int) -> None:
+        self.offset_s = clamp_offset(offset_ms) / 1000
+
+    def due(self, heard) -> bool:
+        """Pur : faut-il envoyer l'éclair du prochain bip ? (position
+        entendue, déjà avancée du retard de l'éclair et du réglage)"""
+        if heard is None:
+            return False
+        if heard >= self._next:
+            self._next = int(heard) + 1
+            return True
+        return False
+
+    def start(self) -> None:
+        clock = AudioClock(headset_delay_s=self.headset_delay_s)
+        if self._spawn is not None:
+            self._feed = self._spawn(clock)
+        else:
+            reader = ToneReader(0.0, amplitude=0.0 if self.simulated else 0.5)
+            output = FakeOutput() if self.simulated else open_output(log=self._log)
+            clock.buffer_frames = getattr(output, "buffer_frames", None)
+            self._feed = Feed(reader, output, clock, self._log)
+        self._feed.clock = clock
+        clock.start(0.0)
+        self._thread = threading.Thread(target=self._run, daemon=True, name="son : calibrage")
+        self._thread.start()
+
+    def _run(self):
+        clock = self._feed.clock
+        while not self._stop.is_set():
+            heard = clock.heard(time.monotonic())
+            if heard is not None:
+                heard += self.flash_lag_s - self.offset_s
+            if self.due(heard):
+                self.flashes += 1
                 try:
-                    process.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+                    self.on_flash()
+                except Exception:
+                    pass
+            self._stop.wait(0.004)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        if self._feed is not None:
+            self._feed.stop()
+            self._feed = None
 
 
 def sync_test_command(path, seconds=60, width=320, height=240, fps=30) -> list:

@@ -414,13 +414,20 @@ vidéo reste muette.
 - `pisim audio recherche` : casques à portée (en mode appairage) ;
 - `pisim audio appairer ADRESSE_OU_NOM`, `connecter`, `deconnecter`,
   `oublier` ;
-- `pisim audio etat` : casque, retard annoncé, volume, décalage ;
+- `pisim audio etat` : casque, retard annoncé, volume et réglage de ce
+  casque ;
 - `pisim audio volume 60`, `pisim audio decalage 80` (ms, positif : son
-  plus tôt) : réglages par défaut ;
-- `pisim audio mire` : vidéo de synchronisation (éclair + bip chaque
-  seconde) dans `videos/`, pour mesurer le décalage réel ;
-- `pisim prepare` garde la piste son à côté du `.numv` (`NOM.son.mka`),
-  `--sans-son` pour ne pas la garder.
+  plus tôt, ±300 autour du calcul automatique) : gardés pour le casque
+  connecté. Le son est l'horloge maître : la vidéo suit ce qui sort
+  vraiment du casque ; le réglage ne sert qu'à affiner (Labo > Connexions
+  > Casque audio > Calibrer). Pendant la lecture : Alpha + et Alpha −
+  pour le volume, 0 muet ;
+- `pisim audio mire` : vidéo de synchronisation de 10 min (éclair + bip
+  chaque seconde, `--secondes N`) dans `videos/`, pour mesurer l'écart au
+  début et à la fin ;
+- `pisim prepare` range la piste son dans le `.numv` (sans la réencoder),
+  `--sans-son` pour ne pas la garder ; les anciens `NOM.son.mka` sont
+  encore lus.
 
 ```
 pisim audio recherche

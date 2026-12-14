@@ -30,6 +30,13 @@ Format (petit-boutiste, docs/protocole.md §8.7) :
     (Tiler.scores), si bit 2 : la qualité peut baisser à la lecture].
   Index (une entrée par image clé, une par seconde environ) :
     « NUMI », puis instant en ms u32, n° d'image u32, position u64.
+  Sections (facultatives, octet 11 de l'en-tête, bit 0) : à la suite de
+    l'index, les données de chaque section, puis la table (genre u8,
+    position u64, longueur u64 par section) et, dans les 16 derniers octets
+    du fichier, « NUMX », nombre de sections u32, position de la table u64.
+    Genres : 1 son (la piste audio de la source, copiée sans réencodage dans
+    un conteneur Matroska), 2 miniature (PNG), 3 titre (UTF-8, --name).
+    Un lecteur qui ignore l'octet 11 lit le fichier comme avant.
 
 Formats palette (v2) : la palette des index est écrite sur chaque image clé
 et sur chaque image où elle change (qui est alors une image clé) ; sans
@@ -61,14 +68,20 @@ KEY = 0x01
 HAS_PALETTE = 0x02
 HAS_SCORES = 0x04
 PALETTE_SIZE = 512
+HEADER_EXTRAS = 0x01            # octet 11 de l'en-tête : sections à la fin du fichier
+EXTRAS_MAGIC = b"NUMX"
+SECTION_AUDIO, SECTION_THUMB, SECTION_TITLE = 1, 2, 3
+_SECTION = struct.Struct("<BQQ")
+_FOOTER = struct.Struct("<4sIQ")
 _HEADER = struct.Struct("<4sBBHHBBIIQIB")      # 33 octets, puis le nom
 _IMAGE = struct.Struct("<IBH")
 _INDEX = struct.Struct("<IIQ")
 
 
 class Header:
-    def __init__(self, fmt, fps, images, duration_ms, index_offset, index_count, name, version=VERSION):
+    def __init__(self, fmt, fps, images, duration_ms, index_offset, index_count, name, version=VERSION, flags=0):
         self.version = version
+        self.flags = flags
         self.fmt, self.fps = fmt, fps
         self.images, self.duration_ms = images, duration_ms
         self.index_offset, self.index_count = index_offset, index_count
@@ -84,7 +97,7 @@ def _pack_header(header: Header) -> bytes:
         except UnicodeDecodeError:
             name = name[:-1]
     data = _HEADER.pack(MAGIC, header.version, header.fmt.code, header.fmt.width, header.fmt.height,
-                        min(header.fps, 255), 0, header.images, header.duration_ms,
+                        min(header.fps, 255), header.flags & 0xFF, header.images, header.duration_ms,
                         header.index_offset, header.index_count, len(name)) + name
     return data.ljust(HEADER_SIZE, b"\0")
 
@@ -92,7 +105,7 @@ def _pack_header(header: Header) -> bytes:
 def _parse_header(data: bytes) -> Header:
     if len(data) < HEADER_SIZE or data[:4] != MAGIC:
         raise VideoError("pas un fichier .numv")
-    (_, version, code, width, height, fps, _, images, duration_ms, index_offset, index_count,
+    (_, version, code, width, height, fps, flags, images, duration_ms, index_offset, index_count,
      name_length) = _HEADER.unpack_from(data)
     if version not in VERSIONS:
         raise VideoError(f".numv version {version} (attendues : 1 à 3)")
@@ -100,12 +113,95 @@ def _parse_header(data: bytes) -> Header:
     if fmt is None or (fmt.width, fmt.height) != (width, height):
         raise VideoError(f".numv : format inconnu ({code})")
     name = data[33:33 + name_length].decode("utf-8", errors="replace")
-    return Header(fmt, fps, images, duration_ms, index_offset, index_count, name, version)
+    return Header(fmt, fps, images, duration_ms, index_offset, index_count, name, version, flags)
 
 
 def read_header(path: str) -> Header:
     with open(path, "rb") as f:
         return _parse_header(f.read(HEADER_SIZE))
+
+
+# --- Sections : son, miniature, titre ---
+
+def _index_end(header: Header) -> int:
+    return header.index_offset + len(INDEX_MAGIC) + header.index_count * _INDEX.size
+
+
+def read_sections(path: str) -> dict:
+    """{genre: (position, longueur)} des sections d'un .numv ({} sans)."""
+    try:
+        with open(path, "rb") as f:
+            header = _parse_header(f.read(HEADER_SIZE))
+            if not header.flags & HEADER_EXTRAS:
+                return {}
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size < _FOOTER.size:
+                return {}
+            f.seek(size - _FOOTER.size)
+            magic, count, table = _FOOTER.unpack(f.read(_FOOTER.size))
+            if magic != EXTRAS_MAGIC or table + count * _SECTION.size > size:
+                return {}
+            f.seek(table)
+            sections = {}
+            for _ in range(count):
+                kind, offset, length = _SECTION.unpack(f.read(_SECTION.size))
+                if offset + length <= table:
+                    sections[kind] = (offset, length)
+            return sections
+    except (OSError, VideoError, struct.error):
+        return {}
+
+
+def read_section(path: str, kind: int):
+    """Octets d'une section, ou None."""
+    where = read_sections(path).get(kind)
+    if where is None:
+        return None
+    with open(path, "rb") as f:
+        f.seek(where[0])
+        return f.read(where[1])
+
+
+def write_sections(path: str, updates: dict) -> dict:
+    """Ajoute ou remplace des sections ({genre: octets, ou None pour la
+    retirer}) : les tuiles et l'index ne bougent pas, seule la fin du
+    fichier est réécrite. Rend {genre: (position, longueur)}."""
+    kept = {}
+    for kind, (offset, length) in read_sections(path).items():
+        if kind not in updates:
+            with open(path, "rb") as f:
+                f.seek(offset)
+                kept[kind] = f.read(length)
+    for kind, data in updates.items():
+        if data is not None:
+            kept[kind] = bytes(data)
+    with open(path, "r+b") as f:
+        header = _parse_header(f.read(HEADER_SIZE))
+        end = _index_end(header)
+        f.seek(end)
+        f.truncate()
+        table = []
+        for kind in sorted(kept):
+            table.append((kind, f.tell(), len(kept[kind])))
+            f.write(kept[kind])
+        if table:
+            table_offset = f.tell()
+            for entry in table:
+                f.write(_SECTION.pack(*entry))
+            f.write(_FOOTER.pack(EXTRAS_MAGIC, len(table), table_offset))
+            header.flags |= HEADER_EXTRAS
+        else:
+            header.flags &= ~HEADER_EXTRAS
+        f.seek(0)
+        f.write(_pack_header(header))
+    return {kind: (offset, length) for kind, offset, length in table}
+
+
+def title_of(path: str):
+    """Titre complet donné par --name (section 3), sinon None."""
+    data = read_section(path, SECTION_TITLE)
+    return data.decode("utf-8", errors="replace") if data else None
 
 
 # --- Écriture ---

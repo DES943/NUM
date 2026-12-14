@@ -37,7 +37,7 @@ constexpr uint8_t k_resume = 0x23;      // REPRENDRE
 constexpr uint8_t k_seek = 0x24;        // AVANCE + secondes i16 (négatif : recule)
 constexpr uint8_t k_stop = 0x25;        // STOP
 constexpr uint8_t k_speed = 0x26;       // VITESSE + pourcentage u16 (100 : normale, 200 : 2x)
-constexpr uint8_t k_volume = 0x27;      // VOLUME + volume u8 (%) + muet u8 : + et − pendant la lecture
+constexpr uint8_t k_volume = 0x27;      // VOLUME + volume u8 (%) + muet u8 : Alpha + et Alpha − ; le Pi l'envoie au départ
 // Pi -> calculatrice
 constexpr uint8_t k_entry = 0xA0;       // ENTRÉE (une vidéo)
 constexpr uint8_t k_listEnd = 0xA1;     // FIN DE LISTE
@@ -291,10 +291,11 @@ struct Settings {
   enum class Dither : uint8_t { None = 0, Light = 1, Strong = 2 };
   static constexpr uint8_t k_fpsChoices[4] = {10, 15, 20, 30};
   static constexpr uint8_t k_version = 1;
-  // version, taille, couleurs, i/s, delta, tramage, bandeau, puis son, volume, décalage i16
-  static constexpr size_t k_encodedSize = 11;
+  /* version, taille, couleurs, i/s, delta, tramage, bandeau, puis son.
+   * Volume et réglage du son ne partent plus : le Pi garde ceux de chaque
+   * casque (dernier volume choisi, Labo > Connexions > Casque audio) */
+  static constexpr size_t k_encodedSize = 8;
   static constexpr size_t k_oldEncodedSize = 7;  // calculatrice d'avant le son
-  static constexpr int k_maxOffset = 500;
 
   Size size;
   Colors colors;
@@ -303,8 +304,6 @@ struct Settings {
   Dither dither;
   bool banner;          // bandeau de mesures affiché au début de la lecture
   bool sound;           // son sur le casque Bluetooth du module (s'il y en a un)
-  uint8_t volume;       // volume de départ (%)
-  int16_t offset;       // décalage du son (ms, positif : son plus tôt)
 
   void reset() {
     size = Size::Half;
@@ -314,8 +313,6 @@ struct Settings {
     dither = Dither::Light;
     banner = true;
     sound = true;
-    volume = 60;
-    offset = 0;
   }
   // Format de §8.6 qui correspond (0 à 5)
   uint8_t format() const;
@@ -358,6 +355,8 @@ size_t EncodeSeek(int16_t seconds, uint8_t * out);
 size_t EncodeSpeed(uint16_t percent, uint8_t * out);
 // VOLUME : 3 octets
 size_t EncodeVolume(uint8_t volume, bool muted, uint8_t * out);
+// VOLUME du Pi au départ d'une lecture : le dernier volume choisi pour ce casque
+bool ParseVolume(const uint8_t * payload, size_t length, uint8_t * volume);
 /* IMAGE COMPLÈTE limitée à une bande de l'écran (lignes top à bottom - 1,
  * en pixels de l'écran) : 5 octets. Un Pi d'avant envoie tout l'écran. */
 size_t EncodeKeyframeRequest(uint16_t top, uint16_t bottom, uint8_t * out);

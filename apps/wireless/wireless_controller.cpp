@@ -97,10 +97,36 @@ static void FillAround(KDContext * ctx, KDRect area, const KDRect * holes, int c
   ctx->fillRect(KDRect(x, area.y(), area.right() + 1 - x, area.height()), color);
 }
 
+void LinesView::setPanel(int first, int last, bool lit) {
+  if (first == m_panelFirst && last == m_panelLast && lit == m_panelLit) {
+    return;
+  }
+  // L'ancien et le nouveau panneau sont redessinés
+  for (int i = 0; i < k_lines; i++) {
+    bool before = inPanel(i);
+    bool after = first >= 0 && i >= first && i <= last;
+    if (before || after) {
+      markRectAsDirty(lineRect(i));
+    }
+  }
+  m_panelFirst = first;
+  m_panelLast = first >= 0 ? last : -1;
+  m_panelLit = lit;
+}
+
 void LinesView::drawLine(KDContext * ctx, int i) const {
   KDCoordinate width = bounds().width();
   KDColor page = Palette::BackgroundApps;
   KDRect line = lineRect(i);
+  if (inPanel(i)) {
+    // Panneau : marges de page, puis le pavé (sombre, jaune vif au bip)
+    constexpr KDCoordinate k_margin = 24;
+    KDColor fill = m_panelLit ? KDColor::RGB24(0xFFE14D) : KDColor::RGB24(0x22262E);
+    ctx->fillRect(KDRect(0, line.y(), k_margin, line.height()), page);
+    ctx->fillRect(KDRect(width - k_margin, line.y(), k_margin, line.height()), page);
+    ctx->fillRect(KDRect(k_margin, line.y(), width - 2 * k_margin, line.height()), fill);
+    return;
+  }
   Style style = m_style[i];
   const KDFont * font = style == Style::Title ? KDFont::LargeFont : KDFont::SmallFont;
   KDColor color = Palette::PrimaryText;
@@ -264,7 +290,9 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_start(StartScreen::Home),
   m_piStateAskedAt(0),
   m_confirmItem(Item::Refresh),
-  m_shutdownLost(false)
+  m_shutdownLost(false),
+  m_flashUntil(0),
+  m_calibrating(false)
 {
   m_status.valid = false;
   m_audio.valid = false;
@@ -299,6 +327,7 @@ void WirelessController::viewWillAppear() {
 }
 
 void WirelessController::viewDidDisappear() {
+  stopCalibration();
   AppsContainer::sharedAppsContainer()->removeTimer(this);
   wipeInput();
   wipeDeferred();
@@ -328,6 +357,10 @@ void WirelessController::wipeDeferred() {
 }
 
 void WirelessController::setMode(Mode mode) {
+  if (m_mode == Mode::Calibrate && mode != Mode::Calibrate) {
+    stopCalibration();
+    m_view.setPanel(-1, -1, false);
+  }
   if (mode == Mode::Busy && m_mode != Mode::Busy) {
     m_message[0] = 0;            // « connexion à … » arrivera du Pi
   }
@@ -356,7 +389,7 @@ bool WirelessController::send(const uint8_t * data, size_t length, uint64_t time
   m_waitingSince = Ion::Timing::millis();
   m_timeoutMs = timeoutMs;
   // Après la réponse : retour à l'écran d'où vient la demande
-  bool audio = data[0] >= k_reqAudioStatus && data[0] <= k_reqAudioSettings;
+  bool audio = data[0] >= k_reqAudioStatus && data[0] <= k_reqAudioCalibrate;
   bool module = data[0] == k_reqForget || data[0] == k_reqBluetooth || data[0] == k_reqRestartWifi
                 || (data[0] == k_reqCreate && length > 1);
   m_returnTo = audio ? Mode::Audio : (module ? Mode::ModuleMenu : Mode::Home);
@@ -456,6 +489,9 @@ int WirelessController::items(Item * out) const {
       out[n++] = Item::AudioForget;
     }
     out[n++] = Item::AudioVolume;
+    if (m_audio.valid && (m_audio.flags & k_audioConnected)) {
+      out[n++] = Item::AudioCalibrate;
+    }
     out[n++] = Item::AudioOffset;
     return n;
   }
@@ -549,6 +585,29 @@ void WirelessController::choose() {
     case Item::AudioOffset:
       adjustItem(list[m_selection], 1);
       return;
+    case Item::AudioCalibrate: {
+      // Bips dans le casque, éclairs à l'écran : réglage avec ◄ ►
+      uint8_t request[2] = {k_reqAudioCalibrate, 1};
+      if (m_session->isConnected() && m_session->sendNormal(k_port, request, sizeof(request))) {
+        m_calibrating = true;
+        m_flashUntil = 0;
+        setMode(Mode::Calibrate);
+      } else {
+        showMessage(I18n::Message::WirelessError, I18n::translate(I18n::Message::WirelessNotConnected), true);
+      }
+      return;
+    }
+  }
+}
+
+void WirelessController::stopCalibration() {
+  if (!m_calibrating) {
+    return;
+  }
+  m_calibrating = false;
+  if (m_session->isConnected()) {
+    uint8_t request[2] = {k_reqAudioCalibrate, 0};
+    m_session->sendNormal(k_port, request, sizeof(request));
   }
 }
 
@@ -843,6 +902,21 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
     case Mode::Shutdown:
       // Rien à faire ici : Retour ramène au Labo, Home à l'accueil
       return !(event == Ion::Events::Back || event == Ion::Events::Home || event == Ion::Events::OnOff);
+    case Mode::Calibrate:
+      if (event == Ion::Events::Left || event == Ion::Events::Right) {
+        // Enregistré pour ce casque à chaque pas (le Pi le garde)
+        int offset = m_audio.offset + (event == Ion::Events::Right ? k_offsetStep : -k_offsetStep);
+        m_audio.offset = offset < -k_audioMaxOffset ? -k_audioMaxOffset : (offset > k_audioMaxOffset ? k_audioMaxOffset : offset);
+        sendAudioSettings();
+        render();
+        return true;
+      }
+      if (ok || event == Ion::Events::Back) {
+        setMode(Mode::Audio);      // arrête les bips
+        askAudio();
+        return true;
+      }
+      return false;
   }
   return false;
 }
@@ -960,6 +1034,12 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
     case k_repPiState:
       ParsePiState(data, length, &m_piState);
       break;
+    case k_repAudioFlash:
+      if (m_mode == Mode::Calibrate) {
+        m_flashUntil = Ion::Timing::millis() + k_flashMs;
+        m_view.setPanel(4, 8, true);
+      }
+      return;
     case k_repAudio:
       ParseAudio(data, length, &m_audio);
       if (m_waitingFor == k_reqAudioStatus || m_waitingFor == k_reqAudioSettings) {
@@ -1056,6 +1136,13 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
       if (request == k_reqAudioSettings) {
         break;                   // pi-sim sans casque : le réglage reste affiché
       }
+      if (request == k_reqAudioCalibrate) {
+        if (status != ResultStatus::Ok && m_mode == Mode::Calibrate) {
+          m_calibrating = false;
+          showMessage(I18n::Message::WirelessError, text, true);
+        }
+        break;                   // « bip chaque seconde », « calibrage terminé »
+      }
       showMessage(status == ResultStatus::Ok ? I18n::Message::WirelessDone : I18n::Message::WirelessError, text,
                   status != ResultStatus::Ok);
       break;
@@ -1114,6 +1201,10 @@ void WirelessController::update() {
   }
   m_wasConnected = connected;
   receive();
+  if (m_mode == Mode::Calibrate && m_flashUntil != 0 && now >= m_flashUntil) {
+    m_flashUntil = 0;
+    m_view.setPanel(4, 8, false);
+  }
   if (m_mode == Mode::PiState && connected && now - m_piStateAskedAt >= k_piStatePeriodMs) {
     askPiState();
   }
@@ -1190,6 +1281,7 @@ void WirelessController::render() {
     case Mode::PiState: renderPiState(); break;
     case Mode::Confirm: renderConfirm(); break;
     case Mode::Shutdown: renderShutdown(); break;
+    case Mode::Calibrate: renderCalibrate(); break;
   }
 }
 
@@ -1299,6 +1391,7 @@ static NumIcons::Icon ItemIcon(int item) {
     case 18: return Icon::None;       // AudioVolume
     case 19: return Icon::None;       // AudioOffset
     case 20: return Icon::Key;        // NewPassword
+    case 21: return Icon::Headphones; // AudioCalibrate
   }
   return Icon::None;
 }
@@ -1365,6 +1458,7 @@ void WirelessController::renderItems(int firstLine, int lastLine) {
         right = value;
         chevron = false;
         break;
+      case Item::AudioCalibrate: label = I18n::Message::WirelessAudioCalibrate; break;
       case Item::AudioOffset: {
         label = I18n::Message::WirelessAudioOffset;
         int offset = m_audio.offset;
@@ -1587,6 +1681,30 @@ void WirelessController::renderConfirm() {
     m_view.setLine(next++, "");
   }
   m_view.setLine(11, I18n::translate(I18n::Message::WirelessConfirmKeys), LinesView::Style::Dim);
+}
+
+void WirelessController::renderCalibrate() {
+  constexpr size_t k_size = LinesView::k_lineLength;
+  using Style = LinesView::Style;
+  char line[k_size];
+  m_view.setLine(0, I18n::translate(I18n::Message::WirelessCalibrateTitle), Style::Title, LinesView::Icon::None, 255,
+                 false, m_audio.name);
+  int next = wrap(I18n::translate(I18n::Message::WirelessCalibrateHelp), 1, 3, Style::Text);
+  while (next <= 3) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setPanel(4, 8, m_flashUntil != 0);
+  // Réglage fin, en grand : positif = son plus tôt
+  int offset = m_audio.offset;
+  strlcpy(line, I18n::translate(I18n::Message::WirelessCalibrateValue), k_size);
+  strlcat(line, offset < 0 ? "-" : (offset > 0 ? "+" : ""), k_size);
+  AppendNumber(line, k_size, offset < 0 ? -offset : offset);
+  strlcat(line, " ms", k_size);
+  m_view.setLine(9, line, Style::Card, LinesView::Icon::Headphones, 255, false,
+                 I18n::translate(offset > 0 ? I18n::Message::WirelessCalibrateEarlier
+                                 : (offset < 0 ? I18n::Message::WirelessCalibrateLater : I18n::Message::WirelessCalibrateAuto)));
+  m_view.setLine(10, I18n::translate(I18n::Message::WirelessCalibrateSaved), Style::Dim);
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessCalibrateKeys), Style::Dim);
 }
 
 void WirelessController::renderShutdown() {

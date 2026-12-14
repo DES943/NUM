@@ -536,26 +536,57 @@ est armé et le gardien répare le Wi-Fi s'il se bloque. Tout se fait en SSH
 Rien n'empêche la puce CYW43436 de se bloquer (voir 5.1) : le protocole
 limite la durée de la coupure, il ne la rend pas impossible.
 
-### 5.3 Son des vidéos : mesure de charge et de décalage (point 4)
+### 5.3 Son des vidéos : synchronisation, mesure de charge et de décalage
 
-À faire sur le vrai Pi (non mesurable sur le Mac : `PISIM_AUDIO=simule`
-ne joue rien). La charge affichée par pi-sim compte maintenant ffmpeg et
-aplay du son avec les processus de conversion (`AudioPlayer.pids`).
+**Comme un lecteur vidéo classique, le son est l'horloge maître**
+(`pisim/audio.py`, essais du 14 décembre : son en retard constant de plus
+de 500 ms avec l'ancien `ffmpeg | aplay`, réglage plafonné à 500 ms) :
 
-1. Mire : `num audio mire` (ou `pisim audio mire`) écrit
-   `videos/synchro-320x240-16bits.mp4` (60 s, éclair blanc de 100 ms et
-   bip de 1 kHz au même instant, chaque seconde).
-2. Casque connecté (`num audio etat` : « connecté ; retard annoncé N ms »),
-   lancer la mire en 320x240 16 bits depuis Vidéo.
-3. Filmer au téléphone, à 60 images/s si possible, l'écran de la
-   calculatrice avec un écouteur collé au micro. Dans la vidéo, compter
-   les images entre l'éclair et le bip (à 60 i/s, une image = 16,7 ms) :
-   bip après l'éclair = son en retard → augmenter le décalage
-   (`num audio decalage +N`, ou Vidéo > Réglages > Décalage du son).
-4. Relever en fin de lecture la ligne « charge : CPU … mémoire … » et la
-   ligne « son : retard compensé … » du journal (`num journal`), avec et
-   sans casque, et après une pause, une reprise et une avance de 5 s
-   (chacune relance ffmpeg à la bonne position : « lancé N fois »).
+- Le son part à une position et ne s'arrête plus pour rattraper l'image.
+  ffmpeg décode, pi-sim écrit lui-même le PCM dans ALSA (libasound par
+  ctypes, `AlsaOutput`) avec un **tampon de 80 ms** (`AUDIO_BUFFER_MS`),
+  par morceaux de 20 ms ; sans libasound, aplay avec un tube de 4 Ko.
+- Après chaque écriture, pi-sim relève `snd_pcm_delay` : la position qui
+  sort vraiment du casque = départ + (trames écrites − trames en attente)
+  / 48 000 − retard annoncé par le casque (Delay BlueZ, 150 ms pour les
+  AirPods), sauf si bluealsa le compte déjà (délai plus grand que notre
+  tampon : il n'est pas retiré deux fois).
+- La vidéo envoie l'image de cette position, plus le temps qu'une image
+  met à s'afficher : file de la liaison (trames en attente à son débit),
+  réception, décodage et dessin (40 ms). Elle attend ou saute des images ;
+  le son part en avance d'autant, pour que l'image ne saute pas au départ.
+- Pause, avance, recul, changement de vidéo : le son repart à la nouvelle
+  position ; la vidéo l'attend (le temps que le premier échantillon sorte
+  du casque, ~0,3 s) au lieu de partir sans lui. Son coupé ou fini : la
+  vidéo reprend son horloge au bout de 1,5 s au plus.
+- **Réglage fin** (±300 ms autour du calcul automatique), gardé pour
+  chaque casque : Labo > Connexions > Casque audio > **Calibrer le son et
+  l'image** (bip chaque seconde dans le casque, pavé éclairé au moment
+  calculé ; ◄ ► par 10 ms jusqu'à ce qu'ils tombent ensemble), ou
+  `num audio decalage N`.
+- **Volume** : Alpha + et Alpha − pendant la lecture, gardé pour ce
+  casque. Volume absolu du casque (AVRCP) quand bluealsa l'accepte
+  (SoftVolume coupé) : le son part à pleine échelle et le casque règle son
+  niveau, comme sur le Mac ; sinon gain logiciel jusqu'à +4 dB à 100 %,
+  avec un limiteur contre la saturation.
+
+**Mesure avant / après** (à faire sur le vrai Pi, avec les AirPods) :
+
+1. Mire : `num audio mire` écrit `videos/synchro-320x240-16bits.mp4`
+   (10 min par défaut, `--secondes N` ; éclair blanc de 100 ms et bip de
+   1 kHz au même instant, chaque seconde). Avant : la même commande sur
+   l'ancienne version, ou les chiffres du 14 décembre (> 500 ms).
+2. Casque connecté (`num audio etat`), Labo > Connexions > Casque audio >
+   Calibrer : régler jusqu'à ce que l'éclair et le bip tombent ensemble.
+3. Lancer la mire en 320x240 16 bits depuis Vidéo. Filmer l'écran au
+   ralenti (240 i/s : une image = 4,2 ms), l'écouteur collé au micro, au
+   **début** puis à la **fin** (10 min) ; compter les images entre l'éclair
+   et le bip. Recommencer après une pause, une avance de 5 s et un
+   changement de vidéo (le son doit se recaler en moins de 0,5 s).
+4. Relever en fin de lecture, dans `num journal`, la ligne « son :
+   horloge maître, lancé N fois ; retard du son X ms au début, Y ms à la
+   fin (tampons + casque) ; avance sur l'image Z ms » et la ligne
+   « charge : … » (ffmpeg et la lecture du son sont comptés).
 5. Reporter les chiffres dans `docs/performances.md`.
 
 ## 6. Pi à Pi : deux calculatrices reliées
@@ -666,7 +697,8 @@ distinctes (avant : quatre entrées qui ouvraient presque le même écran) :
   partager le réseau du module (ou l'arrêter), casque audio, module.
 - **Casque audio** : casque connecté et retard annoncé, rechercher (avec
   la consigne de mise en appairage des AirPods), reconnecter le dernier,
-  déconnecter, oublier, volume de départ et décalage du son (◄ ►). Pendant
+  déconnecter, oublier, volume et réglage fin du son de ce casque (◄ ►),
+  Calibrer (§5.3). Pendant
   que le son joue, l'écran rappelle que le sans-fil du module est plus
   lent.
 - **Module NUM** : réglages rares, à part : état du module, Bluetooth
