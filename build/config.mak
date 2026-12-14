@@ -1,5 +1,9 @@
 # You can override those settings on the command line
 
+# NUM : réglages locaux, jamais commités (build/config.local.mak est ignoré
+# par git), par exemple NUM_LABO_CODE = 4567
+-include build/config.local.mak
+
 PLATFORM ?= device
 DEBUG ?= 0
 
@@ -10,6 +14,11 @@ OMEGA_VERSION_SHORT ?= 2.0 # 3 chars max, required for compatibility
 UPSILON_VERSION ?= 1.1.2
 # NUM : version affichée dans Paramètres > À propos, suivie du hash court du commit
 NUM_VERSION ?= 1.0.0
+# Code du Labo (4 chiffres) : 0123 par défaut ; le vôtre dans build/config.local.mak
+NUM_LABO_CODE ?= 0123
+ifeq ($(shell printf '%s' '$(NUM_LABO_CODE)' | grep -Ex '[0-9]{4}'),)
+$(error NUM_LABO_CODE doit faire 4 chiffres)
+endif
 # OMEGA_USERNAME ?= N/A
 EPSILON_APPS ?= calculation graph code statistics solver elements regression settings external labo chat files pong video wireless
 SUBMODULES_APPS =

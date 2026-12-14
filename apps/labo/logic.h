@@ -41,6 +41,16 @@ private:
 };
 
 /* Saisie du code : 4 chiffres, le dernier visible k_digitVisibleMs. */
+/* FNV-1a 32 bits salé : empreinte du code du Labo, calculée à la
+ * compilation (labo_code.h) et à chaque essai. 4 chiffres se retrouvent vite
+ * par essais : c'est de la discrétion, comme le code lui-même. */
+constexpr uint32_t Fnv1a(const char * p, uint32_t h) {
+  return *p == 0 ? h : Fnv1a(p + 1, (h ^ static_cast<uint8_t>(*p)) * 16777619u);
+}
+constexpr uint32_t CodeHash(const char * code) {
+  return Fnv1a(code, Fnv1a("NUM-Labo", 2166136261u));
+}
+
 class CodePad {
 public:
   constexpr CodePad() : m_digits{}, m_length(0), m_lastAt(0) {}
@@ -64,6 +74,16 @@ public:
   void clear() { m_length = 0; m_lastAt = 0; }
   int length() const { return m_length; }
   bool complete() const { return m_length == k_codeLength; }
+  /* Empreinte des chiffres tapés (CodeHash) : le firmware ne garde que
+   * celle du code, jamais ses chiffres */
+  uint32_t hash() const {
+    char typed[k_codeLength + 1];
+    for (int i = 0; i < k_codeLength; i++) {
+      typed[i] = i < m_length ? m_digits[i] : 0;
+    }
+    typed[k_codeLength] = 0;
+    return complete() ? CodeHash(typed) : 0;
+  }
   bool matches(const char * code) const {
     for (int i = 0; i < k_codeLength; i++) {
       if (i >= m_length || code[i] != m_digits[i]) {

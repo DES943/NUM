@@ -1,4 +1,6 @@
 /output/
+# Réglages locaux du build (code du Labo…)
+/build/config.local.mak
 /build/artifacts/
 build/device/**/*.pyc
 epsilon.elf

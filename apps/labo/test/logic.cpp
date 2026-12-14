@@ -1,4 +1,7 @@
 #include <quiz.h>
+#include "../labo_code.h"
+
+static constexpr char k_laboCode[] = NUM_LABO_CODE;   // test seulement
 #include "../logic.h"
 #include "../session.h"
 #include <string.h>
@@ -38,19 +41,19 @@ QUIZ_CASE(labo_activation_storage) {
 
 QUIZ_CASE(labo_code_right_and_wrong) {
   CodePad pad;
-  const char * digits = "0123";
+  const char * digits = k_laboCode;     // code du build, quel qu'il soit
   for (int i = 0; i < 4; i++) {
     quiz_assert(pad.add(digits[i], 100 * i + 1));
   }
   quiz_assert(pad.complete());
-  quiz_assert(pad.matches(k_laboCode));
+  quiz_assert(pad.matches(k_laboCode) && pad.hash() == k_laboCodeHash);
   quiz_assert(!pad.add('4', 1000));  // déjà complet
-  CodePad wrong;
-  wrong.add('0', 1);
-  wrong.add('1', 2);
-  wrong.add('2', 3);
-  wrong.add('4', 4);
-  quiz_assert(wrong.complete() && !wrong.matches(k_laboCode));
+  CodePad wrong;                       // dernier chiffre changé
+  wrong.add(digits[0], 1);
+  wrong.add(digits[1], 2);
+  wrong.add(digits[2], 3);
+  wrong.add(digits[3] == '9' ? '0' : digits[3] + 1, 4);
+  quiz_assert(wrong.complete() && !wrong.matches(k_laboCode) && wrong.hash() != k_laboCodeHash);
   // Incomplet : jamais bon
   CodePad partial;
   partial.add('0', 1);

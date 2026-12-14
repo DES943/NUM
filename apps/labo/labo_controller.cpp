@@ -1,4 +1,5 @@
 #include "labo_controller.h"
+#include "labo_code.h"
 #include <apps/shared/link/module_info.h>
 #include <apps/shared/link/presence.h>
 #include <apps/shared/link/notifications.h>
@@ -155,7 +156,7 @@ bool LaboController::handleCodeEvent(Ion::Events::Event event) {
       return true;
     }
     // 4 chiffres : vérification tout de suite
-    if (m_pad.matches(k_laboCode)) {
+    if (m_pad.hash() == k_laboCodeHash) {
       m_lockout->succeed();
       m_pad.clear();
       m_menu->reset();
