@@ -152,11 +152,20 @@ inline bool ParseEntry(const uint8_t * data, size_t length, ListKind * kind, Ent
 }
 
 // Fin de liste : kind, nombre, erreur éventuelle (texte vide si aucune)
-inline bool ParseEnd(const uint8_t * data, size_t length, ListKind * kind, char * error, size_t errorSize) {
+/* FIN DE LISTE, octet 3 : bit 0 erreur (texte ensuite), bit 1 le Pi héberge
+ * son réseau et ne peut pas chercher (ne pas redemander toutes les 2 s) */
+constexpr uint8_t k_endError = 1 << 0;
+constexpr uint8_t k_endHosting = 1 << 1;
+
+inline bool ParseEnd(const uint8_t * data, size_t length, ListKind * kind, char * error, size_t errorSize,
+                     uint8_t * endFlags = nullptr) {
   if (length < 4 || data[0] != k_repEnd) {
     return false;
   }
   *kind = static_cast<ListKind>(data[1]);
+  if (endFlags != nullptr) {
+    *endFlags = data[3];
+  }
   size_t offset = 4;
   ReadString(data, length, &offset, error, errorSize);
   if (data[3] == 0) {

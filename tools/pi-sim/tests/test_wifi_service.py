@@ -320,3 +320,26 @@ def test_system_wifi_keeps_nmcli_text_out_of_the_screen(monkeypatch):
     with pytest.raises(ws.WifiError) as caught:
         ws.SystemWifi("/bin/true").scan()
     assert "Traceback" not in str(caught.value) and "indisponible" in str(caught.value)
+
+
+def test_same_network_password_and_no_scan_while_hosting(tmp_path):
+    """Points 11 et 14 : « Créer un réseau » rallume le même réseau, même mot
+    de passe ; un nouveau seulement sur demande (CRÉER 1). Pendant que le Pi
+    héberge, la recherche répond « héberge » (pas de nouvel essai)."""
+    session, service, _ = _service(tmp_path)
+
+    def create(payload):
+        session.sent.clear()
+        out = _ask(session, service, payload, lambda m: m[0] == ws.REP_STATUS)
+        return ws.split_strings(next(m for m in out if m[0] == ws.REP_CREATED)[1:], 3)[1]
+    first = create(bytes([ws.REQ_CREATE]))
+    session.sent.clear()
+    out = _ask(session, service, bytes([ws.REQ_SCAN]), lambda m: m[0] == ws.REP_END)
+    end = out[-1]
+    assert end[2] == 0 and end[3] & ws.END_HOSTING and end[3] & ws.END_ERROR
+    assert ws.display("partage son réseau").encode() in end
+    _ask(session, service, bytes([ws.REQ_STOP]), lambda m: m[0] == ws.REP_STATUS)
+    assert create(bytes([ws.REQ_CREATE])) == first
+    changed = create(bytes([ws.REQ_CREATE, 1]))
+    assert changed != first
+    assert create(bytes([ws.REQ_CREATE])) == changed

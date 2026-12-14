@@ -85,7 +85,9 @@ private:
   void handleMessage(const uint8_t * data, size_t length);
   bool send(const uint8_t * data, size_t length, uint64_t timeoutMs);
   bool sendSimple(uint8_t request, uint64_t timeoutMs = k_shortTimeoutMs);
-  void startList(ListKind kind);
+  void startList(ListKind kind, bool refresh = false);
+  int listRows() const;
+  bool listHasRefreshRow() const;
   void choose();
   void chooseEntry();
   void sendPassword();
@@ -128,6 +130,10 @@ private:
   Entry m_entries[k_maxEntries];
   int m_entryCount;
   bool m_listDone;
+  bool m_listRefreshing;             // nouvelle recherche : l'ancienne liste reste affichée jusqu'à FIN
+  bool m_listHosting;                // le Pi héberge son réseau : pas de recherche possible
+  int m_listIncoming;                // entrées reçues pendant le rafraîchissement
+  char m_listKeep[k_nameSize];       // entrée sélectionnée avant le rafraîchissement
   char m_listError[k_textSize];
   int m_selection;
   int m_scroll;

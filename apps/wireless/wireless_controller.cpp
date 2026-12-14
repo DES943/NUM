@@ -244,6 +244,9 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_listKind(ListKind::Networks),
   m_entryCount(0),
   m_listDone(false),
+  m_listRefreshing(false),
+  m_listHosting(false),
+  m_listIncoming(0),
   m_selection(0),
   m_scroll(0),
   m_targetSecured(false),
@@ -266,6 +269,7 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_audio.valid = false;
   m_piState.valid = false;
   m_listError[0] = 0;
+  m_listKeep[0] = 0;
   m_target[0] = 0;
   m_input[0] = 0;
   m_message[0] = 0;
@@ -370,16 +374,54 @@ void WirelessController::showMessage(I18n::Message title, const char * text, boo
   setMode(Mode::Message);
 }
 
-void WirelessController::startList(ListKind kind) {
+void WirelessController::startList(ListKind kind, bool refresh) {
   uint8_t request = kind == ListKind::Networks ? k_reqScan
                   : (kind == ListKind::Known ? k_reqKnown : (kind == ListKind::Audio ? k_reqAudioScan : k_reqModules));
+  /* Rafraîchissement (toutes les 2 s, ou « Actualiser ») : l'ancienne liste
+   * reste à l'écran, la sélection suit son nom quand la nouvelle arrive */
+  refresh = refresh && m_mode == Mode::List && m_listKind == kind && m_entryCount > 0;
   m_listKind = kind;
-  m_entryCount = 0;
-  m_listDone = false;
-  m_listError[0] = 0;
-  if (send(&request, 1, k_shortTimeoutMs * 3)) {
-    setMode(Mode::List);
+  m_listRefreshing = refresh;
+  m_listIncoming = 0;
+  m_listKeep[0] = 0;
+  if (refresh && m_selection < m_entryCount) {
+    strlcpy(m_listKeep, m_entries[m_selection].name, sizeof(m_listKeep));
   }
+  if (!refresh) {
+    m_entryCount = 0;
+    m_selection = 0;
+    m_scroll = 0;
+  }
+  m_listDone = false;
+  m_listHosting = false;
+  m_listError[0] = 0;
+  if (refresh) {
+    // Silencieux : file pleine ou session perdue, on réessaiera
+    if (m_session->isConnected() && m_session->sendNormal(k_port, &request, 1)) {
+      m_waitingFor = request;
+      m_waitingSince = Ion::Timing::millis();
+      m_timeoutMs = k_shortTimeoutMs * 3;
+    } else {
+      m_listRefreshing = false;
+      m_listDone = true;
+      m_listDoneAt = Ion::Timing::millis();
+    }
+    return;
+  }
+  if (send(&request, 1, k_shortTimeoutMs * 3)) {
+    if (m_mode != Mode::List) {
+      setMode(Mode::List);
+    }
+  }
+}
+
+bool WirelessController::listHasRefreshRow() const {
+  // « Actualiser » en dernière ligne des listes de réseaux et de modules
+  return (m_listDone || m_listRefreshing) && (m_listKind == ListKind::Networks || m_listKind == ListKind::Modules);
+}
+
+int WirelessController::listRows() const {
+  return m_entryCount + (listHasRefreshRow() ? 1 : 0);
 }
 
 int WirelessController::items(Item * out) const {
@@ -571,6 +613,11 @@ void WirelessController::askPiState() {
 }
 
 void WirelessController::chooseEntry() {
+  if (listHasRefreshRow() && m_selection == m_entryCount) {
+    startList(m_listKind, true);         // « Actualiser »
+    render();
+    return;
+  }
   if (m_selection >= m_entryCount) {
     return;
   }
@@ -671,8 +718,16 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
     case Mode::List:
       if (event == Ion::Events::Up || event == Ion::Events::Down) {
         int next = m_selection + (event == Ion::Events::Down ? 1 : -1);
-        if (next >= 0 && next < m_entryCount) {
+        if (next >= 0 && next < listRows()) {
           m_selection = next;
+          if (m_listRefreshing) {
+            // La nouvelle liste suivra ce choix, pas celui d'avant la demande
+            if (m_selection < m_entryCount) {
+              strlcpy(m_listKeep, m_entries[m_selection].name, sizeof(m_listKeep));
+            } else {
+              m_listKeep[0] = 0;
+            }
+          }
           render();
         }
         return true;
@@ -827,16 +882,47 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
     case k_repEntry: {
       ListKind kind;
       Entry entry;
-      if (ParseEntry(data, length, &kind, &entry) && kind == m_listKind && m_entryCount < k_maxEntries) {
-        m_entries[m_entryCount++] = entry;
+      if (ParseEntry(data, length, &kind, &entry) && kind == m_listKind) {
+        if (m_listRefreshing) {
+          if (m_listIncoming < k_maxEntries) {
+            m_entries[m_listIncoming++] = entry;
+            if (m_listIncoming > m_entryCount) {
+              m_entryCount = m_listIncoming;
+            }
+          }
+        } else if (m_entryCount < k_maxEntries) {
+          m_entries[m_entryCount++] = entry;
+        }
       }
       break;
     }
     case k_repEnd: {
       ListKind kind;
-      if (ParseEnd(data, length, &kind, m_listError, sizeof(m_listError)) && kind == m_listKind) {
+      uint8_t endFlags = 0;
+      if (ParseEnd(data, length, &kind, m_listError, sizeof(m_listError), &endFlags) && kind == m_listKind) {
         m_listDone = true;
+        m_listHosting = endFlags & k_endHosting;
+        m_listDoneAt = Ion::Timing::millis();
         m_waitingFor = 0;
+        if (m_listRefreshing) {
+          m_listRefreshing = false;
+          bool onRefreshRow = m_listKeep[0] == 0 && m_selection >= m_entryCount;
+          m_entryCount = m_listIncoming;
+          int keep = -1;
+          for (int i = 0; i < m_entryCount && m_listKeep[0] != 0; i++) {
+            if (strcmp(m_entries[i].name, m_listKeep) == 0) {
+              keep = i;
+              break;
+            }
+          }
+          if (keep >= 0) {
+            m_selection = keep;
+          } else if (onRefreshRow) {
+            m_selection = m_entryCount;        // reste sur « Actualiser »
+          } else if (m_selection >= listRows()) {
+            m_selection = listRows() > 0 ? listRows() - 1 : 0;
+          }
+        }
       }
       break;
     }
@@ -984,6 +1070,12 @@ void WirelessController::update() {
   receive();
   if (m_mode == Mode::PiState && connected && now - m_piStateAskedAt >= k_piStatePeriodMs) {
     askPiState();
+  }
+  /* Réseaux visibles : redemandés toutes les 2 s, sauf erreur ou Pi en point
+   * d'accès (il ne peut pas chercher : on l'affiche au lieu de réessayer) */
+  if (m_mode == Mode::List && connected && m_listKind == ListKind::Networks && m_listDone && !m_listHosting
+      && m_listError[0] == 0 && m_waitingFor == 0 && now - m_listDoneAt >= k_scanPeriodMs) {
+    startList(ListKind::Networks, true);
   }
   if (m_waitingFor != 0 && now - m_waitingSince > m_timeoutMs) {
     bool statusOnly = m_waitingFor == k_reqStatus || m_mode == Mode::Shutdown;
@@ -1320,6 +1412,10 @@ void WirelessController::renderList() {
       line = wrap(I18n::translate(I18n::Message::WirelessAudioPairingHint), line, 3, Style::Text);
     }
     m_view.setLine(line++, I18n::translate(I18n::Message::WirelessSearching), Style::Dim, Icon::Search);
+  } else if (m_listDone && m_listHosting) {
+    // Pas une panne : le Pi héberge son réseau, la puce ne peut pas chercher
+    line = wrap(m_listError[0] != 0 ? m_listError : I18n::translate(I18n::Message::WirelessHostingNoScan),
+                line, 3, Style::Dim);
   } else if (m_listDone && m_listError[0] != 0) {
     line = wrap(m_listError, line, 3, Style::Error);
   } else if (m_listDone && m_entryCount == 0) {
@@ -1341,6 +1437,11 @@ void WirelessController::renderList() {
   int firstRow = line;
   for (int i = 0; firstRow + i < 11; i++) {
     int index = m_scroll + i;
+    if (index == m_entryCount && listHasRefreshRow() && i < k_listRows) {
+      m_view.setLine(firstRow + i, I18n::translate(I18n::Message::WirelessRefresh),
+                     index == m_selection ? Style::Selected : Style::Item, Icon::Refresh);
+      continue;
+    }
     if (index >= m_entryCount || i >= k_listRows) {
       m_view.setLine(firstRow + i, "");
       continue;

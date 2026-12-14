@@ -81,6 +81,9 @@ NUM_WIFI = "/usr/local/sbin/num-wifi"
 POWER_DELAY_S = 1.0      # la réponse part avant l'arrêt
 POWER_REFUSED = "Arrêt et redémarrage du Pi : seulement depuis la calculatrice reliée au Pi en USB"
 UNAVAILABLE_TEXT = "Wi-Fi du Pi indisponible : essayez « Redémarrer le Wi-Fi du Pi »"
+CAUSE_HOSTING = "point_d_acces"
+HOSTING_TEXT = ("Le module partage son réseau : il ne peut pas chercher d'autres Wi-Fi en même temps. "
+                "Coupez son réseau pour chercher.")
 
 
 def display(text: str) -> str:
@@ -111,8 +114,13 @@ def encode_entry(kind, name, signal=None, flags=0) -> bytes:
     return bytes([REP_ENTRY, kind, 255 if signal is None else max(0, min(100, signal)), flags]) + _cstr(name, 32)
 
 
-def encode_end(kind, count, error="") -> bytes:
-    return bytes([REP_END, kind, min(255, count), 1 if error else 0]) + _cstr(error, TEXT_MAX)
+END_ERROR = 0x01      # texte d'erreur ensuite
+END_HOSTING = 0x02    # le Pi héberge son réseau : recherche impossible, ne pas redemander
+
+
+def encode_end(kind, count, error="", hosting=False) -> bytes:
+    flags = (END_ERROR if error else 0) | (END_HOSTING if hosting else 0)
+    return bytes([REP_END, kind, min(255, count), flags]) + _cstr(error, TEXT_MAX)
 
 
 def encode_result(request, status, text="") -> bytes:
@@ -194,8 +202,8 @@ class SystemWifi:
     def forget(self, ssid):
         return self._run("oublier", ssid, timeout=20)
 
-    def create(self):
-        return self._run("creer", timeout=45)
+    def create(self, new_password=False):
+        return self._run("creer", *(["--nouveau-mot-de-passe"] if new_password else []), timeout=45)
 
     def stop(self):
         return self._run("arreter", timeout=30)
@@ -235,6 +243,8 @@ class SimulatedWifi:
 
     def scan(self):
         time.sleep(self.delay)
+        if self.mode == "point d'accès":
+            raise WifiError(HOSTING_TEXT, cause=CAUSE_HOSTING)
         networks = [("Box-maison", 72, "WPA2"), ("NUM-0F0F", 55, "WPA2"), ("Café du coin", 41, ""),
                     ("Voisin 5G", 30, "WPA2 WPA3")]
         return [{"ssid": s, "signal": g, "securite": sec, "actif": self.mode == "client" and s == self.network,
@@ -271,8 +281,9 @@ class SimulatedWifi:
             self.mode = "aucun"
         return {"oublie": ssid}
 
-    def create(self):
-        self.password = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(12))
+    def create(self, new_password=False):
+        if new_password or not self.password:     # toujours le même, sauf demande explicite
+            self.password = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(12))
         self.mode = "point d'accès"
         return {"mode": self.mode, "reseau": self.name, "mot_de_passe": self.password, "adresse": "10.42.0.1"}
 
@@ -425,7 +436,7 @@ class WirelessService:
                 self._log(f"sans-fil : {request:#x} : {error} ({error.detail})")
             kind = {REQ_SCAN: LIST_NETWORKS, REQ_KNOWN: LIST_KNOWN, REQ_MODULES: LIST_MODULES}.get(request)
             if kind is not None:
-                self._reply(encode_end(kind, 0, str(error)))
+                self._reply(encode_end(kind, 0, str(error), hosting=error.cause == CAUSE_HOSTING))
             elif request == REQ_CONNECT and getattr(error, "need_password", False):
                 self._reply(encode_result(request, RESULT_PASSWORD, str(error)))
             else:
@@ -628,8 +639,12 @@ class WirelessService:
         self._reply(encode_result(REQ_FORGET, RESULT_OK, f"« {ssid} » oublié"))
 
     def _create(self, body):
-        result = self._need_wifi().create()
-        self._log(f"sans-fil : réseau « {result.get('reseau')} » créé depuis la calculatrice")
+        """CRÉER [1] : 1 = nouveau mot de passe (« Changer le mot de passe du
+        réseau ») ; sinon le même réseau, avec le même mot de passe."""
+        new_password = bool(body[:1] and body[0] == 1)
+        result = self._need_wifi().create(new_password=new_password)
+        self._log(f"sans-fil : réseau « {result.get('reseau')} » "
+                  + ("créé avec un nouveau mot de passe" if new_password else "allumé") + " depuis la calculatrice")
         self._reply(encode_created(result.get("reseau", ""), result.get("mot_de_passe", ""),
                                    result.get("adresse", "")))
         self._reply(self.status_payload())

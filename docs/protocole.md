@@ -1667,10 +1667,10 @@ renvoie. Messages ≤ 255 octets.
 | Demande | Code | Contenu |
 |---|---|---|
 | ÉTAT ? | `0x01` | — |
-| SCAN | `0x02` | — (réponse : ENTRÉE ×n, FIN DE LISTE, genre 0) |
+| SCAN | `0x02` | — (réponse : ENTRÉE ×n, FIN DE LISTE, genre 0 ; redemandé toutes les 2 s tant que la liste est ouverte, sauf erreur) |
 | CONNECTER | `0x03` | réseau `\0`, mot de passe `\0` (vide : ouvert ou déjà mémorisé) |
 | OUBLIER | `0x04` | réseau `\0` |
-| CRÉER | `0x05` | — (réponse : RÉSEAU CRÉÉ, puis ÉTAT) |
+| CRÉER | `0x05` | u8 facultatif : 1 = nouveau mot de passe (« Changer le mot de passe du réseau ») ; sinon toujours le même réseau et le même mot de passe (réponse : RÉSEAU CRÉÉ, puis ÉTAT) |
 | ARRÊTER | `0x06` | — |
 | MÉMORISÉS | `0x07` | — (liste, genre 1) |
 | MODULES | `0x08` | — (liste, genre 2 : mDNS, et BLE si le Bluetooth est actif) |
@@ -1694,7 +1694,7 @@ renvoie. Messages ≤ 255 octets.
 |---|---|---|
 | ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté, 4 arrêt et redémarrage du Pi acceptés, 5 Wi-Fi du Pi bloqué, 6 redémarrage du Pi conseillé), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
 | ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module, 3 casque audio), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth), nom |
-| FIN DE LISTE | `0x83` | genre u8, nombre u8, erreur u8 (0 ou 1), texte de l'erreur |
+| FIN DE LISTE | `0x83` | genre u8, nombre u8, drapeaux u8 (bit 0 erreur, bit 1 le Pi partage son réseau et ne peut pas chercher : la calculatrice l'affiche sans redemander), texte de l'erreur |
 | RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu, 4 mot de passe demandé), texte |
 | RÉSEAU CRÉÉ | `0x85` | nom, mot de passe, adresse du Pi |
 | CASQUE | `0x87` | drapeaux u8 (bit 0 casque connecté, 1 son Bluetooth disponible sur ce module, 2 simulé), volume u8 (%), décalage i16 (ms), retard annoncé par le casque u16 (ms, `0xFFFF` inconnu), puis nom du casque connecté, nom du dernier casque (chaînes) |
