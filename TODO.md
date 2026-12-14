@@ -103,7 +103,7 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 
 **F — Bluetooth**
 - [x] **Liaison BLE cassée pendant les fichiers** (21) — fait, testé sur Mac avec une fausse radio qui perd, double et inverse des paquets (fichiers enchaînés + canal 3) : cause probable, bleak écrit « sans réponse » sans attendre `canSendWriteWithoutResponse` et CoreBluetooth jette alors l'écriture en silence ; un octet perdu casse tout le flux chiffré. Le Mac attend maintenant cette place, et les paquets BLE sont numérotés, accusés et renvoyés (`docs/sans-fil.md` §3). « pas de réponse » au bench suivant : c'était l'adaptateur éteint (point 23). À refaire en vrai : `bench --link ble` (Pi et Mac à jour tous les deux).
-- [ ] **Latence du canal 3 et débit calculatrice → Pi en BLE** (22)
+- [x] **Latence du canal 3 et débit calculatrice → Pi en BLE** (22) — fait, testé sur Mac (fausse radio), à mesurer en vrai : en Bluetooth, crédits, PING et petites trames du canal 3 passent devant les données (deux voies avant le chiffrement ; le reste n'entre dans le tuyau BLE que presque vide, par morceaux de 512 octets) ; file de notifications du Pi 64 → 16 paquets ; fenêtre du canal 3 4 → 8 Ko (12 trames de 512 octets au lieu de 6 : débit calculatrice → Pi attendu ~×2). Pertes et retards de la radio rattrapés par les paquets numérotés (21). Franchement : la latence de base (intervalle de connexion choisi par macOS, 15 à 30 ms par sens, et D-Bus/bless sur le Pi) ne bouge pas ; ce qui est gagné, ce sont les files devant les petites trames.
 - [ ] **Adaptateur éteint après plantage** (23)
 
 **G — Pi, mémoire, outils**

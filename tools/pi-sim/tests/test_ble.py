@@ -699,7 +699,7 @@ def test_ble_flow_control_both_ways_under_load(setup):
 def test_ble_window_counts_bytes_not_frames(setup):
     """Point 27 : la fenêtre du canal 3 en Bluetooth se compte en octets.
     30 petites trames (écho du banc, Pong) passent d'un coup ; de grosses
-    trames de 512 octets, 6 seulement, comme avant."""
+    trames de 512 octets, 12 seulement (8 Ko depuis le point 22)."""
     from pisim.frame import Channel, Frame, Type, encode
     _pair(setup)
     setup.until(lambda: setup.relay._down_window == wireless.BLE_FAST_WINDOW)
@@ -713,7 +713,7 @@ def test_ble_window_counts_bytes_not_frames(setup):
 
     assert burst(30, 13) == 0
     setup.until(lambda: relay._down_outstanding == 0)          # le Mac rend les crédits
-    assert burst(10, 512) == 4
+    assert burst(20, 512) == 20 - wireless.BLE_FAST_WINDOW // 5
     setup.until(lambda: relay._down_outstanding == 0)
     assert setup.mac_session.connected
 
@@ -959,3 +959,35 @@ def test_file_transfers_and_fast_channel_over_a_bad_radio(tmp_path):
         assert not any("altéré" in str(line) for line in setup.log)
     finally:
         setup.close()
+
+
+def test_small_records_overtake_bulk_over_ble():
+    """Point 22 : en Bluetooth, une petite trame (écho du canal 3, crédit)
+    envoyée derrière 20 Ko de fichier arrive presque tout de suite ; avant,
+    elle attendait tout le fichier dans le tuyau."""
+    keys = [bytes([n]) * 32 for n in range(4)]
+    received = []
+
+    def radio(packet):
+        time.sleep(0.001)                    # ~180 Ko/s : la file se remplit
+        pi_pipe.on_packet(packet)
+    pi_pipe = ble.PacketPipe(lambda p: None, 182)
+    mac_pipe = ble.PacketPipe(radio, 182, writer=True)
+    mac = secure.Channel(mac_pipe, secure.RecordCipher(keys[0], keys[1]), secure.RecordCipher(keys[2], keys[3]),
+                         b"pi", "NUM-test")
+    pi = secure.Channel(pi_pipe, secure.RecordCipher(keys[2], keys[3]), secure.RecordCipher(keys[0], keys[1]),
+                        b"mac", "Mac")
+    connection = wireless.PeerConnection(mac_pipe, mac, address=("Bluetooth", 0))
+    try:
+        assert connection.send(secure.REC_DATA, bytes(20_000))
+        assert connection.send(secure.REC_DATA, b"petite", urgent=True)
+        total = 0
+        while total < 20_006:
+            kind, data = pi.receive()
+            received.append(data)
+            total += len(data)
+        position = received.index(b"petite")
+        assert sum(len(d) for d in received[:position]) <= 2048       # pas derrière les 20 Ko
+        assert b"".join(d for d in received if d != b"petite") == bytes(20_000)
+    finally:
+        connection.close()

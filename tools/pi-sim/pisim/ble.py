@@ -83,7 +83,9 @@ CLASSIC_AUDIO_UUIDS = ("0000110a", "0000110b", "0000110c", "0000110d", "0000110e
                        "00001108", "00001112", "0000111e", "0000111f")
 DEFAULT_NOTIFY = 182        # MTU 185 de macOS, si le Mac n'en dit rien
 NOTIFY_TIMEOUT_S = 5.0
-NOTIFY_QUEUE = 64           # paquets confiés à la boucle Bluetooth, pas encore notifiés (~11 Ko)
+# Point 22 : 16 paquets (~3 Ko, ~100 ms) au lieu de 64 (~11 Ko, plusieurs
+# centaines de ms de file devant chaque petite trame)
+NOTIFY_QUEUE = 16           # paquets confiés à la boucle Bluetooth, pas encore notifiés
 # Point 28 : avec writer=True, PacketPipe groupe le flux dans des paquets
 # pleins depuis un fil à lui. Avant, chaque enregistrement chiffré (crédit,
 # PING, écho du canal 3 de 40 octets) partait dans son propre paquet, et le
@@ -198,6 +200,10 @@ class PacketPipe:
             self._out += data
             self.bytes_out += len(data)
             self._out_cond.notify_all()
+
+    def backlog(self) -> int:
+        """Octets confiés pas encore mis en paquets (voies de PeerConnection)."""
+        return len(self._out)
 
     def _error_text(self) -> str:
         return f" ({self._write_error})" if self._write_error is not None else ""

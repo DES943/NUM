@@ -64,8 +64,21 @@ FAST_WINDOW = 48            # 24 Ko en route : ~1 Mo/s possible avec 20 ms d'all
 # seconde, ~62 ms d'aller-retour) remplissait déjà la fenêtre : 31,6 % de
 # pertes, 55,6 % pendant un fichier. 32 tranches = 4 Ko : 6 grosses trames
 # comme avant (même file dans la radio), mais 32 petites.
+# Point 22 : les petites trames passent maintenant devant (voies de
+# PeerConnection en Bluetooth) ; la fenêtre ne retient plus que les grosses
+# trames, et 64 tranches (8 Ko, 12 trames de 512 octets) doublent le débit
+# calculatrice -> Pi sans retarder les petites.
 FLOW_UNIT = 128
-BLE_FAST_WINDOW = 32        # tranches de FLOW_UNIT octets (REC_FLOW : fenêtre u16, tranche u16)
+BLE_FAST_WINDOW = 64        # tranches de FLOW_UNIT octets (REC_FLOW : fenêtre u16, tranche u16)
+# Voies d'envoi en Bluetooth (point 22) : les enregistrements de contrôle
+# (crédits, PING…) et les petites trames du canal 3 (écho du banc, Pong)
+# passent devant le reste, qui n'entre dans le tuyau BLE que lorsqu'il n'y
+# reste presque rien (LANE_LOW_WATER) et par morceaux de LANE_PIECE octets :
+# une petite trame n'attend plus derrière 32 Ko d'un fichier.
+URGENT_MAX = 256            # trame du canal 3 « petite » (charge utile)
+LANE_PIECE = 512
+LANE_LOW_WATER = 384
+LANE_BULK_LIMIT = 32 * 1024 # au-delà, send attend (comme sendall avant)
 CREDIT_BATCH = 4            # crédits rendus par paquets (ou toutes les CREDIT_DELAY s)
 
 
@@ -384,6 +397,13 @@ class PeerConnection:
         self.udp_own_socket = False
         self.udp_sent = self.udp_received = 0
         self._probe_at = 0.0
+        # Bluetooth : voies d'envoi (urgente, ordinaire) et fil d'envoi
+        self._lanes = self.transport == "Bluetooth" and hasattr(pipe, "backlog")
+        self._urgent, self._bulk = deque(), deque()
+        self._bulk_bytes = 0
+        self._lane_cond = threading.Condition()
+        if self._lanes:
+            threading.Thread(target=self._send_loop, daemon=True, name=f"sans-fil envoi {self.name}").start()
         pipe.settimeout(None)
         sock = getattr(pipe, "sock", None)
         if sock is not None:
@@ -430,9 +450,13 @@ class PeerConnection:
             except queue.Empty:
                 return
 
-    def send(self, kind: int, payload: bytes = b"") -> bool:
+    def send(self, kind: int, payload: bytes = b"", urgent: bool = False) -> bool:
+        """urgent : passe devant les données ordinaires (Bluetooth ; les
+        enregistrements autres que REC_DATA le sont toujours)."""
         if self.closed:
             return False
+        if self._lanes:
+            return self._enqueue(kind, payload, urgent or kind != secure.REC_DATA)
         try:
             with self._lock:
                 self.channel.send(kind, payload)
@@ -443,6 +467,59 @@ class PeerConnection:
         except (OSError, ConnectionError, TimeoutError) as error:
             self.close(f"envoi impossible ({error})")
             return False
+
+    def _enqueue(self, kind: int, payload: bytes, urgent: bool) -> bool:
+        deadline = time.monotonic() + SEND_TIMEOUT_S
+        with self._lane_cond:
+            if urgent:
+                self._urgent.append((kind, payload))
+            else:
+                while self._bulk_bytes >= LANE_BULK_LIMIT and not self.closed:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self._lane_cond.wait(left)
+                stalled = self._bulk_bytes >= LANE_BULK_LIMIT
+                if self.closed or stalled:
+                    payload = None
+                else:
+                    for start in range(0, max(1, len(payload)), LANE_PIECE):
+                        piece = payload[start:start + LANE_PIECE]
+                        self._bulk.append((kind, piece))
+                        self._bulk_bytes += len(piece)
+            self._lane_cond.notify_all()
+        if payload is None:
+            if not self.closed:
+                self.close("envoi impossible (la radio n'avance plus)")
+            return False
+        self._last_tx = time.monotonic()
+        if kind == secure.REC_DATA:
+            self.bytes_out += len(payload)
+        return True
+
+    def _send_loop(self) -> None:
+        """Bluetooth : scelle et envoie, la voie urgente d'abord ; l'ordinaire
+        seulement quand le tuyau est presque vide."""
+        while True:
+            with self._lane_cond:
+                while not self.closed:
+                    if self._urgent:
+                        item = self._urgent.popleft()
+                        break
+                    if self._bulk and self.pipe.backlog() < LANE_LOW_WATER:
+                        item = self._bulk.popleft()
+                        self._bulk_bytes -= len(item[1])
+                        self._lane_cond.notify_all()
+                        break
+                    self._lane_cond.wait(0.002 if self._bulk else None)
+                else:
+                    return
+            try:
+                with self._lock:
+                    self.channel.send(*item)
+            except (OSError, ConnectionError, TimeoutError) as error:
+                self.close(f"envoi impossible ({error})")
+                return
 
     # --- Canal 3 en UDP ---
 
@@ -532,6 +609,11 @@ class PeerConnection:
         if self.closed:
             return
         if bye:
+            if self._lanes:                     # ce qui attend part avant le BYE (0,5 s au plus)
+                end = time.monotonic() + 0.5
+                with self._lane_cond:
+                    while (self._urgent or self._bulk) and time.monotonic() < end:
+                        self._lane_cond.wait(0.01)
             try:
                 with self._lock:
                     self.channel.send(secure.REC_BYE)
@@ -539,6 +621,8 @@ class PeerConnection:
                 pass
         self.closed = True
         self.reason = reason
+        with self._lane_cond:
+            self._lane_cond.notify_all()
         self.pipe.close()
         if self.udp_own_socket and self.udp is not None:
             self.udp.close()
@@ -821,6 +905,11 @@ class RelayLink:
                     peer.send(secure.REC_DATA, bytes(stream))
                     stream.clear()
                 peer.datagram(D_FRAME, raw)
+            elif frame.channel == Channel.FAST and len(frame.payload) <= URGENT_MAX:
+                if stream:
+                    peer.send(secure.REC_DATA, bytes(stream))
+                    stream.clear()
+                peer.send(secure.REC_DATA, raw, urgent=True)     # Bluetooth : passe devant
             else:
                 stream += raw
         if stream:
@@ -1266,7 +1355,7 @@ class WifiClientLink:
                     return
             if self.flow_window is not None and fast:
                 self.fast_outstanding += flow_weight(len(data), self.flow_unit)
-            self.conn.send(secure.REC_DATA, bytes(data))
+            self.conn.send(secure.REC_DATA, bytes(data), urgent=fast and len(data) - 12 <= URGENT_MAX)
 
     def fast_ready(self) -> bool:
         """Une trame du canal 3 peut partir : moins de flow_window en route."""

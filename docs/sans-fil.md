@@ -178,6 +178,14 @@ Réalisation (`pisim/ble.py`) :
   attend 1,5 s puis garde les paquets `0x00` non numérotés (il le dit).
   Testé avec une fausse radio qui perd 5 %, double 3 % et inverse 3 % des
   paquets dans les deux sens (`tests/test_ble.py`).
+- **Petites trames devant (point 22).** En Bluetooth, `PeerConnection` a deux
+  voies avant le chiffrement : la voie urgente (tout ce qui n'est pas
+  REC_DATA : crédits, PING, FLOW… et les trames du canal 3 d'au plus 256
+  octets utiles : écho du banc, Pong) et la voie ordinaire, qui n'entre
+  dans le tuyau BLE que lorsqu'il y reste moins de 384 octets, par morceaux
+  de 512. Le Pi ne confie plus que 16 notifications d'avance à BlueZ (64
+  avant, ~11 Ko de file). La fenêtre du canal 3 passe à 64 tranches (8 Ko)
+  pour les grosses trames (débit calculatrice → Pi).
 - Pi : `--sans-fil --bluetooth` (`ble.BlePeripheral`, bibliothèque
   `bless` sur BlueZ par D-Bus ; compte dans le groupe `bluetooth`). Sur
   le Mac, utiliser `pisim pair --bluetooth` ou `--link ble`
