@@ -54,7 +54,7 @@ def compute_state(wifi: dict = None, bluetooth=False, peer=None, peer_transport=
         flags |= F_BLUETOOTH
     if peer:
         flags |= F_PEER
-        if peer_transport == "Bluetooth":
+        if peer_transport in ("Bluetooth", "ble"):     # PeerConnection ou WifiClientLink (pont)
             flags |= F_PEER_BLUETOOTH
     elif nearby:
         flags |= F_NEARBY

@@ -51,6 +51,9 @@ const char * ModulePeerName();
 // Dernier état reçu ; valid : au moins un MODULE depuis le reset
 ModuleState LastModuleState();
 bool ModuleStateReceived();
+/* Le module branché a un pair relié (Mac, autre module, en Wi-Fi ou en
+ * Bluetooth) : la calculatrice parle alors à quelqu'un à travers son Pi */
+bool ModulePeerLinked();
 
 }
 

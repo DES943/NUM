@@ -82,6 +82,10 @@ ModuleState LastModuleState() {
   return s_state;
 }
 
+bool ModulePeerLinked() {
+  return s_stateReceived && (s_state.flags & k_modulePeer);
+}
+
 bool ModuleStateReceived() {
   return s_stateReceived;
 }

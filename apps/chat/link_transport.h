@@ -3,6 +3,7 @@
 
 #include "chat_state.h"
 #include <apps/shared/link/file_service.h>
+#include <apps/shared/link/module_info.h>
 #include <apps/shared/link/session.h>
 #include <apps/shared/link/platform_link.h>
 #include <ion/timing.h>
@@ -26,8 +27,14 @@ public:
     if (!m_session.isConnected()) {
       return Connection::Disconnected;
     }
-    return (m_session.remoteCapabilities() & Link::Session::k_capabilityRelay)
-      ? Connection::WiredToRelay : Connection::Correspondent;
+    /* Vert dès qu'un correspondant est au bout : en direct (Mac ou module
+     * qui a pris la session, sans capacité relais), ou derrière le Pi
+     * branché (pont vers un autre module en Wi-Fi ou en Bluetooth : MODULE
+     * dit « pair relié »). Orange : seulement le Pi branché. L'état MODULE
+     * survit aux sessions : le Pi le renvoie à chaque changement (pair
+     * parti compris) et à chaque rebranchement. */
+    bool relay = m_session.remoteCapabilities() & Link::Session::k_capabilityRelay;
+    return relay && !Link::ModulePeerLinked() ? Connection::WiredToRelay : Connection::Correspondent;
   }
 
   bool send(const char * text) override {

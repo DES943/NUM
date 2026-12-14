@@ -84,3 +84,24 @@ def test_watcher_state_and_notifications():
     flags, _, _ = watcher.state()
     assert flags == F_HEADSET
     assert sent == [(N_WIFI_LOST, "Wi-Fi perdu : Box"), (N_HEADSET, "Casque connecté : AirPods")]
+
+
+class _Bridge:
+    connected = True
+    peer_name = "NUM-061C"
+
+    class remote_link:
+        transport = "ble"
+
+
+class _Service:
+    bridge = _Bridge()
+
+
+def test_bridge_over_bluetooth_reports_the_peer():
+    """Point 15 : deux calculatrices reliées en Bluetooth par leurs Pi ; le
+    Pi invité annonce le pair (la pastille de Discussion passe au vert)."""
+    watcher = presence.ModuleWatcher(wifi=_Wifi(), audio=_Audio(), notify=lambda k, t: None, service=_Service())
+    watcher.refresh_slow()
+    flags, _, peer = watcher.state()
+    assert flags & presence.F_PEER and flags & presence.F_PEER_BLUETOOTH and peer == "NUM-061C"

@@ -391,6 +391,17 @@ QUIZ_CASE(link_module_message) {
   CHECK(strcmp(small, "abc") == 0);
 }
 
+QUIZ_CASE(link_module_peer_for_discussion) {
+  /* Point 15 : pont Bluetooth entre deux Pi ; MODULE dit « pair relié », la
+   * pastille de Discussion passe au vert même derrière le relais */
+  const uint8_t linked[] = {k_moduleVersion, k_modulePeer | k_modulePeerBluetooth | k_moduleBluetooth, 255,
+                            'N', 'U', 'M', '-', '5', 'B', '1', '2', 0, 'N', 'U', 'M', '-', '0', '6', '1', 'C', 0};
+  CHECK(ApplyModuleMessage(linked, sizeof(linked)) && ModulePeerLinked());
+  CHECK(strcmp(ModulePeerName(), "NUM-061C") == 0);
+  const uint8_t alone[] = {k_moduleVersion, 0, 255, 0};
+  CHECK(ApplyModuleMessage(alone, sizeof(alone)) && !ModulePeerLinked());
+}
+
 QUIZ_CASE(link_notices) {
   ResetNotices();
   CHECK(NoticeCount() == 0 && BannerNotice(0) == nullptr);

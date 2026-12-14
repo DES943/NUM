@@ -77,6 +77,10 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **Écrans d'attente** (7) — fait, à reflasher : plus aucune ligne de commande ; Pong joue contre le module tout seul.
 - [x] **Notifications** (8) — fait, à reflasher : bandeau de 4 s dans la barre du haut, Labo > Outils > Notifications, **Maj + OK** ouvre l'app de la dernière (Maj + OK ne sert ailleurs qu'à la boîte à outils, hors Labo). Le refus/acceptation d'un appairage arrive avec la partie C.
 - [x] **Icônes de connexion** (9) — fait, à reflasher : à côté de la batterie, dans le Labo et ses apps seulement (le Labo reste discret ailleurs).
+- [x] **Même réseau du Pi** (11) — fait : « Créer un réseau » garde le mot de passe ; « Changer le mot de passe du réseau » (Module NUM) seulement en tire un nouveau.
+- [x] **Liste des Wi-Fi** (14) — fait, à reflasher : rafraîchie toutes les 2 s, « Actualiser », message clair pendant que le Pi partage son réseau.
+- [x] **Pastille de Discussion** (15) — fait, à reflasher : verte aussi quand le Pi branché annonce un pair (pont Wi-Fi ou Bluetooth vers un autre module) ; testé avec deux Pi virtuels reliés.
+- [x] **Un profil par réseau** (18) — fait : doublons supprimés (`num-wifi nettoyer`, et à chaque connexion) ; à vérifier sur le Pi : `nmcli connection` ne doit plus montrer qu'un NUM-061C.
 - [x] **Heure du Pi supprimée** (24) — fait, à reflasher.
 
 ### P10 — À faire plus tard (retours de tests de 688549e57)

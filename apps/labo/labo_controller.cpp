@@ -386,7 +386,7 @@ void LaboController::updateDiagnostic(bool redraw) {
   }
   // Câble USB
   Append(lines[0], I18n::translate(I18n::Message::LaboUsbCable));
-  Append(lines[0], I18n::translate(Ion::USB::isPlugged() ? I18n::Message::LaboUsbPlugged : I18n::Message::LaboUsbUnplugged));
+  Append(lines[0], I18n::translate(Link::CablePlugged() ? I18n::Message::LaboUsbPlugged : I18n::Message::LaboUsbUnplugged));
   // NUM Link : ouverte seulement dans les apps du Labo
   Append(lines[1], I18n::translate(I18n::Message::LaboLinkLabel));
   Append(lines[1], I18n::translate(Ion::USB::Link::isActive() ? I18n::Message::LaboLinkOpen : I18n::Message::LaboLinkClosed));
