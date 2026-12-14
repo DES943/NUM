@@ -89,7 +89,26 @@ def check_engines(report):
     report.line(OK, native.describe())
 
 
-def make_test_video(path, seconds=10, fps=30, size=(640, 360), progress=None):
+MEMORY_FLOOR_MB = 100       # test 1080p : interrompu sous cette mémoire disponible (point 25)
+MEMORY_START_MB = 180       # … et pas lancé sous celle-ci
+
+
+class MemoryLow(Exception):
+    """Mémoire disponible sous le seuil : test interrompu."""
+
+
+def memory_left_mb(available=None):
+    value = (available or meter.available_memory)()
+    return None if value is None else value / meter.MB
+
+
+def guard_memory(floor_mb=MEMORY_FLOOR_MB, available=None) -> None:
+    left = memory_left_mb(available)
+    if left is not None and left < floor_mb:
+        raise MemoryLow(f"mémoire disponible {left:.0f} Mo, sous {floor_mb} Mo")
+
+
+def make_test_video(path, seconds=10, fps=30, size=(640, 360), progress=None, guard=None):
     """Vidéo de test : H.264 si un encodeur existe (le décodeur matériel
     du Pi s'essaie dessus), sinon MPEG-4 ; fond qui change, carré qui
     bouge, bandes noires."""
@@ -132,6 +151,8 @@ def make_test_video(path, seconds=10, fps=30, size=(640, 360), progress=None):
                 image.paste(Image.new("RGB", (48, 48), (250, 200 - 60 * k, 60 * k)), (x, band + 20 + 70 * k))
             for packet in stream.encode(av.VideoFrame.from_image(image)):
                 container.mux(packet)
+            if guard is not None:
+                guard()                     # MemoryLow : arrêt propre (le fichier est refermé)
             done = i + 1
             if progress is not None and done < frame_count and done % max(1, fps // 2) == 0:
                 progress(done, frame_count)
@@ -385,11 +406,16 @@ def check_memory(report, quick=False, seconds=16.0, big=False):
         report.line(OK, "modules, chacun seul : " + ", ".join(
             f"{label} {meter.show_mb(cost)}" for label, cost in costs.items()))
     if not big:
-        report.line(SKIP, "pic de mémoire d'une conversion 1080p : non mesuré (pisim selftest --memoire, "
+        report.line(SKIP, "pic de mémoire d'une conversion 1080p : non mesuré (pisim selftest --complet, "
                           "plusieurs minutes sur le Pi)")
         return
     if video.decoders().av is None:
         report.line(SKIP, "pic de mémoire d'une conversion 1080p : PyAV absent")
+        return
+    left = memory_left_mb()
+    if left is not None and left < MEMORY_START_MB:
+        report.line(SKIP, f"pic de mémoire d'une conversion 1080p : pas lancé, {left:.0f} Mo disponibles "
+                          f"(il en faut {MEMORY_START_MB} ; num-link ou une autre conversion tourne ?)")
         return
     folder = tempfile.mkdtemp(prefix="pisim-memoire-")
     path = os.path.join(folder, "test-1080p.mp4")
@@ -400,12 +426,20 @@ def check_memory(report, quick=False, seconds=16.0, big=False):
             make_test_video(
                 path, seconds=int(seconds), fps=25, size=(1920, 1080),
                 progress=lambda done, total: report.log(f"Test 1080p : encodage {done}/{total} images"),
+                guard=guard_memory,
             )
+        except MemoryLow as error:
+            report.line(BAD, f"test 1080p interrompu pendant l'encodage : {error}")
+            return
         except Exception as error:
             report.line(SKIP, f"vidéo 1080p de test impossible : {error}")
             return
         report.log("Test 1080p : mesure de la mémoire")
         load = load_in_fresh_process(path)
+        if load is not None and load.get("aborted"):
+            report.line(BAD, f"test 1080p interrompu pendant la conversion : {load['error']} (pic trop haut "
+                             "pour ce Pi ; num-link tourne ?)")
+            return
         if load is None or load.get("error"):
             report.line(BAD, f"conversion 1080p : {(load or {}).get('error') or 'mesure impossible'}")
             return
@@ -422,20 +456,49 @@ def check_memory(report, quick=False, seconds=16.0, big=False):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def load_in_fresh_process(path, fps=30):
+def load_in_fresh_process(path, fps=30, guard=guard_memory, timeout=600.0, code=None):
     """measure_load dans un Python neuf, avec les réglages du profil
     courant (comme le service num-link : rien d'autre n'a encore tourné
-    dans ce processus) ; dict ou None."""
+    dans ce processus) ; dict ou None. guard() est appelé 5 fois par
+    seconde : MemoryLow arrête le processus et ses processus de conversion
+    (point 25) et rend {"error", "aborted": True}."""
     import json
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    code = ("import json, sys\n"
-            "from pisim import selftest\n"
-            "print(json.dumps(selftest.load_report(sys.argv[1], int(sys.argv[2]))))\n")
+    code = code or ("import json, sys\n"
+                    "from pisim import selftest\n"
+                    "print(json.dumps(selftest.load_report(sys.argv[1], int(sys.argv[2]))))\n")
+    import signal
     try:
-        done = subprocess.run([sys.executable, "-c", code, path, str(fps)], cwd=root, capture_output=True,
-                              text=True, timeout=600)
-        return json.loads(done.stdout.strip().splitlines()[-1])
+        process = subprocess.Popen([sys.executable, "-c", code, path, str(fps)], cwd=root,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                   start_new_session=os.name != "nt")
+    except OSError:
+        return None
+
+    def stop():
+        # Le processus et ses processus de conversion (même groupe)
+        try:
+            if os.name != "nt":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except OSError:
+            pass
+        process.wait()
+    deadline = time.monotonic() + timeout
+    while process.poll() is None:
+        try:
+            guard()
+        except MemoryLow as error:
+            stop()
+            return {"error": str(error), "aborted": True}
+        if time.monotonic() > deadline:
+            stop()
+            return None
+        time.sleep(0.2)
+    try:
+        return json.loads(process.stdout.read().strip().splitlines()[-1])
     except Exception:
         return None
 

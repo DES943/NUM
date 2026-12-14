@@ -990,8 +990,9 @@ def build_parser() -> argparse.ArgumentParser:
     checking.add_argument("--workers", type=int, default=None, metavar="N",
                           help="processus de conversion (par défaut : cœurs - 1, 3 au plus)")
     checking.add_argument("--rapide", action="store_true", help="sans la mesure de conversion")
-    checking.add_argument("--memoire", action="store_true",
-                          help="ajoute le pic de mémoire d'une conversion 1080p (plusieurs minutes sur le Pi)")
+    checking.add_argument("--complet", "--memoire", dest="memoire", action="store_true",
+                          help="ajoute le pic de mémoire d'une conversion 1080p (plusieurs minutes sur le Pi ; "
+                               "interrompu si la mémoire disponible passe sous 100 Mo)")
     checking.add_argument("--video", metavar="FICHIER",
                           help="mesurer la conversion sur cette vidéo au lieu d'une vidéo de test générée")
     return parser

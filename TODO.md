@@ -108,7 +108,7 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 
 **G — Pi, mémoire, outils**
 - [x] **Swap zram perdu avec --demarrage-rapide** (24) — fait : `--demarrage-rapide` masquait `rpi-resize-swap-file.service`, dont dépend le zram de Raspberry Pi OS. Il n'est plus masqué (install-pi.sh le démasque sur un Pi déjà installé) ; `num-swap.service` crée un zram de la taille de la mémoire s'il n'y a toujours aucun swap après `swap.target` ; `pisim selftest` affiche le swap (« !! » sans swap). À vérifier en vrai : `./scripts/deploy-pi.sh`, redémarrer, `free -m` (Swap ~414), `num selftest`.
-- [ ] **Test 1080p facultatif et borné** (25)
+- [x] **Test 1080p facultatif et borné** (25) — fait, testé sur Mac : seulement avec `num selftest --complet` (`--memoire` accepté) ; pas lancé sous 180 Mo disponibles ; arrêté dès que la mémoire disponible passe sous 100 Mo (encodage interrompu, ou processus de mesure tué avec ses processus de conversion), ligne « !! test 1080p interrompu ».
 - [ ] **Selftest et num-link** (26)
 - [ ] **Démarrage** (27)
 - [ ] **Échantillons retirés** (28)
