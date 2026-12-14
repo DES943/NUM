@@ -17,6 +17,7 @@ sim = root/"dist"/("strates-sim-"+platform.machine())
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--capture",type=Path)
 parser.add_argument("--delay",type=int,default=2000)
+parser.add_argument("--veillees",action="store_true")
 parser.add_argument("--rotation",action="store_true")
 parser.add_argument("--solo",action="store_true")
 parser.add_argument("--seed",type=int,default=71203)
@@ -26,7 +27,9 @@ with socket.socket() as test:
     port=test.getsockname()[1]
 command=[sys.executable,"-u",str(root/"strates.py"),"--link","tcp","--port",str(port),
          "--seed",str(args.seed)]
-if args.rotation:
+if args.veillees:
+    command.append("--veillees")
+elif args.rotation:
     command.append("--rotation")
 elif args.solo:
     command.append("--solo")

@@ -82,13 +82,24 @@ class Party:
                 c,
                 ["Mes voyages", "Rejoindre en Wi-Fi", "Mon personnage", "Quitter"],
             )
+        if self.page == "archive":
+            return (
+                3,
+                -1,
+                [
+                    "Archiver",
+                    f"Conserver le voyage {self.choice + 1} en archive ?",
+                    "EXE",
+                    "Le numéro redevient libre.",
+                ],
+            )
         if self.page == "slots":
             return (
                 1,
                 c,
                 ["Mes voyages"]
                 + [f"{i + 1}  {v}" for i, v in enumerate(self.rows)]
-                + [self.warning or "OK   Créer ou reprendre      Retour"],
+                + [self.warning or "OK   Ouvrir     -   Archiver     Retour"],
             )
         if self.page in ("create", "style"):
             fresh = self.page == "create"
@@ -149,7 +160,13 @@ class Party:
             self.goto("create")
 
     def connect(self):
-        self.guest = Guest(self.job, self.color)
+        try:
+            identity = self.library.identity()
+        except (OSError, ValueError):
+            self.goto("error")
+            self.warning = "Profil local inaccessible."
+            return
+        self.guest = Guest(self.job, self.color, identity=identity)
         self.guest.start()
         self.goto("connect")
 
@@ -163,6 +180,21 @@ class Party:
 
     def navigate(self, press):
         page = self.page
+        if page == "archive":
+            if press & BACK:
+                self.goto("slots", self.choice)
+            elif press & 512:
+                try:
+                    self.library.archive(self.choice)
+                    self.goto("slots", self.choice)
+                except OSError:
+                    self.goto("slots", self.choice)
+                    self.warning = "Archive impossible"
+            return
+        if page == "slots" and press & 2048:
+            if "Libre" not in self.rows[self.choice]:
+                self.goto("archive", self.choice)
+            return
         if page == "connect":
             g = self.guest
             if press & BACK:
@@ -253,6 +285,10 @@ class Party:
             return
         if self.page == "invite":
             self.host.tick(self.world, (0, 0))
+            if time.monotonic() > self.host.invite.expires:
+                self.host.invite.renew()
+            if time.monotonic() >= self.next_save:
+                self.save()
         if self.page != "game":
             self.navigate(press)
             return

@@ -54,7 +54,7 @@ struct Journey {
       int u = cx(*it % 20), v = cy(*it / 20);
       for (int k = 0; k < 25 && (abs(a.x - u) > 1 || abs(a.y - v) > 1); k++) {
         U key = abs(a.x - u) > 1 ? (a.x > u ? LookLeft : LookRight) : (a.y > v ? LookUp : LookDown);
-        tick(key | (g.zone[a.room].empty() ? 0 : Mine));
+        tick(key | (g.zone[a.room].empty() ? 0u : U(Mine)));
         if (p.mode == Talk) press(Jump);
       }
       if (dist(a.x, a.y, u, v) > 3)
@@ -87,8 +87,11 @@ struct Journey {
   void combat() {
     auto& z = g.zone[a.room];
     for (int j = 0; j < 1400 && !z.empty(); j++) {
-      U special = (a.hp < 6 && p.tonics) ? Craft : 0;
-      if (!p.cool && g.b.powers) special |= Use;
+      U special = (a.hp < 6 && p.tonics) ? U(Craft) : 0u;
+      if (z.ward && z.ward != p.power + 1)
+        special |= Next;
+      else if (!p.cool && g.b.powers)
+        special |= Use;
       tick(Mine, special);
       if (j % 150 == 149 && !z.empty()) {
         for (auto& e : z.foes)
@@ -101,13 +104,25 @@ struct Journey {
     if (p.mode == Talk) press(Jump);
     assert(z.empty());
   }
+  void fish(int i) {
+    use(Dock, i);
+    assert(p.mode == Fishing);
+    for (int j = 0; j < 550 && p.mode == Fishing; j++) {
+      int frame = (p.cast + 1) % 352;
+      tick(0, abs(hook(frame) - target(i, p.streak)) < 4 ? U(Jump) : 0u);
+    }
+    if (p.mode == Talk) press(Jump);
+    assert(g.b.fish & bit(i));
+  }
   void run() {
+    fish(0);
     auto& b = g.b;
     for (int w = 0; w < 4; w++) {
       cout << "Route " << w << " / " << b.seconds << " s" << endl;
       int d = Out[w];
       door(d);
       combat();
+      fish(w + 1);
       use(Keeper, w);
       use(Chest);
       use(Story, w);
@@ -162,6 +177,11 @@ struct Journey {
       assert(test.load(g.save()));
       assert(test.b.returned == b.returned);
     }
+    assert(b.fish == 31);
+    Game restored;
+    assert(restored.load(g.save()));
+    assert(restored.zone[14].boxX == 13 && restored.zone[14].boxY == 5 &&
+           restored.zone[8].pattern == 31);
     use(Inn);
     use(Story, 17);
     use(Heart);
@@ -250,6 +270,49 @@ void bench() {
   }
   cout << "Vue réseau brute " << sizeof(View) << " o, monde " << sizeof(Game) << " o" << endl;
 }
+void robustness() {
+  // Liens dans les deux sens, refus d'une sauvegarde incohérente et retour après KO.
+  for (int i = 0; i < Rooms; i++) {
+    const auto& m = rooms[i];
+    for (int d = 0; d < 4; d++)
+      if (m.exits[d] >= 0) assert(rooms[m.exits[d]].exits[(d + 2) % 4] == i);
+    for (int j = 0; j < m.n; j++)
+      assert(!m.solid(cx(m.objects[j].x), cy(m.objects[j].y)));
+  }
+  Game g;
+  View v;
+  Paint canvas;
+  g.join(0, 0, 1);
+  auto& p = g.h[0];
+  g.enter(p, 1);
+  p.a.hit = 0;
+  g.damage(p, 99);
+  for (int j = 0; j < 52; j++)
+    g.step();
+  assert(!p.a.room && p.a.hp > 0);
+  Record invalid = g.save();
+  invalid.pattern[2] = 250;
+  assert(!g.load(invalid));
+  for (int job = 0; job < 3; job++) {
+    g.b.powers = 15;
+    for (int r = 0; r < Rooms; r++) {
+      g.join(0, job, job);
+      g.enter(p, r);
+      for (U j = 0; j < 360; j++) {
+        U random = hash32(993 * r + 4507 * job + j);
+        U held = bit(4 + hash32(j / 14 + r) % 4) | Mine;
+        U pulse = j % 7 == 0 ? bit(8 + random % 13) : 0;
+        if (p.mode != Play) pulse = j % 3 == 0 ? U(Cancel) : 0u;
+        g.keys[0] = {held, pulse};
+        g.step();
+        g.view(0, v);
+        assert(valid(v));
+        if (j % 24 == 0) canvas.scene(v);
+      }
+    }
+  }
+  cout << "33 480 pas supplémentaires, trois rôles et toutes les salles." << endl;
+}
 void group() {
   Game g;
   g.online = true;
@@ -258,6 +321,17 @@ void group() {
     g.enter(g.h[i], 5);
   }
   g.step();
+  Game shared;
+  shared.join(0, 0, 1);
+  shared.join(1, 1, 2, 321, 123);
+  shared.join(2, 1, 2, 555, 123);
+  shared.enter(shared.h[2], 1);
+  shared.reward(shared.h[1], 200, 1, "test");
+  assert(shared.h[1].rank() == 1 && shared.h[2].merit == 0);
+  Game restored;
+  assert(restored.load(shared.save()));
+  restored.join(3, 2, 3, 321, 123);
+  assert(restored.h[3].merit == 200 && restored.h[0].merit == 100);
   View v;
   g.view(0, v);
   assert(v.local == 63 && v.total == 64 && valid(v));
@@ -277,5 +351,6 @@ int main() {
   Veille::Journey j;
   j.run();
   Veille::group();
+  Veille::robustness();
   Veille::bench();
 }

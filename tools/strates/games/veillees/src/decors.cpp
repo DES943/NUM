@@ -232,6 +232,92 @@ void Paint::floor(int r) {
         dot(x, y, white);
       }
     }
+  if (stage(r) == 4 || r == 26 || r == 30) {
+    int w = region(r);
+    // Mosaïques d'arène. Les motifs restent au sol pour ne pas brouiller les tirs.
+    if (w == 0) {
+      for (int x : {25, 71, 249, 295}) {
+        for (int s : {-1, 1}) {
+          int y = 120 + s * 78;
+          for (int i = 0; i < 13; i++) {
+            int u = x + int(6 * sinf(i * .64f + x)), v = y - i * s * 3;
+            rect(u, v, 3, 5, t.low);
+            if (!(i % 3)) oval(u + (i % 2 ? 4 : -4), v, 5, 2, t.high);
+            if (i == 9) diamond(u, v, 3, sun);
+          }
+        }
+      }
+      for (int i = 0; i < 4; i++)
+        tree(42 + 76 * i, 49, t, i + 45);
+    }
+    if (w == 1) {
+      for (int i = 2; i < 18; i++)
+        for (int s : {-1, 1}) {
+          int u = i * 16, v = 120 + int(s * (64 + 6 * sinf(i * .8f)));
+          if (abs(u - 165) > 25) {
+            rect(u, v - 8, 16, 16, t.water);
+            rect(u + 2, v - 2, 10, 2, t.ripple);
+            rect(u + 7, v + 1, 8, 1, t.ripple);
+          }
+        }
+      for (int d : {-1, 1})
+        for (int j = 0; j < 7; j++) {
+          int u = 160 + d * (86 + int(sin(j * .7f) * 8)), v = 58 + j * 18;
+          oval(u, v, 6, 6, t.low);
+          oval(u, v, 4, 4, t.base);
+          rect(u - 3, v - 4, 3, 2, t.ripple);
+        }
+    }
+    if (w == 2)
+      for (int x : {39, 91, 225, 279})
+        for (int d : {-1, 1}) {
+          int v = 120 + 76 * d;
+          for (int j = 0; j < 37; j++) {
+            int u = x + int(5 * sinf(j * .25f + x));
+            rect(u - 4, v - d * j, 10, 2, t.deep);
+            rect(u - 1, v - d * j, 5, 2, t.water);
+            if (j % 8 < 3) rect(u, v - d * j, 2, 2, sun);
+          }
+          box(x - 11, v - 6, 23, 14, t.low, copper);
+          for (int j = 0; j < 4; j++)
+            rect(x - 7 + 4 * j, v - 3, 2, 8, ink);
+        }
+    if (w == 3)
+      for (int x : {56, 263})
+        for (int y : {63, 177}) {
+          for (int j = 0; j < 6; j++) {
+            float a = Tau * j / 6;
+            int u = x + cosf(a) * 24, v = y + sinf(a) * 24;
+            segment(x, y, u, v, t.high);
+            for (int s : {-1, 1})
+              segment(u - (u - x) / 3, v - (v - y) / 3, u + cosf(a + s * 1.6f) * 5,
+                      v + sinf(a + s * 1.6f) * 5, t.high);
+          }
+          diamond(x, y, 7, t.high);
+          diamond(x, y, 5, t.low);
+          diamond(x, y, 3, t.high);
+        }
+    if (w == 4) {
+      for (int i = 0; i < 120; i++) {
+        U k = hash32(i + 734);
+        int u = 20 + k % 278, v = 34 + (k >> 12) % 172;
+        if (abs(u - 160) > 88 || abs(v - 120) > 57) {
+          if (i % 8 == 0)
+            star(u, v, 1, t.high);
+          else
+            dot(u, v, t.high);
+        }
+      }
+      for (int j = 0; j < 12; j++) {
+        float a = Tau * j / 12;
+        int u = 168 + cosf(a) * 80, v = 120 + sinf(a) * 65;
+        diamond(u, v, 6, t.low);
+        diamond(u, v, 4, glow[j % 4]);
+        diamond(u, v, 3, t.deep);
+        segment(u, v, 168 + cosf(a) * 63, 120 + sinf(a) * 50, t.high);
+      }
+    }
+  }
   if (!r) {
     house(cx(4), cy(5) - 6, true);
     house(cx(15), cy(5) - 6, false);

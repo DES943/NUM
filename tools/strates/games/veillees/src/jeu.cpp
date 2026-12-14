@@ -1,8 +1,26 @@
 #include "jeu.hpp"
 namespace Veille {
-void Game::join(int id, int job, int color) {
+void Game::join(int id, int job, int color, U lo, U hi) {
   auto& p = h[id];
   p = Hero{};
+  profile[id] = id ? -1 : 0;
+  if (id && (lo || hi)) {
+    int vacant = -1;
+    for (int i = 1; i < int(roster.size()); i++) {
+      auto& member = roster[i];
+      if (member.lo == lo && member.hi == hi) {
+        profile[id] = i;
+        break;
+      }
+      if (vacant == -1 && !member.lo && !member.hi) vacant = i;
+    }
+    if (profile[id] < 0 && vacant > 0) {
+      profile[id] = vacant;
+      roster[vacant] = {lo, hi, 0};
+      changed = true;
+    }
+  }
+  if (profile[id] >= 0) p.merit = roster[profile[id]].merit;
   live[id] = true;
   action[id] = 0;
   keys[id] = {};
@@ -47,6 +65,7 @@ void Game::enter(Hero& p, int r, int from) {
     changed = true;
   }
   if (!zone[r].spawned) setup(r);
+  if (r == 30 && zone[r].empty() && zone[r].renew == 0) setup(30);
   if (stage(r) == 1 || stage(r) == 3 || r == 25)
     p.note("Lis la stèle avec OK. Le levier réinitialise.");
   if (stage(r) == 4 || r == 26 || r == 30) p.note("Point pour esquiver les marques rouges.");
@@ -109,6 +128,31 @@ void Game::input(Hero& p, Key k) {
     }
     auto select = [&](int n) { p.cursor = (p.cursor + ud + n) % n; };
     switch (p.mode) {
+    case Fishing: {
+      int spot = r == 0 ? 0 : region(r) + 1;
+      p.cast = (p.cast + 1) % 352;
+      if (ok) {
+        if (abs(hook(p.cast) - target(spot, p.streak)) <= (b.casual ? 27 : 18)) {
+          if (++p.streak == 3) {
+            bool novel = !(b.fish & bit(spot));
+            b.fish |= bit(spot);
+            p.menu(Play);
+            reward(p, novel ? 15 : 2, novel ? 6 : 1,
+                   string(catches[spot]) + (novel ? "   +6 ambres" : "   +1 ambre"));
+            if (novel && b.fish == 31)
+              p.say(
+                  "Capitaine Miette",
+                  "Les cinq prises ! Tu as gagné le coeur du chat du port. Il te suivra désormais. "
+                  "Ses ronronnements te rendent un point de vie toutes les dix secondes.",
+                  10);
+          }
+        } else {
+          p.streak = 0;
+          p.note("Raté ! Reprends le rythme.", 22);
+        }
+      }
+      break;
+    }
     case Talk:
       if (ok) p.menu(Play);
       break;
@@ -151,7 +195,7 @@ void Game::input(Hero& p, Key k) {
       if (ok) p.menu(Pause, 1);
       break;
     case Journal:
-      if (lr || ud) p.page = (p.page + 3 + (lr ? lr : ud)) % 3;
+      if (lr || ud) p.page = (p.page + 4 + (lr ? lr : ud)) % 4;
       if (ok || v & Help) p.menu(Play);
       break;
     case Atlas:
@@ -255,6 +299,8 @@ void Game::input(Hero& p, Key k) {
       p.note("Tisane   +8 PV", 30);
     }
   }
+  // Y compris la première impulsion d'une touche très brève.
+  u |= v;
   int dx = !!(u & (LookRight | East)) - !!(u & (LookLeft | West)),
       dy = !!(u & (LookDown | Reverse)) - !!(u & (LookUp | Forward));
   if (dx || dy) {
@@ -344,6 +390,12 @@ void Game::step() {
       if (h[i].mode == Play || h[i].a.down) run = active[h[i].a.room] = true;
     }
   if (!run) return;
+  if (b.fish == 31 && tick % (10 * Hz) == 10 * Hz - 1)
+    for (int i = 0; i < Players; i++)
+      if (live[i] && !h[i].a.down && h[i].mode == Play) {
+        auto& a = h[i].a;
+        a.hp = min(b.life(a.job), a.hp + 1);
+      }
   if (++tick % Hz == 0) b.seconds = min(b.seconds + 1, 99999999u);
   for (int i = 0; i < Rooms; i++)
     if (active[i]) update(i);
@@ -365,23 +417,45 @@ void Game::view(int id, View& v) const {
 Record Game::save() const {
   auto& p = h[0];
   auto& a = p.a;
-  return {b, a.room, a.x, a.y, a.job, a.color, p.tonics, p.power, max<int>(1, a.hp)};
+  Record result{b, a.room, a.x, a.y, a.job, a.color, p.tonics, p.power, max<int>(1, a.hp)};
+  for (int i = 0; i < Rooms; i++)
+    result.pattern[i] = zone[i].pattern;
+  result.roster = roster;
+  result.boxX = zone[14].boxX;
+  result.boxY = zone[14].boxY;
+  return result;
 }
 bool Game::load(const Record& s) {
   auto& w = s.b;
   if (unsigned(s.room) >= Rooms || unsigned(s.job) > 2 || unsigned(s.color) > 7 ||
       unsigned(s.power) > 3 || unsigned(s.tonics) > 6 || s.hp < 1 || s.hp > 40 || w.powers > 15 ||
-      w.bosses > 31 || w.returned > 15 || w.found > 15 || w.met > 15 || unsigned(w.ending) > 2 ||
-      unsigned(w.casual) > 1 || unsigned(w.money) > 9999 || unsigned(w.xp) > 999999 ||
-      unsigned(w.blade) > 3 || unsigned(w.coat) > 3 || unsigned(w.flask) > 3 ||
-      unsigned(w.raids) > 9999 || s.x < 4 || s.x > 315 || s.y < 19 || s.y > 220 ||
-      !fits(rooms[s.room], s.x, s.y))
+      unsigned(w.fish) > 31 || w.bosses > 31 || w.returned > 15 || w.found > 15 || w.met > 15 ||
+      unsigned(w.ending) > 2 || unsigned(w.casual) > 1 || unsigned(w.money) > 9999 ||
+      unsigned(w.xp) > 999999 || unsigned(w.blade) > 3 || unsigned(w.coat) > 3 ||
+      unsigned(w.flask) > 3 || unsigned(w.raids) > 9999 || s.x < 4 || s.x > 315 || s.y < 19 ||
+      s.y > 220 || !fits(rooms[s.room], s.x, s.y))
     return false;
+  if (s.boxX < 2 || s.boxX > 17 || s.boxY < 2 || s.boxY > 10 ||
+      rooms[14].solid(cx(s.boxX), cy(s.boxY)) || w.best < 0 || w.best > 10000000)
+    return false;
+  for (int r : {2, 4, 8, 10, 14, 16, 20, 22, 25}) {
+    int limit = r == 8 ? 31 : r == 20 ? 63 : r == 2 ? 3 : 4;
+    if (s.pattern[r] > limit ||
+        ((r == 2 || stage(r) == 3 || r == 25) && s.pattern[r] == limit && !(w.solved & bit(r))))
+      return false;
+    setup(r);
+    zone[r].pattern = s.pattern[r];
+  }
+  zone[14].boxX = s.boxX;
+  zone[14].boxY = s.boxY;
+  for (auto& member : s.roster)
+    if (unsigned(member.merit) > 999999) return false;
+  roster = s.roster;
   b = w;
   join(0, s.job, s.color);
   auto& p = h[0];
   enter(p, s.room);
-  if (s.room != 14) {
+  if (s.room != 14 || (abs(s.x - cx(s.boxX)) >= 12 || abs(s.y - cy(s.boxY)) >= 11)) {
     p.a.x = s.x;
     p.a.y = s.y;
   }

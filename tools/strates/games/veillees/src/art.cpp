@@ -190,6 +190,96 @@ void Paint::monster(const Enemy& e) {
     return;
   }
   y -= 15 + bob;
+  // Chaque gardien a un profil et un mouvement reconnaissables de loin.
+  auto finish = [&]() {
+    if (e.cast) star(x, y - 26, 4, rose);
+    bar(x - 20, y + 20, 40, 3, e.hp, e.maxhp, rose);
+  };
+  if (k == Golem) {
+    for (int s : {-1, 1}) {
+      int u = x + s * 23, v = y - 9 + bob * 3;
+      box(u - 7, v - 5, 15, 20, ink, dark);
+      box(u - 9, v - 9, 19, 14, dark, c);
+      rect(u - 6, v - 6, 9, 2, light);
+      for (int i = -1; i <= 1; i++)
+        box(u + i * 5 - 2, v + 6, 6, 9, c, dark);
+      box(x + s * 9 - 6, y + 6, 14, 12, dark, c);
+    }
+    box(x - 17, y - 14, 35, 26, dark, c);
+    box(x - 12, y - 23, 25, 18, c, ink);
+    rect(x - 9, y - 17, 19, 6, ink);
+    for (int d : {-1, 1})
+      rect(x + d * 5 - 2, y - 16, 5, 3, sun);
+    for (int i = 0; i < 4; i++) {
+      rect(x - 9 + i * 5, y - 25, 4, 4, c);
+      rect(x - 8 + i * 5, y - 7, 2, 4, ink);
+    }
+    diamond(x, y + 3, 8, ink);
+    diamond(x, y + 3, 6, rose);
+    diamond(x, y + 3, 3, sun);
+    finish();
+    return;
+  }
+  if (k == Ray) {
+    for (int i = 0; i < 28; i++) {
+      int u = x + int(sinf((i + clock * .4f) * .16f) * i * .6f);
+      rect(u - 2, y - 6 - i, 5, 3, ink);
+      dot(u, y - 6 - i, sun);
+    }
+    for (int i = 34; i >= 0; i--) {
+      int h = (35 - i) * 2 / 5, top = y - 4 - h / 2 + (i * int(bob - 1)) / 3;
+      for (int s : {-1, 1}) {
+        rect(x + i * s, top, 1, h + 3, ink);
+        rect(x + i * s, top + 2, 1, h, dark);
+        rect(x + i * s, top + 2, 1, h * 2 / 3, c);
+        if (i % 6 == 1) dot(x + i * s, top + 4, white);
+      }
+    }
+    oval(x, y + 2, 13, 9, ink);
+    oval(x, y + 1, 11, 8, c);
+    for (int d : {-1, 1}) {
+      oval(x + d * 7, y + 3, 3, 4, ink);
+      dot(x + d * 7, y + 2, sun);
+    }
+    diamond(x, y - 4, 4, teal);
+    finish();
+    return;
+  }
+  if (k == Tide || k == Comet) {
+    for (int i = 0; i < 8; i++) {
+      float t = Tau * i / 8 + clock * .025f;
+      int u = x + cosf(t) * 27, v = y + sinf(t) * 19;
+      diamond(u, v, i % 2 ? 5 : 7, ink);
+      diamond(u, v, i % 2 ? 4 : 6, k == Comet ? c : glow[i % 4]);
+      star(u, v, 1, white);
+      if (k == Tide) {
+        for (int j = 0; j < 6; j++) {
+          int u = x + cosf(t + j * .11f) * (13 + j * 2), v = y + sinf(t + j * .11f) * (10 + j * 2);
+          oval(u, v, 4, 4, ink);
+          oval(u, v - 1, 3, 3, j % 2 ? line : soft);
+        }
+      }
+    }
+    oval(x, y, 18, 16, ink);
+    oval(x, y, 16, 14, dark);
+    oval(x, y, 14, 12, ink);
+    if (k == Tide) {
+      oval(x, y, 12, 6, ivory);
+      oval(x, y, 6, 6, c);
+      oval(x, y, 3, 5, ink);
+      rect(x - 3, y - 3, 3, 3, white);
+      for (int i = -2; i <= 2; i++) {
+        diamond(x + i * 5, y - 15 - abs(i % 2) * 2, 4, sun);
+        diamond(x + i * 5, y - 15 - abs(i % 2) * 2, 2, rose);
+      }
+    } else {
+      diamond(x, y, 13, c);
+      diamond(x, y, 9, sun);
+      star(x, y, 11, ivory);
+    }
+    finish();
+    return;
+  }
   for (int d : {-1, 1}) {
     if (k == Stag) {
       for (int a = -1; a <= 1; a++) {
@@ -203,9 +293,7 @@ void Paint::monster(const Enemy& e) {
       segment(x + 10 * d, y - 13, x + 22 * d, y - 17, sun);
       segment(x + 14 * d, y - 20, x + 9 * d, y - 26, sun);
       diamond(x + 22 * d, y - 18, 3, c);
-    } else if (k == Golem) {
-      box(x + d * 17 - 6, y - 9 + bob * 3, 13, 19, dark, c);
-      rect(x + d * 17 - 4, y - 4 + bob * 3, 9, 3, sun);
+
     } else {
       for (int i = 6; i >= 0; i--) {
         int u = x + d * (9 + i * 3), v = y - (i * 2) + bob * i;
@@ -214,9 +302,11 @@ void Paint::monster(const Enemy& e) {
         rect(u - 3, v - 4, 6, 2, light);
       }
     }
-    if (k == Tide || k == Comet)
-      for (int i = 0; i < 5; i++)
-        diamond(x + ((i * 7 + int(clock / 2)) % 32 - 16) * d, y - 19 - abs(i - 2) * 3, 2, sun);
+    if (k == Owl) {
+      for (int j = 0; j < 8; j++)
+        rect(x + d * (8 + j) - 1, y - 12 - j, 4, 12, c);
+      rect(x + d * 12 - 1, y - 18, 3, 4, ivory);
+    }
     oval(x + d * 7, y + 11, 5, 5, dark);
   }
   oval(x, y, 15, 16, ink);
@@ -231,7 +321,11 @@ void Paint::monster(const Enemy& e) {
   diamond(x, y - 11, 3, sun);
   diamond(x, y + 5, 3, k == Owl ? sun : ink);
   rect(x - 3, y + 10, 7, 2, c);
-  if (e.cast) star(x, y - 19, 4, rose);
-  bar(x - 20, y + 20, 40, 3, e.hp, e.maxhp, rose);
+  if (k == Stag) {
+    oval(x, y + 9, 7, 5, ink);
+    oval(x, y + 8, 6, 4, light);
+    rect(x - 2, y + 7, 5, 3, ink);
+  }
+  finish();
 }
 } // namespace Veille

@@ -12,7 +12,10 @@ PY ?= $(NUM_ROOT)/tools/pi-sim/.venv/bin/python
 SRC = $(wildcard src/*.cpp)
 HDR = $(wildcard src/*.hpp) $(WIRE)
 .PHONY: all test bench firmware simulator views run
-all: build/strates.so
+all: build/strates.so veillees
+.PHONY: veillees
+veillees:
+	$(MAKE) -C games/veillees all
 build:
 	mkdir -p build
 build/strates.so: $(SRC) $(HDR) | build
@@ -25,6 +28,7 @@ build/%: tools/%.cpp $(SRC) $(HDR) | build
 build/check: tests/check.cpp $(SRC) $(HDR) | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SRC) $< -o $@
 test: all build/check
+	$(MAKE) -C games/veillees test
 	build/check
 	$(PY) -m unittest discover -s tests -v
 bench: build/bench

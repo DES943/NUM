@@ -1,10 +1,12 @@
 #include "jeu.hpp"
 namespace Veille {
+const char* const catches[] = {"Gobie d'or", "Truite-mousse", "Lune de sel", "Carpe de lave",
+                               "Brochet de verre"};
 const char* const names[] = {
     "Port-Sureau",         "Bois des fanaux",   "Cloître du merle",    "Serre aux lucioles",
-    "Jardin des nœuds",    "Cerf au sureau",    "Terrier des lettres", "Digue de sel",
+    "Jardin des noeuds",   "Cerf au sureau",    "Terrier des lettres", "Digue de sel",
     "Bains de lune",       "Nef des marées",    "Aqueduc fendu",       "Raie des abysses",
-    "Épave de Ninon",      "Route des fours",   "Fonderie basse",      "Cœur du four",
+    "Épave de Ninon",      "Route des fours",   "Fonderie basse",      "Coeur du four",
     "Forge des vents",     "Colosse de suie",   "Mine des canaris",    "Plaine de givre",
     "Cadran des veilles",  "Chapelle du gel",   "Puits des reflets",   "Effraie boréale",
     "Abri de l'arpenteur", "Escalier du phare", "Chambre des échos",   "La dernière vague",
@@ -92,6 +94,7 @@ static array<Room, Rooms> design() {
       m.add(Cat, 14, 8);
       m.add(Well, 6, 8);
       m.add(EnterRaid, 12, 8);
+      m.add(Dock, 4, 10, 0);
       // Passage vers la digue à l'ouest du phare.
       box(7, 1, 2, 5, '+');
       box(7, 1, 5, 1, '+');
@@ -132,6 +135,8 @@ static array<Room, Rooms> design() {
         }
         for (int e : {back, d, side})
           path(10 + DX[e] * (e == 3 ? 9 : 8), 6 + DY[e] * 5, 10, 6);
+        const int docks[][2] = {{4, 8}, {5, 4}, {6, 8}, {5, 4}};
+        m.add(Dock, docks[w][0], docks[w][1], w + 1);
         m.add(Keeper, 8, 5, w);
         m.add(Chest, 16, 5);
         m.add(Story, 7, 8, w);

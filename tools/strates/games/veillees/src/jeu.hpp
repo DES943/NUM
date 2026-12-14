@@ -67,7 +67,8 @@ enum Obj {
   Cat,
   Well,
   Story,
-  Heart
+  Heart,
+  Dock
 };
 struct Thing {
   int kind = 0, x = 0, y = 0, id = 0;
@@ -91,13 +92,27 @@ extern const char* const heirlooms[4];
 extern const char* const classes[3];
 extern const char* const colors[8];
 extern const char* const signals[6];
-enum Mode { Play, Talk, Journal, Atlas, Pack, Trade, Pause, Ending, Credits, Emote, Travel, Learn };
+enum Mode {
+  Play,
+  Talk,
+  Journal,
+  Atlas,
+  Pack,
+  Trade,
+  Pause,
+  Ending,
+  Credits,
+  Emote,
+  Travel,
+  Learn,
+  Fishing
+};
 enum Mob { Moth, Shell, Spore, Wisp, Crab, Shade, Stag, Ray, Golem, Owl, Tide, Comet };
 struct Book {
   U seconds = 0, visited = 1, opened = 0, cleared = 0, solved = 0, powers = 0, bosses = 0,
     found = 0, returned = 0, met = 0, read = 0;
-  int xp = 0, money = 0, blade = 0, coat = 0, flask = 0, ending = 0, raids = 0, cycle = 0,
-      casual = 0;
+  int xp = 0, money = 0, blade = 0, coat = 0, flask = 0, ending = 0, raids = 0, fish = 0,
+      casual = 0, best = 0;
   int level() const { return min(12, 1 + xp / 45); }
   int life(int job) const { return 10 + 2 * coat + level() + count(returned) + (job == 1 ? 4 : 0); }
   int stars() const { return count(bosses & 15); }
@@ -109,9 +124,10 @@ struct Avatar {
 struct Hero {
   Avatar a;
   int mode = Play, cursor = 0, page = 0, power = 0, tonics = 3, roll = 0, cool = 0, combo = 0,
-      idle = 0, rest = 0;
-  int door = 0, moveX = 0, moveY = 0, last = 0;
-  int timer = 0, portrait = 0;
+      cast = 0, rest = 0;
+  int door = 0, moveX = 0, moveY = 0, streak = 0;
+  int timer = 0, portrait = 0, merit = 0;
+  int rank() const { return min(4, merit / 180); }
   char title[48]{}, speech[440]{}, toast[96]{};
   void say(string name, string line, int who = 0);
   void note(string line, int t = 75);
@@ -131,7 +147,8 @@ struct Zone {
   Enemy foes[MaxFoes]{};
   Shot shots[64]{};
   Burst fx[20]{};
-  int pattern = 0, boxX = 6, boxY = 6, idx = 0, spawned = 0, renew = 0, charge = 0, alarm = 0;
+  int pattern = 0, boxX = 6, boxY = 6, idx = 0, spawned = 0, renew = 0, charge = 0, ward = 0,
+      phases = 0, elapsed = 0;
   bool empty() const;
   void boom(int x, int y, int style);
   void shoot(int x, int y, float angle, int speed, int team, int power, int t);
@@ -146,9 +163,19 @@ struct View {
   uint8_t population[Rooms]{};
   int total = 0, local = 0;
 };
+// Le répertoire des invités ne quitte jamais le serveur et ne figure pas dans View.
+struct Profile {
+  U lo = 0, hi = 0;
+  int merit = 0;
+};
+using Roster = array<Profile, 129>;
 struct Record {
   Book b;
   int room = 0, x = 0, y = 0, job = 0, color = 0, tonics = 0, power = 0, hp = 0;
+  // Conserver les indices déjà joués entre deux sessions. Les combats
+  // repartent du début de la rencontre, sans sérialiser de projectiles.
+  uint8_t pattern[Rooms]{}, boxX = 6, boxY = 6;
+  Roster roster{};
 };
 struct Key {
   U held = 0, press = 0;
@@ -160,9 +187,10 @@ struct Game {
   Key keys[Players]{};
   bool live[Players]{};
   Zone zone[Rooms]{};
-  int action[Players]{};
+  int action[Players]{}, profile[Players]{};
+  Roster roster{};
   bool changed = false, online = false;
-  void join(int id, int job, int color);
+  void join(int id, int job, int color, U lo = 0, U hi = 0);
   void enter(Hero& p, int r, int from = -1);
   void setup(int r);
   void input(Hero& p, Key k);
@@ -179,6 +207,13 @@ struct Game {
   Record save() const;
   bool load(const Record& s);
 };
+extern const char* const catches[5];
+inline int hook(int frame) {
+  return abs((frame * 3) % 352 - 176);
+}
+inline int target(int spot, int streak) {
+  return 25 + (spot * 37 + streak * 79) % 126;
+}
 string objective(const Book& b);
 string clue(int r);
 bool threat(const Enemy& e, int x, int y);

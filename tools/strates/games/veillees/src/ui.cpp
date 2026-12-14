@@ -41,6 +41,21 @@ void Paint::overlay(const View& v) {
   auto& a = p.a;
   auto& b = v.b;
   int m = p.mode;
+  if (m == Fishing) {
+    int spot = a.room == 0 ? 0 : region(a.room) + 1;
+    box(28, 114, 264, 103, ink, sun);
+    mid(160, 124, "La pêche aux lucioles", sun);
+    label(45, 146, "OK dans le vert, trois fois de suite.", ivory);
+    rect(69, 168, 182, 6, soft);
+    int u = 72 + target(spot, p.streak), half = b.casual ? 27 : 18;
+    rect(u - half, 166, half * 2 + 1, 10, teal);
+    diamond(72 + hook(p.cast), 171, 6, ink);
+    diamond(72 + hook(p.cast), 171, 4, ivory);
+    for (int i = 0; i < 3; i++)
+      diamond(58 + 16 * i, 196, 5, i < p.streak ? sun : soft);
+    label(108, 191, p.timer ? "Raté ! Réessaie." : "Retour pour ranger la canne", air);
+    return;
+  }
   if (m == Talk) {
     box(6, 123, 308, 105, ink, sun);
     box(12, 130, 50, 53, panel, soft);
@@ -118,7 +133,11 @@ void Paint::overlay(const View& v) {
     label(194, 64, "Niv. " + to_string(b.level()), sun);
     bar(92, 81, 172, 5, b.level() == 12 ? 45 : b.xp % 45, 45, teal);
     label(91, 93, to_string(b.xp) + " XP    " + to_string(b.money) + " ambres", air);
-    label(36, 117,
+    label(36, 106,
+          "Réputation " + to_string(p.merit) + "    Rang " + to_string(p.rank()) + "/4    +" +
+              to_string(p.rank()) + " force",
+          teal);
+    label(36, 120,
           "Force " + to_string(b.blade) + "   Manteau " + to_string(b.coat) + "   Tisanes " +
               to_string(p.tonics),
           ivory);
@@ -132,9 +151,9 @@ void Paint::overlay(const View& v) {
     footer = "Gauche / Droite    Choisir un don";
   }
   if (m == Journal) {
-    const char* page[] = {"La nuit du phare", "Les souvenirs", "Les veilles"};
+    const char* page[] = {"La nuit du phare", "Les souvenirs", "Les veilles", "Le défi de Miette"};
     label(34, 61, page[p.page], teal);
-    label(241, 61, to_string(p.page + 1) + "/3", sun);
+    label(241, 61, to_string(p.page + 1) + "/4", sun);
     if (!p.page) {
       wrap(34, 82, 41, objective(b));
       for (int i = 0; i < 4; i++) {
@@ -155,12 +174,21 @@ void Paint::overlay(const View& v) {
               : b.found & bit(i)  ? "Retourne voir son propriétaire"
                                   : names[i * 6 + 6]);
       }
+    } else if (p.page == 3) {
+      for (int i = 0; i < 5; i++) {
+        label(36, 81 + i * 17, names[i == 0 ? 0 : 1 + 6 * (i - 1)], air);
+        label(174, 81 + i * 17, b.fish & bit(i) ? catches[i] : "?", b.fish & bit(i) ? teal : line);
+      }
+      label(36, 175,
+            b.fish == 31 ? "Miette te soigne toutes les 10 secondes."
+                         : "Pêche aux pontons pour apprivoiser Miette.",
+            sun);
     } else {
       const string lines[] = {"Salles visitées       " + to_string(count(b.visited)) + " / 31",
                               "Pages lues            " + to_string(count(b.read)) + " / 20",
                               "Coffres ouverts       " + to_string(count(b.opened)) + " / 12",
                               "Énigmes résolues      " + to_string(count(b.solved)) + " / 9",
-                              "Comètes apaisées      " + to_string(b.raids),
+                              "Nuits de l’astre      " + to_string(b.raids),
                               "Temps passé           " + to_string(b.seconds / 60) + " min"};
       for (int i = 0; i < 6; i++)
         label(38, 83 + i * 17, lines[i], i % 2 ? air : ivory);
@@ -284,11 +312,22 @@ void Paint::title(int screen, int choice, const string& info) {
   if (rows.empty()) return;
   label(32, 31, rows[0], sun, 2);
   rect(30, 56, 260, 1, soft);
+  if (screen == 2 && rows.size() > 2) {
+    for (int i = 0; i < 8; i++)
+      if (rows[2] == string("Cape|") + colors[i]) {
+        box(213, 24, 76, 28, panel, soft);
+        actor(229, 45, i, 2, 0);
+        for (int n = 0; n < 8; n++) {
+          if (n == i) rect(240 + n * 6, 33, 6, 12, ivory);
+          rect(241 + n * 6, 35, 4, 8, cloak[n]);
+        }
+      }
+  }
   if (screen == 3) {
     mid(160, 82, rows.size() > 1 ? rows[1] : "", ivory);
     if (rows.size() > 2) mid(160, 112, rows[2], teal, 2);
     if (rows.size() > 3) mid(160, 150, rows[3], air);
-    mid(160, 194, "Retour   Annuler", air);
+    mid(160, 194, rows[0] == "Monde ouvert" ? "Retour   Fermer le monde" : "Retour   Annuler", air);
     return;
   }
   for (int j = 1; j < int(rows.size()) - 1; j++) {

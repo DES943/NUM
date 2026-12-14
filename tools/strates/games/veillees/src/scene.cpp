@@ -1,10 +1,11 @@
 #include "art.hpp"
 namespace Veille {
 static const char* const prompts[] = {
-    "",       "Parler", "Auberge",       "Atelier",    "Phare",    "Rentrer",
-    "Parler", "Autel",  "Souvenir",      "Ouvrir",     "Pousser",  "Activer",
-    "Caisse", "Indice", "Remise à zéro", "Résonner",   "Examiner", "Choisir",
-    "Étoile", "Sortir", "Caresser",      "Se soigner", "Lire",     "Dormir"};
+    "",         "Parler",     "Auberge", "Atelier",  "Phare",
+    "Rentrer",  "Parler",     "Autel",   "Souvenir", "Ouvrir",
+    "Pousser",  "Activer",    "Caisse",  "Indice",   "Remise à zéro",
+    "Résonner", "Examiner",   "Choisir", "Étoile",   "Sortir",
+    "Caresser", "Se soigner", "Lire",    "Dormir",   "Pêcher"};
 void Paint::objects(const View& v) {
   auto& b = v.b;
   auto& a = v.hero.a;
@@ -48,6 +49,14 @@ void Paint::objects(const View& v) {
         diamond(x, y - 27 - bob, 6, ink);
         mid(x, y - 32 - bob, o.kind == Keeper && (b.found & bit(i)) ? "!" : "?", sun);
       }
+      break;
+    case Dock:
+      rect(x - 9, y, 18, 3, ink);
+      rect(x - 9, y - 2, 18, 3, copper);
+      segment(x - 3, y, x + 8, y - 18, ink);
+      segment(x - 4, y, x + 7, y - 18, sun);
+      segment(x + 8, y - 18, x + 10, y - 2 + bob, ivory);
+      diamond(x + 10, y - 2 + bob, 3, rose);
       break;
     case Cat:
       actor(x, y, 1, 2, 0, 10);
@@ -166,13 +175,29 @@ void Paint::scene(const View& v) {
   int r = a.room;
   auto& m = rooms[r];
   clock = v.tick;
-  if (r != cached) {
+  // Palette fixe par tranche plutôt qu'un filtre recalculé à chaque image.
+  int light = (r == 0 || stage(r) == 0) ? int((b.seconds / 75) % 4) : 0;
+  if (r + light * Rooms != cached) {
     floor(r);
+    if (light) {
+      C tint = light == 1 ? col(0xce5652) : light == 2 ? col(0x121541) : col(0x5c5983);
+      for (auto& c : px)
+        c = mix(c, tint, light == 2 ? 7 : 3);
+    }
     memcpy(cache, px, sizeof px);
-    cached = r;
+    cached = r + light * Rooms;
   } else
     memcpy(px, cache, sizeof px);
   objects(v);
+  if (!r) {
+    for (int chimney : {cx(4) + 23, cx(15) + 23}) {
+      for (int puff = 0; puff < 3; puff++) {
+        int offset = (clock / 5 + 9 * puff) % 28;
+        int x = chimney + offset / 3 + int(sinf((clock / 5 + puff) * .6f) * 2);
+        oval(x, cy(5) - 62 - offset, 2 + puff, 2, mix(air, soft, offset / 3));
+      }
+    }
+  }
   const Enemy* boss = nullptr;
   for (auto& e : z.foes)
     if (e.hp && e.kind >= Stag) {
@@ -187,6 +212,14 @@ void Paint::scene(const View& v) {
     }
   for (auto& e : z.foes)
     if (e.hp) {
+      if (z.ward && e.kind >= Stag) {
+        for (int j = 0; j < 15; j++) {
+          float t = j * Tau / 15 + clock * .05f;
+          int x = e.x + cosf(t) * 30, y = e.y - 11 + sinf(t) * 27;
+          diamond(x, y, 3, ink);
+          diamond(x, y, 2, glow[z.ward - 1]);
+        }
+      }
       monster(e);
       if (e.kind < Stag && e.hp < e.maxhp) bar(e.x - 7, e.y + 5, 14, 2, e.hp, e.maxhp, rose);
     }
@@ -206,6 +239,10 @@ void Paint::scene(const View& v) {
       rect(x - 5, y - 5, 11, 3, rose);
       rect(x - 1, y - 9, 3, 11, rose);
       continue;
+    }
+    if (i == v.local && b.fish == 31 && r != 0 && r != 28 && r != 29) {
+      actor(x - 15 * DX[g.face] + (DX[g.face] ? 0 : 9), y - 13 * DY[g.face] + int(clock / 8) % 2, 1,
+            2, 0, 10);
     }
     if (g.dash)
       for (int k = 0; k < 3; k++)
@@ -265,12 +302,23 @@ void Paint::scene(const View& v) {
   mid(164, 3, names[r], ivory);
   if (b.powers) {
     label(239, 3, powers[p.power], glow[p.power]);
-    bar(281, 6, 32, 4, 92 - p.cool, 92, glow[p.power]);
+    int delay = a.job == 2 ? 66 : 92;
+    bar(281, 6, 32, 4, delay - p.cool, delay, glow[p.power]);
   } else
     label(244, 3, "Niv. " + to_string(b.level()), sun);
   if (boss) {
     box(85, 17, 150, 16, ink, rose);
-    mid(158, 20, bossNames[boss->kind - Stag], rose);
+    if (z.ward)
+      mid(158, 20, string("0 / ") + powers[z.ward - 1] + "  Bouclier", glow[z.ward - 1]);
+    else
+      mid(158, 20, bossNames[boss->kind - Stag], rose);
+  }
+  if (r == 30) {
+    box(11, 37, 100, 16, ink, sun);
+    mid(61, 40,
+        "Nuit " + to_string(b.raids + 1) + " / " +
+            to_string(z.renew ? (z.renew + 29) / 30 : z.elapsed / 30) + " s",
+        sun);
   }
   if (stage(r) == 1 || stage(r) == 3 || r == 25) {
     string str = (b.solved & bit(r)) ? "Accord réussi"
@@ -282,7 +330,9 @@ void Paint::scene(const View& v) {
     mid(160, 20, str, b.solved & bit(r) ? teal : sun);
   }
   int j = m.near(a.x, a.y);
-  if (p.timer)
+  if (z.ward)
+    mid(160, 227, "+ ou -   Changer de don      0   Briser", sun);
+  else if (p.timer)
     mid(160, 227, p.toast, sun);
   else if (a.down)
     mid(160, 227, "À terre / Retour au port...", rose);

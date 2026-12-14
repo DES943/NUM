@@ -43,12 +43,12 @@ static const char* const tales[] = {
     "L'astre revient à chaque victoire, un peu plus lourd. Signale ta position avec 7. Approche un "
     "ami à terre et presse OK pour le relever."};
 static const char* const jobs[] = {
-    "J'écris une lettre par semaine à ma sœur. Ce matin une enveloppe est tombée du nid, près du "
+    "J'écris une lettre par semaine à ma soeur. Ce matin une enveloppe est tombée du nid, près du "
     "terrier au nord. Tu pourrais la récupérer ?",
     "Je sais lire les vagues, mais la brume a mangé l'horizon. Ma boussole est dans l'épave à "
     "l'est. Si tu la retrouves, rapporte-la-moi.",
     "Mes canaris refusent de sortir sans le sifflet de mon père. J'ai dû le laisser dans la mine, "
-    "au sud. Tu veux bien y jeter un œil ?",
+    "au sud. Tu veux bien y jeter un oeil ?",
     "J'ai promis de montrer les anneaux de la lune aux enfants. Ma lunette est restée dans l'abri "
     "à l'ouest. Elle est fragile, prends-en soin."};
 static const char* const thanks[] = {
@@ -93,6 +93,21 @@ void Hero::menu(int m, int pos) {
   a.walk = 0;
 }
 void Game::reward(Hero& p, int xp, int gold, string msg) {
+  // La guilde partage les trouvailles. La réputation récompense l'action
+  // et le soutien des équipiers présents dans la même salle.
+  for (int id = 0; id < Players; id++)
+    if (live[id] && h[id].a.room == p.a.room) {
+      auto& hero = h[id];
+      int oldRank = hero.rank();
+      hero.merit = min(999999, hero.merit + (id == p.a.id ? xp : (xp + 1) / 2));
+      if (profile[id] >= 0) roster[profile[id]].merit = max(roster[profile[id]].merit, hero.merit);
+      if (hero.rank() != oldRank) {
+        if (id == p.a.id)
+          msg = "Rang personnel " + to_string(hero.rank()) + "   +1 force";
+        else
+          hero.note("Nouveau rang personnel ! +1 force");
+      }
+    }
   int old = b.level();
   b.xp = min(b.xp + xp, 999999);
   b.money = min(b.money + gold, 9999);
@@ -295,7 +310,19 @@ void Game::use(Hero& p, Thing t) {
     else
       p.menu(Credits);
     break;
+  case Dock:
+    p.menu(Fishing);
+    p.cast = p.streak = p.timer = 0;
+    break;
   case Cat:
+    if (b.fish) {
+      p.say("Capitaine Miette",
+            b.fish == 31 ? "Mrrr… La meilleure partie de la pêche, c'est la sieste qui vient après."
+                         : "Miette pointe les étangs sur ta carte. Une prise au port, une dans "
+                           "chaque région. Dans ton journal, la quatrième page les recense.",
+            10);
+      break;
+    }
     p.say("Capitaine Miette",
           r == 0 ? "Mrrp ! Le chat fixe l'auberge au toit rouge. Il y a de la soupe chaude et des "
                    "lits libres. La boutique est en face, sous le toit bleu."

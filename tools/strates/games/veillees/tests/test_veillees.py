@@ -61,6 +61,19 @@ class TestVeillees(unittest.TestCase):
             self.library.save(1, world)
         self.assertEqual(self.library.file(1).read_bytes(), b"trop court")
 
+    def test_archive(self):
+        p = Party(512, self.library)
+        self.addCleanup(p.close)
+        for k in (256, 256, 128, 128, 128, 256, 256, 65536, 64, 256, 256, 2048):
+            p.tick(0, k)
+        self.assertEqual(p.page, "archive")
+        original = self.library.file(0).read_bytes()
+        p.tick(0, 512)
+        self.assertFalse(self.library.file(0).exists())
+        self.assertEqual(
+            next(self.library.path.glob("archives/*/*.sav")).read_bytes(), original
+        )
+
     def test_interruption(self):
         g = World()
         self.addCleanup(g.close)
@@ -117,6 +130,40 @@ class TestVeillees(unittest.TestCase):
         self.assertTrue(link.connected)
         self.assertGreaterEqual(link.sent, 3)
         self.assertFalse(self.library.file(0).exists())
+
+    def test_dedicated(self):
+        import threading
+        from games.veillees.serveur import serve
+
+        root = self.library.path / "serveur"
+        for run in range(2):
+            host = Host("127.0.0.1", 0, False)
+            stop = threading.Event()
+            worker = threading.Thread(target=serve, args=(root, 1, stop, host))
+            worker.start()
+            try:
+                self.assertTrue(host.ready.wait(3))
+                g = Guest(0, 2, ("127.0.0.1", host.port))
+                g.start()
+                try:
+                    g.code = f"{host.invite.code:04d}"
+                    end = time.monotonic() + 6
+                    while g.frames < 3 and time.monotonic() < end:
+                        time.sleep(0.02)
+                    self.assertGreaterEqual(g.frames, 3)
+                    g.keys.put(0, 256)
+                    time.sleep(0.15)
+                finally:
+                    g.stop()
+                    g.join(3)
+            finally:
+                stop.set()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+            w, _ = Library(root).load(1)
+            self.assertTrue(w)
+            w.close()
+        self.assertFalse(self.library.file(1).exists())
 
     def test_keys(self):
         k = Keys()

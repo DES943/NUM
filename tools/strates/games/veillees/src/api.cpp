@@ -4,7 +4,7 @@
 #include <type_traits>
 namespace Veille {
 static_assert(is_trivially_copyable<View>::value && sizeof(View) < 16384);
-static_assert(is_trivially_copyable<Record>::value);
+static_assert(is_trivially_copyable<Record>::value && sizeof(Record) < 4000);
 struct Screen {
   Paint art;
   Strates::Encoder encoder;
@@ -22,12 +22,14 @@ bool valid(const View& v) {
   auto& p = v.hero;
   auto& z = v.z;
   auto& b = v.b;
-  if (!validActor(p.a) || unsigned(p.mode) > Learn || unsigned(p.power) > 3 ||
-      unsigned(v.local) >= Players || unsigned(p.page) > 2 || unsigned(p.portrait) > 10 ||
-      unsigned(p.cool) > 92 || unsigned(p.roll) > 31 || unsigned(b.xp) > 999999 ||
-      unsigned(b.money) > 9999 || unsigned(b.blade) > 3 || unsigned(b.flask) > 3 ||
-      unsigned(b.coat) > 3 || unsigned(b.ending) > 2 || b.powers > 15 || b.bosses > 31 ||
-      b.returned > 15 || p.title[sizeof(p.title) - 1] || p.speech[sizeof(p.speech) - 1] ||
+  if (!validActor(p.a) || unsigned(p.merit) > 999999 || unsigned(p.mode) > Fishing ||
+      unsigned(p.cast) > 352 || unsigned(p.streak) > 3 || unsigned(b.fish) > 31 ||
+      unsigned(z.ward) > 4 || unsigned(p.power) > 3 || unsigned(v.local) >= Players ||
+      unsigned(p.page) > 3 || unsigned(p.portrait) > 10 || unsigned(p.cool) > 92 ||
+      unsigned(p.roll) > 31 || unsigned(b.xp) > 999999 || unsigned(b.money) > 9999 ||
+      unsigned(b.blade) > 3 || unsigned(b.flask) > 3 || unsigned(b.coat) > 3 ||
+      unsigned(b.ending) > 2 || b.powers > 15 || b.bosses > 31 || b.returned > 15 ||
+      p.title[sizeof(p.title) - 1] || p.speech[sizeof(p.speech) - 1] ||
       p.toast[sizeof(p.toast) - 1] || unsigned(z.boxX) >= Width || unsigned(z.boxY) >= Rows)
     return false;
   for (int i = 0; i < v.local; i++)
@@ -59,9 +61,9 @@ Screen* v_screen() {
 void v_destroy(Screen* s) {
   delete s;
 }
-void v_join(VGame* g, int i, int job, int color) {
+void v_join(VGame* g, int i, int job, int color, U lo, U hi) {
   if (unsigned(i) < Veille::Players && unsigned(job) < 3 && unsigned(color) < 8)
-    g->join(i, job, color);
+    g->join(i, job, color, lo, hi);
 }
 void v_casual(VGame* g, int n) {
   g->b.casual = n != 0;

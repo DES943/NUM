@@ -15,7 +15,7 @@ from .moteur import Keys, lib
 SERVICE = "_veillees._tcp.local."
 PORT = 47538
 HELLO, INPUT, STATE, BYE = 60, 61, 62, 63
-VERSION = b"VEI1"
+VERSION = b"VEI2"
 LIMIT = 64
 DIGITS = (1024, 8192, 16384, 32768, 4, 2, 8, 131072, 1, 262144)
 
@@ -144,13 +144,13 @@ class Host(threading.Thread):
             kind, data = ch.receive()
             if (
                 kind != HELLO
-                or len(data) != 6
+                or len(data) != 14
                 or data[:4] != VERSION
                 or data[4] > 2
                 or data[5] > 7
             ):
                 return
-            self.connections.put((p, data[4], data[5]))
+            self.connections.put((p, data[4], data[5], data[6:]))
             if not p.ready.wait(4):
                 return
             while not self.stop_flag.is_set():
@@ -170,9 +170,9 @@ class Host(threading.Thread):
 
     def tick(self, world, keys):
         while not self.connections.empty():
-            peer, job, color = self.connections.get()
+            peer, job, color, identity = self.connections.get()
             if not peer.done:
-                world.join(peer.i, job, color)
+                world.join(peer.i, job, color, identity)
                 peer.joined = True
         with self.lock:
             peers = list(self.peers.values())
@@ -233,9 +233,10 @@ def discover(stop):
 
 
 class Guest(threading.Thread):
-    def __init__(self, job, color, addr=None):
+    def __init__(self, job, color, addr=None, identity=None):
         super().__init__(daemon=True)
         self.job, self.color, self.addr = job, color, addr
+        self.identity = identity or secrets.token_bytes(8)
         self.keys = Keys()
         self.pipe = None
         self.stop_flag = threading.Event()
@@ -269,7 +270,7 @@ class Guest(threading.Thread):
             sock.settimeout(30)
             ch = secure.client_handshake(self.pipe, Identity(), pair_code=self.enter)
             sock.settimeout(5)
-            ch.send(HELLO, VERSION + bytes((self.job, self.color)))
+            ch.send(HELLO, VERSION + bytes((self.job, self.color)) + self.identity)
             while not self.stop_flag.is_set():
                 start = time.monotonic()
                 ch.send(INPUT, struct.pack("<II", *self.keys.take()))

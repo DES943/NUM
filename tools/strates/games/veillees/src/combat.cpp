@@ -44,8 +44,11 @@ void Game::setup(int r) {
     int allies = 0;
     for (int i = 0; i < Players; i++)
       allies += live[i] && h[i].a.room == r;
-    int hp = r == 30 ? 190 + min(400, b.raids * 25) : 58 + w * 24;
-    add(r == 30 ? Comet : Stag + w, 10, 5, hp * (3 + min(9, max(0, allies - 1))) / 3);
+    int hp = r == 30 ? 280 + min(400, b.raids * 25) : 99 + w * 38;
+    z.charge = clamp(allies, 1, 10);
+    // Après la première Comète, six épreuves tournantes avec un chronomètre commun.
+    int form = (b.raids + 5) % 6;
+    add(r == 30 ? Stag + form : Stag + w, 10, 5, hp * (3 + min(9, max(0, allies - 1))) / 3);
   } else if (s == 0 || s == 2 || s == 5) {
     if ((b.cleared & bit(r)) && s != 0) return;
     int level = w * 2 + (s == 0 ? 0 : 2);
@@ -70,6 +73,24 @@ void Game::damage(Hero& p, int lost) {
 void Game::harm(int r, Enemy& e, int force, Hero& p) {
   if (e.hp <= 0) return;
   auto& z = zone[r];
+  if (e.kind >= Stag) {
+    if (z.ward) return;
+    // Le Ressac inverse l'ordre des quatre temples. Une salve ne peut
+    // franchir plusieurs seuils pendant la même image.
+    int n = e.kind == Tide ? 4 : e.kind == Comet ? 2 : 1;
+    int threshold = e.maxhp * (n - z.phases) / (n + 1);
+    if (z.phases < n && e.hp - force <= threshold) {
+      e.hp = threshold;
+      z.ward = 1 + (e.kind == Tide    ? 3 - z.phases
+                    : e.kind == Comet ? (b.raids + z.phases) % 4
+                                      : e.kind - Stag);
+      z.phases++;
+      z.boom(e.x, e.y, z.ward - 1);
+      for (int j = 0; j < Players; j++)
+        if (live[j] && h[j].a.room == r) h[j].cool = 0;
+      return;
+    }
+  }
   e.hp = max(0, e.hp - force);
   e.hurt = 5;
   z.boom(e.x, e.y, e.hp ? 2 : 5);
@@ -77,10 +98,11 @@ void Game::harm(int r, Enemy& e, int force, Hero& p) {
   bool boss = e.kind >= Stag;
   if (boss) {
     int w = e.kind - Stag;
-    if (w < 5)
-      b.bosses |= bit(w);
-    else
+    if (r == 30) {
       b.raids = min(9999, b.raids + 1);
+      if (!b.best || z.elapsed < b.best) b.best = max(1, z.elapsed);
+    } else
+      b.bosses |= bit(w);
     reward(p, 55, 18, string(bossNames[w]) + " apaisé   +55 XP");
     for (auto& s : z.shots)
       s.t = 0;
@@ -104,7 +126,16 @@ void Game::harm(int r, Enemy& e, int force, Hero& p) {
               "le nord. L'aube attend ton choix.",
               "L'éclat rejoint le ciel. Dans quelques instants une nouvelle étoile tombera, plus "
               "vive encore. Tu peux aussi rentrer au port."};
-          g.say(bossNames[w], last[w], 6 + min(w, 3));
+          if (r == 30) {
+            string next = bossNames[(b.raids + 5) % 6];
+            g.say(bossNames[w],
+                  "Nuit " + to_string(b.raids) + " terminée en " + to_string(z.elapsed / 30) +
+                      " s. Record : " + to_string(b.best / 30) +
+                      " s. Prochaine apparition dans 15 secondes : " + next +
+                      ". Tu peux aussi rentrer au port.",
+                  6 + min(w, 3));
+          } else
+            g.say(bossNames[w], last[w], 6 + min(w, 3));
         }
       }
   } else
@@ -133,7 +164,7 @@ void Game::strike(Hero& p, bool special) {
     int dx = best->x - a.x, dy = best->y - a.y;
     a.face = abs(dx) > abs(dy) ? (dx > 0 ? 1 : 3) : (dy > 0 ? 2 : 0);
   }
-  int force = 3 + b.blade + b.level() / 3;
+  int force = 3 + b.blade + b.level() / 4 + p.rank();
   auto ray = [&](float t, int d, int n) { z.shoot(a.x, a.y, t, 5, a.id + 1, d, n); };
   if (!special) {
     p.rest = a.job == 1 ? 12 : 10;
@@ -146,6 +177,18 @@ void Game::strike(Hero& p, bool special) {
     if (best && (a.job == 2 || !p.combo || least > radius * radius))
       ray(angle, a.job == 2 ? force : force - 1, a.job == 2 ? 38 : 23);
     return;
+  }
+  if (z.ward) {
+    if (p.power + 1 != z.ward) {
+      p.note(string("Bouclier ! Choisis ") + powers[z.ward - 1] + " puis 0.");
+      return;
+    }
+    z.ward = 0;
+    z.foes[0].slow = 30;
+    z.foes[0].cast = 0;
+    z.foes[0].wait = 18;
+    z.boom(z.foes[0].x, z.foes[0].y, 5);
+    p.note("Bouclier brisé !", 36);
   }
   p.cool = a.job == 2 ? 66 : 92;
   z.boom(a.x, a.y, p.power);
@@ -166,7 +209,7 @@ void Game::strike(Hero& p, bool special) {
   if (p.power == 3)
     for (auto& e : z.foes)
       if (e.hp) {
-        e.slow = 60;
+        e.slow = e.kind >= Stag ? 22 : 60;
         harm(r, e, force, p);
       }
   if (p.power == 1 || p.power == 3)
@@ -195,6 +238,7 @@ bool threat(const Enemy& e, int x, int y) {
 }
 void Game::update(int r) {
   auto& z = zone[r];
+  if (r == 30 && !z.empty()) z.elapsed = min(10000000, z.elapsed + 1);
   for (auto& f : z.fx)
     if (f.t) f.t--;
   if (z.renew && (stage(r) == 0 || r == 30) && !--z.renew) {
@@ -246,6 +290,7 @@ void Game::update(int r) {
           z.boom(e.tx, e.ty, 4);
           e.turn = (e.turn + 1) % 20;
           e.wait = angry ? 24 : 40;
+          if (r == 30) e.wait = max(10, int(e.wait) - min(b.raids, 16));
         }
         continue;
       }

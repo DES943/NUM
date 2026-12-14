@@ -2,6 +2,7 @@
 
 import ctypes as c
 import os
+import secrets
 from pathlib import Path
 import struct
 import threading
@@ -17,7 +18,7 @@ for name, ret, args in [
     ("free", None, [P]),
     ("screen", P, []),
     ("destroy", None, [P]),
-    ("join", None, [P, I, I, I]),
+    ("join", None, [P, I, I, I, U, U]),
     ("leave", None, [P, I]),
     ("casual", None, [P, I]),
     ("key", None, [P, I, U, U]),
@@ -102,8 +103,8 @@ class World:
             lib.v_free(self.ptr)
             self.ptr = None
 
-    def join(self, i, job, color):
-        lib.v_join(self.ptr, i, job, color)
+    def join(self, i, job, color, identity=bytes(8)):
+        lib.v_join(self.ptr, i, job, color, *struct.unpack("<II", identity))
 
     def leave(self, i):
         lib.v_leave(self.ptr, i)
@@ -166,6 +167,19 @@ class Library:
             raise ValueError("Illisible / conservée")
         return None, False
 
+    def identity(self):
+        # Un identifiant de personnage local, sans droit de connexion.
+        self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = self.path / "personnage.bin"
+        if not path.exists():
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(secrets.token_bytes(8))
+            tmp.replace(path)
+        key = path.read_bytes()
+        if len(key) != 8:
+            raise ValueError("Identifiant de personnage invalide")
+        return key
+
     def slots(self):
         rows = []
         for i in range(4):
@@ -183,6 +197,17 @@ class Library:
             except (ValueError, OSError):
                 rows.append("Fichier illisible|Conservé")
         return rows
+
+    def archive(self, i):
+        f = self.file(i)
+        copy = f.with_suffix(".bak")
+        if not (f.exists() or copy.exists()):
+            return
+        dest = self.path / "archives" / str(time.time_ns())
+        dest.mkdir(parents=True)
+        for path in (copy, f):
+            if path.exists():
+                path.rename(dest / path.name)
 
     def save(self, i, game):
         f = self.file(i)

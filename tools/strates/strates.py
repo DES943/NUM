@@ -35,6 +35,7 @@ def config(argv=None):
     cli.add_argument("--volatile", action="store_true")
     cli.add_argument("--rotation",action="store_true",help="Essai continu sans sauvegarde")
     startup = cli.add_mutually_exclusive_group()
+    startup.add_argument("--veillees", action="store_true", help="Ouvrir directement Veillées")
     startup.add_argument("--solo", action="store_true")
     startup.add_argument("--host", action="store_true")
     startup.add_argument("--join", metavar="NOM_OU_IP")
@@ -458,7 +459,11 @@ def main():
             link.poll()
             session.tick()
             if session.connected and session.remote_hello.name in ("NUM Jeux","NUM Strates"):
-                if session.remote_hello.name=="NUM Jeux" and not (opt.solo or opt.rotation or opt.host or opt.join):
+                if opt.veillees:
+                    from games.veillees.session import play
+                    play(link, session)
+                    opt.veillees = False
+                elif session.remote_hello.name=="NUM Jeux" and not (opt.solo or opt.rotation or opt.host or opt.join):
                     from catalogue import serve_catalogue
                     serve_catalogue(link,session)
                 else:
