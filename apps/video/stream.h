@@ -44,6 +44,9 @@ constexpr uint8_t k_listEnd = 0xA1;     // FIN DE LISTE
 constexpr uint8_t k_position = 0xA2;    // POSITION de la lecture
 constexpr uint8_t k_error = 0xA3;       // ERREUR + texte
 constexpr uint8_t k_preparation = 0xA4; // PRÉPARATION : conversion en cours, lecture en attente
+constexpr uint8_t k_thumb = 0xA6;       // MINIATURE : index u16, largeur, hauteur, 1re ligne, lignes, RGB565
+constexpr uint8_t k_thumbRequest = 0x28; // MINIATURE ? + index u16 (liste : lignes visibles)
+constexpr uint8_t k_entryThumb = 0x01;   // ENTRÉE, drapeaux après l'état : miniature disponible
 constexpr uint8_t k_usage = 0xA5;       // CONSO : charge de pi-sim (~2 fois par seconde)
 
 constexpr size_t k_tileHeaderSize = 12;
@@ -274,8 +277,22 @@ struct Entry {
   uint16_t total;
   uint32_t durationMs;
   EntryStatus status;
+  bool hasThumb;        // le Pi a une miniature (redemandée à chaque affichage, jamais gardée)
   char name[k_maxNameLength + 1];
 };
+
+/* MINIATURE : des lignes de la miniature d'une ENTRÉE (pixels RGB565
+ * petit-boutistes, comme les tuiles) ; rows == 0 : pas de miniature */
+struct ThumbChunk {
+  uint16_t index;
+  uint8_t width;
+  uint8_t height;
+  uint8_t first;
+  uint8_t rows;
+  const uint8_t * pixels;
+};
+bool ParseThumb(const uint8_t * payload, size_t length, ThumbChunk * chunk);
+size_t EncodeThumbRequest(uint16_t index, uint8_t * out);
 bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry);
 const char * EntryStatusText(EntryStatus status);
 

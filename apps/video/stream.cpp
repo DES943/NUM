@@ -534,12 +534,16 @@ bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry) {
   entry->durationMs = get32(payload + 5);
   size_t nameLength = payload[18];
   entry->status = EntryStatus::Playable;
+  entry->hasThumb = false;
   if (nameLength > length - k_fixed) {
     nameLength = length - k_fixed;
   } else if (length > k_fixed + nameLength) {
     uint8_t status = payload[k_fixed + nameLength];
     entry->status = status <= static_cast<uint8_t>(EntryStatus::Unreadable) ? static_cast<EntryStatus>(status)
                                                                               : EntryStatus::Unreadable;
+    if (length > k_fixed + nameLength + 1) {
+      entry->hasThumb = payload[k_fixed + nameLength + 1] & k_entryThumb;
+    }
   }
   if (nameLength > static_cast<size_t>(k_maxNameLength)) {
     nameLength = k_maxNameLength;
@@ -547,6 +551,30 @@ bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry) {
   memcpy(entry->name, payload + k_fixed, nameLength);
   entry->name[nameLength] = 0;
   return nameLength > 0;
+}
+
+bool ParseThumb(const uint8_t * payload, size_t length, ThumbChunk * chunk) {
+  if (length < 7 || payload[0] != k_thumb) {
+    return false;
+  }
+  chunk->index = get16(payload + 1);
+  chunk->width = payload[3];
+  chunk->height = payload[4];
+  chunk->first = payload[5];
+  chunk->rows = payload[6];
+  chunk->pixels = payload + 7;
+  if (chunk->rows == 0) {
+    return true;                 // pas de miniature
+  }
+  size_t needed = static_cast<size_t>(chunk->width) * chunk->rows * 2;
+  return chunk->width > 0 && chunk->first + chunk->rows <= chunk->height && length >= 7 + needed;
+}
+
+size_t EncodeThumbRequest(uint16_t index, uint8_t * out) {
+  out[0] = k_thumbRequest;
+  out[1] = index & 0xFF;
+  out[2] = index >> 8;
+  return 3;
 }
 
 bool ParsePosition(const uint8_t * payload, size_t length, Position * position) {

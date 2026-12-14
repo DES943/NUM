@@ -64,6 +64,8 @@ private:
   bool sendCatalog(const uint8_t * data, size_t length);
   bool sendCatalogCommand(uint8_t command) { return sendCatalog(&command, 1); }
   void requestList();
+  void requestThumb(uint64_t now);
+  static constexpr uint64_t k_thumbTimeoutMs = 3000;
   void showList();
   void select(int index);
   void play();
@@ -100,6 +102,8 @@ private:
   uint64_t m_receiveCycles;    // Session::update hors tuiles : lecture, trames, CRC
   uint64_t m_drawCycles;       // drawTile : lignes envoyées à l'écran
   bool m_listRequested;
+  int m_thumbAsked;            // miniature demandée (-1 : aucune)
+  uint64_t m_thumbAskedAt;
   ProgressVisibility m_progressVisibility;
   uint64_t m_positionAt;       // réception de la dernière POSITION
   uint32_t m_bufferedMs;       // converti jusque-là (k_unknownMs : on ne sait pas)

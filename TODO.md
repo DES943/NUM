@@ -79,9 +79,9 @@ Validé en vrai : Flash et Diagnostic sans module, écran Connexions, appairage 
 - [x] **Un seul fichier par vidéo** (5) — fait : `pisim prepare` range la piste audio dans le `.numv` (section, sans réencodage, lue par ffmpeg `subfile`) ; anciens `.numv` (sans son ou avec `NOM.son.mka`) toujours lus.
 
 **B — Vidéo**
-- [ ] **Miniatures dans la liste** (6)
-- [ ] **Nom donné par --name** (7)
-- [ ] **Plus d'écran de compte rendu** (8)
+- [x] **Miniatures dans la liste** (6) — fait, testé sur le simulateur (`docs/captures/video-miniatures.png`) : `prepare --miniature INSTANT_OU_IMAGE`, sinon choix automatique parmi 7 instants (contraste + détails, noire/blanche/unie écartée), section 2 du `.numv` ; vidéos ordinaires : calculée une fois, cache disque. 40×30 dessinée directement à l'écran (aucune mémoire en plus), redemandée au défilement. À voir en vrai : vitesse d'arrivée sur le Pi (décodage des 7 instants à la première liste).
+- [x] **Nom donné par --name** (7) — fait : section titre du `.numv` (nom complet), sinon le nom de l'en-tête.
+- [x] **Plus d'écran de compte rendu** (8) — fait (`docs/captures/video-fin-retour-liste.png`) : retour direct à la liste, le BILAN part toujours en silence (num banc).
 
 **C — Labo et interface**
 - [ ] **Icônes de la barre du haut** (9)

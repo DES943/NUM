@@ -266,6 +266,27 @@ QUIZ_CASE(video_catalog_messages) {
   grayed[sizeof(entry)] = 1;
   quiz_assert(ParseEntry(grayed, sizeof(grayed), &e) && e.status == EntryStatus::NoDecoder);
   quiz_assert(strcmp(e.name, "chat") == 0 && EntryStatusText(e.status)[0] != 0);
+  quiz_assert(!e.hasThumb);
+  // Drapeaux après l'état : bit 0 = miniature disponible
+  uint8_t withThumb[sizeof(entry) + 2];
+  memcpy(withThumb, entry, sizeof(entry));
+  withThumb[sizeof(entry)] = 0;
+  withThumb[sizeof(entry) + 1] = k_entryThumb;
+  quiz_assert(ParseEntry(withThumb, sizeof(withThumb), &e) && e.hasThumb && e.status == EntryStatus::Playable);
+  // MINIATURE : n° 3, 2x2 pixels, ligne 1, une ligne ; puis « aucune »
+  const uint8_t thumb[] = {k_thumb, 3, 0, 2, 2, 1, 1, 0x1F, 0x00, 0xE0, 0x07};
+  ThumbChunk chunk;
+  quiz_assert(ParseThumb(thumb, sizeof(thumb), &chunk));
+  quiz_assert(chunk.index == 3 && chunk.width == 2 && chunk.height == 2 && chunk.first == 1 && chunk.rows == 1);
+  quiz_assert(chunk.pixels[0] == 0x1F && chunk.pixels[3] == 0x07);
+  quiz_assert(!ParseThumb(thumb, sizeof(thumb) - 1, &chunk));     // pixels manquants
+  const uint8_t tooLow[] = {k_thumb, 3, 0, 2, 2, 2, 1, 0, 0, 0, 0};
+  quiz_assert(!ParseThumb(tooLow, sizeof(tooLow), &chunk));       // au-delà de la hauteur
+  const uint8_t none[] = {k_thumb, 4, 0, 0, 0, 0, 0};
+  quiz_assert(ParseThumb(none, sizeof(none), &chunk) && chunk.index == 4 && chunk.rows == 0);
+  uint8_t request[3];
+  quiz_assert(EncodeThumbRequest(0x0102, request) == 3 && request[0] == k_thumbRequest
+              && request[1] == 2 && request[2] == 1);
   // FIN DE LISTE : ancien pi-sim (3 octets) ou réglages acceptés
   const uint8_t listEnd[] = {k_listEnd, 5, 0, 1};
   uint16_t total = 0;

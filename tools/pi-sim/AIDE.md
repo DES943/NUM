@@ -482,6 +482,13 @@ Faire la conversion ailleurs, puis copier le .numv dans videos.
 - `--format FORMAT` (celui du nom, sinon 160x120-palette).
 - `--fps N` : images par seconde (15).
 - `--name NOM` : nom montré dans la liste (défaut : celui du fichier).
+- `--miniature INSTANT_OU_IMAGE` : miniature de la liste Vidéo, un
+  instant en secondes dans la vidéo (`--miniature 42`) ou un fichier image
+  (`--miniature affiche.png`). Sans l'option, pi-sim prend plusieurs
+  images de la vidéo et garde la plus contrastée et la plus détaillée
+  (jamais une image noire ou unie s'il en existe une autre). Les vidéos
+  non préparées ont aussi leur miniature, calculée à la première
+  ouverture de la liste et gardée dans `~/.cache/pisim/miniatures`.
 - `--dither`, `--tolerance`, `--lz4` : comme pour library.
 
 ```

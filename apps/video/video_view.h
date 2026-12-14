@@ -13,7 +13,6 @@ enum class Mode {
   Settings,     // réglages de lecture
   List,         // bibliothèque du Pi (§8.7)
   Streaming,    // les tuiles sont dessinées directement à l'écran
-  Summary,      // bilan du dernier flux, jusqu'à un appui
 };
 
 constexpr int k_maxEntries = 40;
@@ -136,6 +135,20 @@ public:
   KDCoordinate rowHeight(int index) const;
   int lastVisibleRow(int top) const;
 
+  /* Miniatures de la liste : jamais gardées en mémoire. Dessinées à l'écran
+   * à leur arrivée (thumbChunk), redemandées quand leur ligne est repeinte
+   * (défilement, retour à la liste). La vue sait seulement lesquelles sont
+   * à l'écran. */
+  static constexpr KDCoordinate k_thumbWidth = 40;
+  static constexpr KDCoordinate k_thumbHeight = 30;
+  static constexpr KDCoordinate k_thumbLeft = 8;
+  int nextThumbToRequest() const;          // ligne visible dont la miniature manque, ou -1
+  void thumbRequested(int index);
+  void thumbChunk(const ThumbChunk & chunk);
+  void thumbFailed(int index);
+  void forgetThumbs();                     // nouvelle liste
+  int thumbPending() const { return m_thumbPending; }
+
 private:
   class BannerView : public View {
   public:
@@ -180,7 +193,6 @@ private:
   KDRect progressStrip() const;   // où la barre est (ou serait) montrée
   void layoutSubviews(bool force = false) override;
   void drawWaiting(KDContext * ctx) const;
-  void drawSummary(KDContext * ctx) const;
   void drawHome(KDContext * ctx, KDRect rect) const;
   void drawSettings(KDContext * ctx, KDRect rect) const;
   void drawPreparation(KDContext * ctx, KDRect rect) const;
@@ -200,6 +212,12 @@ private:
   mutable KDRect m_keptStrip;    // bande de la barre cachée : pas repeinte en noir
   mutable KDRect m_keptBadge;    // badge « 2x » caché : pareil
   KDRect m_badgeShown;           // cadre du badge affiché (2x ou volume)
+  enum class Thumb : uint8_t { Unknown, Requested, Shown, None };
+  KDRect thumbFrame(int index) const;      // à l'écran, KDRectZero si la ligne n'est pas visible
+  KDCoordinate nameWidth(int index) const;
+  Thumb m_thumbs[k_maxEntries];
+  int m_thumbPending;            // miniature demandée, en cours d'arrivée (-1 : aucune)
+  mutable bool m_thumbRepainted; // sa ligne a été repeinte depuis : il faudra la redemander
 };
 
 }

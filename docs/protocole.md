@@ -1325,17 +1325,19 @@ DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 | `0x24` AVANCE | secondes i16 (négatif : recule) |
 | `0x25` STOP | — (la calculatrice envoie ensuite son BILAN, §8.6) |
 | `0x26` VITESSE | pourcentage u16 (`100` normale, `200` : 2x tant que OK est tenu sur la calculatrice). Un Pi plus ancien l'ignore |
+| `0x28` MINIATURE ? | n° u16 : une demande à la fois, la première ligne visible dont la miniature manque ; abandonnée après 3 s (cadre gris). Un Pi plus ancien l'ignore |
 | `0x27` VOLUME | volume u8 (%), muet u8 (0 ou 1) : Alpha + et Alpha − pendant la lecture (0 : muet). Le Pi le garde pour ce casque et règle le volume absolu du casque (AVRCP : SoftVolume coupé dans bluealsa, `bluealsa-cli volume`) ; sans volume absolu, il relance le son avec un gain logiciel (jusqu'à +4 dB à 100 %, limiteur contre la saturation). Le Pi l'envoie aussi à la calculatrice au départ d'une lecture. Un Pi plus ancien l'ignore |
 
 **Pi → calculatrice** :
 
 | Message | Contenu |
 |---|---|
-| `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19, puis état u8 (facultatif : `0` lisible, `1` aucun décodeur vidéo sur le Pi, `2` illisible ; la calculatrice grise la vidéo et donne la raison). Format, taille et images ne sont plus utilisés par la calculatrice |
+| `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19, puis état u8 (facultatif : `0` lisible, `1` aucun décodeur vidéo sur le Pi, `2` illisible ; la calculatrice grise la vidéo et donne la raison), puis drapeaux u8 (facultatif ; bit 0 : miniature disponible, à demander par MINIATURE ?). Format, taille et images ne sont plus utilisés par la calculatrice |
 | `0xA1` FIN DE LISTE | total u16, drapeaux u8 (facultatif ; bit 0 : réglages acceptés dans LIRE) |
 | `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE, AVANCE ou VITESSE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |
 | `0xA4` PRÉPARATION | pourcentage u8 @1, secondes prêtes ×10 u16 @2 (facultatif) : le Pi convertit encore, la lecture attend ; la calculatrice remplace l'image par « Préparation n % » jusqu'à la tuile suivante (~4 fois par seconde) |
+| `0xA6` MINIATURE | n° u16 @1, largeur u8 @3, hauteur u8 @4, première ligne u8 @5, lignes u8 @6, puis les pixels RGB565 petit-boutistes de ces lignes (40×30 ; 3 lignes par message, la charge du canal 2 étant ≤ 255 octets). Aucune ligne : pas de miniature. La calculatrice ne garde rien : elle dessine les lignes à l'écran à leur arrivée et redemande la miniature quand la ligne de la liste est repeinte |
 | `0xA5` CONSO | charge de pi-sim, ~2 fois par seconde pendant la lecture : CPU % ×10 u16 @1 (plusieurs cœurs : plus de 100 %), mémoire du processus Mo u16 @3 (`0xFFFF` : pas mesurée ; le Bilan affiche « ? Mo »), cache Mo u16 @5, décodage + conversion ms/image ×10 u16 @7, avance de la conversion sur la lecture s ×10 u16 @9 (`0xFFFF` : sans objet) ; valeurs bornées à `0xFFFF` |
 
 **Réglages** (LIRE, après le `0`), choisis sur la calculatrice (écran
@@ -1678,7 +1680,9 @@ Python seul. Petit-boutiste :
   sections u32, position de la table u64. Genres : 1 son (la piste audio
   de la source copiée sans réencodage dans un conteneur Matroska ; lue
   par ffmpeg directement dans le fichier, protocole `subfile`), 2
-  miniature, 3 titre complet (UTF-8). Un lecteur plus ancien ignore
+  miniature (PNG 160×120 : `prepare --miniature`, sinon choisie
+  automatiquement), 3 titre complet (UTF-8, `prepare --name`, montré dans
+  la liste). Un lecteur plus ancien ignore
   l'octet 11 et lit les images comme avant. Les `.numv` d'avant gardent
   leur son à côté (`NOM.son.mka`), toujours lu.
 

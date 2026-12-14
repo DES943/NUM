@@ -125,7 +125,7 @@ def test_library_scan_and_messages(tmp_path):
     # Le fichier abîmé reste dans la liste, grisé, avec sa raison
     broken = [i for i in all_items if not i.playable]
     assert len(broken) == 1 and broken[0].status in (library.UNREADABLE, library.NO_DECODER) and broken[0].reason
-    assert library.entry_message(1, 4, broken[0])[-1] == broken[0].status
+    assert library.entry_message(1, 4, broken[0])[-2:] == bytes([broken[0].status, 0])   # état, drapeaux
     assert any("grisé" in line for line in logs)
     items = [i for i in all_items if i.playable]
     names = [i.name for i in items]
@@ -138,7 +138,7 @@ def test_library_scan_and_messages(tmp_path):
     message = library.entry_message(2, 3, e)
     assert message[0] == video.ENTRY and message[1:5] == bytes([2, 0, 3, 0])
     assert message[9] == 3 and message[10:14] == bytes([64, 1, 240, 0])
-    assert message[19:-1] == e.name.encode() and message[18] == len(e.name.encode()) and message[-1] == 0
+    assert message[19:-2] == e.name.encode() and message[18] == len(e.name.encode()) and message[-2:] == b"\0\0"
     assert library.list_end_message(3) == bytes([video.LIST_END, 3, 0, library.ACCEPTS_SETTINGS])
     assert library.error_message("é" * 200)[1:].decode() == "é" * 40
     assert lib.find("a") is a and lib.find("zzz") is None

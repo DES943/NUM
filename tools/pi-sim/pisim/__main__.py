@@ -562,6 +562,22 @@ def run_prepare(args) -> int:
         from . import audio
         if not audio.store_audio_in_numv(args.file, out, log=_log):
             _log("pas de son gardé (vidéo muette ou ffmpeg absent)")
+    # Miniature (choisie, sinon la plus riche en détails) et titre complet
+    from . import thumbnails
+    sections = {}
+    if args.name:
+        sections[numv.SECTION_TITLE] = args.name.encode("utf-8")
+    try:
+        image = thumbnails.from_user(args.miniature, args.file, numv.read_header(out).duration_ms / 1000, _log)
+        if image is not None:
+            sections[numv.SECTION_THUMB] = thumbnails.to_png(image)
+            _log("miniature : " + (f"choisie ({args.miniature})" if args.miniature else "choisie automatiquement"))
+        else:
+            _log("miniature : aucune image utilisable")
+    except (ValueError, OSError, video.VideoError) as error:
+        _log(f"miniature : {error}")
+    if sections:
+        numv.write_sections(out, sections)
     return 0
 
 
@@ -929,7 +945,10 @@ def build_parser() -> argparse.ArgumentParser:
     preparing.add_argument("--format", choices=list(video.FORMATS), default=None,
                            help="format (par défaut : celui écrit dans le nom, sinon 160x120-palette)")
     preparing.add_argument("--fps", type=int, default=15, help="images par seconde (15)")
-    preparing.add_argument("--name", help="nom montré dans la liste (par défaut : celui du fichier)")
+    preparing.add_argument("--name", help="nom montré dans la liste Vidéo (par défaut : celui du fichier)")
+    preparing.add_argument("--miniature", metavar="INSTANT_OU_IMAGE",
+                           help="miniature de la liste : un instant en secondes ou un fichier image "
+                                "(par défaut : l'image la plus contrastée et détaillée parmi plusieurs instants)")
     preparing.add_argument("--sans-son", action="store_true",
                            help="ne pas garder la piste audio (sinon rangée dans le .numv, sans réencodage)")
     streaming = sub.add_parser("stream", parents=[link_options, video_options, engine_options],

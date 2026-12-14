@@ -27,6 +27,8 @@ VideoController::VideoController(Responder * parentResponder, Link::Session * se
   m_receiveCycles(0),
   m_drawCycles(0),
   m_listRequested(false),
+  m_thumbAsked(-1),
+  m_thumbAskedAt(0),
   m_progressVisibility(),
   m_positionAt(0),
   m_bufferedMs(k_unknownMs),
@@ -107,18 +109,6 @@ bool VideoController::handleEvent(Ion::Events::Event event) {
       }
       if (event == Ion::Events::Back) {
         showHome();
-        return true;
-      }
-      return false;
-    case Mode::Summary:
-      if (event.isKeyboardEvent()) {
-        // Le bilan reste jusqu'à un appui ; Retour aussi revient à la liste
-        if (m_status.libraryPresent) {
-          showList();
-        } else {
-          m_status.mode = Mode::Waiting;
-          m_view.reload();
-        }
         return true;
       }
       return false;
@@ -583,6 +573,7 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       bool first = !m_status.libraryPresent || entry.index == 0;
       if (entry.index == 0) {
         m_status.entryCount = 0;                 // nouvelle liste
+        m_view.forgetThumbs();
         m_status.listComplete = false;
       }
       m_status.libraryPresent = true;
@@ -603,6 +594,13 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
         } else {
           m_view.reloadRow(entry.index);
         }
+      }
+      return;
+    }
+    case k_thumb: {
+      ThumbChunk chunk;
+      if (ParseThumb(message, length, &chunk)) {
+        m_view.thumbChunk(chunk);
       }
       return;
     }
@@ -776,12 +774,20 @@ void VideoController::endStream(EndReason reason, uint64_t now) {
   m_status.hasSummary = true;
   m_status.paused = false;
   if (reason != EndReason::LinkClosed) {
-    /* File du canal 2 pleine : frame() réessaie tant que la session est là
-     * (sinon le Pi attendait un BILAN qui n'était jamais parti) */
+    /* Le BILAN part en silence (num banc s'en sert), plus d'écran de
+     * compte rendu. File du canal 2 pleine : frame() réessaie tant que la
+     * session est là (sinon le Pi attendait un BILAN qui n'était jamais parti) */
     sendSummary();
   }
-  m_status.mode = Mode::Summary;
-  m_view.reload();
+  if (reason == EndReason::AppClosed) {
+    return;                    // l'app se ferme : rien à afficher
+  }
+  if (m_status.libraryPresent && m_session->isConnected()) {
+    showList();                // retour direct à la liste
+  } else {
+    m_status.mode = Mode::Waiting;
+    m_view.reload();
+  }
 }
 
 /* Le BILAN est recalculé depuis m_stats, gardé jusqu'au DÉBUT suivant : rien
@@ -797,12 +803,7 @@ bool VideoController::sendSummary() {
   if (!m_session->sendNormal(k_port, summary, sizeof(summary))) {
     return false;
   }
-  if (!m_status.summarySent) {
-    m_status.summarySent = true;
-    if (m_status.mode == Mode::Summary) {
-      m_view.reload();
-    }
-  }
+  m_status.summarySent = true;
   return true;
 }
 
@@ -861,6 +862,33 @@ void VideoController::receiveMessages(uint64_t now) {
   }
 }
 
+/* Miniatures : une demande à la fois, la première ligne visible qui n'en a
+ * pas ; abandonnée après k_thumbTimeoutMs (le cadre reste gris) */
+void VideoController::requestThumb(uint64_t now) {
+  if (m_thumbAsked >= 0 && m_view.thumbPending() != m_thumbAsked) {
+    m_thumbAsked = -1;         // arrivée (ou oubliée avec la liste)
+  }
+  if (m_thumbAsked >= 0) {
+    if (now - m_thumbAskedAt < k_thumbTimeoutMs) {
+      return;
+    }
+    m_view.thumbFailed(m_thumbAsked);
+    m_thumbAsked = -1;
+  }
+  int index = m_view.nextThumbToRequest();
+  if (index < 0) {
+    return;
+  }
+  uint8_t request[3];
+  size_t length = EncodeThumbRequest(index, request);
+  if (!sendCatalog(request, length)) {
+    return;                    // file pleine : au tour suivant
+  }
+  m_view.thumbRequested(index);
+  m_thumbAsked = index;
+  m_thumbAskedAt = now;
+}
+
 void VideoController::frame() {
   uint64_t now = Ion::Timing::millis();
   /* Les tuiles sont dessinées pendant update : ce qui reste, hors décodage,
@@ -888,7 +916,7 @@ void VideoController::frame() {
       m_status.loading = false;
       if (m_status.mode == Mode::Streaming) {
         endStream(EndReason::LinkClosed, now);
-      } else if (m_status.mode != Mode::Settings && m_status.mode != Mode::Summary) {
+      } else if (m_status.mode != Mode::Settings) {
         m_status.mode = Mode::Waiting;
         m_view.reload();
       }
@@ -897,12 +925,15 @@ void VideoController::frame() {
     }
   }
   m_frame.setWaiting(!connected && m_status.mode == Mode::Waiting);
-  if (connected && m_status.mode == Mode::Summary && !m_status.summarySent
+  if (connected && m_status.hasSummary && !m_status.summarySent && m_status.mode != Mode::Streaming
       && m_status.endReason != EndReason::LinkClosed) {
     sendSummary();             // la file du canal 2 était pleine à la fin du flux
   }
   if (connected && !m_listRequested && m_status.mode != Mode::Streaming) {
     requestList();             // pi-sim sans bibliothèque ne répond pas : rien ne change
+  }
+  if (connected && m_status.mode == Mode::List) {
+    requestThumb(now);
   }
   if (m_status.mode == Mode::Streaming) {
     streamingFrame(now);
@@ -944,7 +975,7 @@ void VideoController::receiveTile(const uint8_t * data, size_t length) {
     return;
   }
   uint64_t now = Ion::Timing::millis();
-  if (m_status.mode == Mode::Summary || m_status.mode == Mode::Home || m_status.mode == Mode::Settings
+  if (m_status.mode == Mode::Home || m_status.mode == Mode::Settings
       || (m_status.mode == Mode::List && !m_status.loading)) {
     return;                    // un nouveau flux commence par un DÉBUT
   }

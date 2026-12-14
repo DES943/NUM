@@ -19,10 +19,15 @@ converti en direct comme avant.
 
 import json
 import os
+import queue
+import threading
 import time
 import unicodedata
+from collections import deque
 
 from . import convert, video
+from .session import NORMAL_MAX_PAYLOAD
+from .thumbnails import THUMB_REQUEST
 from .video import (ENTRY, ERROR, IMAGE_EXTENSIONS, LIST, LIST_END, PLAY, PORT_CATALOG, VIDEO_EXTENSIONS,
                     FORMATS, Streamer, VideoError)
 
@@ -72,11 +77,15 @@ PLAYABLE, NO_DECODER, UNREADABLE = 0, 1, 2
 ACCEPTS_SETTINGS = 0x01                 # FIN DE LISTE, drapeaux : réglages lus dans LIRE
 
 
+ENTRY_THUMB = 0x01                      # ENTRÉE, drapeaux après l'état : miniature disponible
+
+
 class Item:
     def __init__(self, path, name, fmt, duration, images, decoder, status=PLAYABLE, reason=""):
         self.path, self.name, self.fmt = path, name, fmt
         self.duration, self.images, self.decoder = duration, images, decoder
         self.status, self.reason = status, reason
+        self.thumb = False              # miniature disponible (thumbnails.Thumbnails.available)
 
     @property
     def playable(self) -> bool:
@@ -89,7 +98,8 @@ def entry_message(index: int, total: int, item: Item) -> bytes:
     return (bytes([ENTRY]) + index.to_bytes(2, "little") + total.to_bytes(2, "little")
             + duration.to_bytes(4, "little") + bytes([item.fmt.code])
             + item.fmt.width.to_bytes(2, "little") + item.fmt.height.to_bytes(2, "little")
-            + (item.images or 0).to_bytes(4, "little") + bytes([len(name)]) + name + bytes([item.status]))
+            + (item.images or 0).to_bytes(4, "little") + bytes([len(name)]) + name + bytes([item.status])
+            + bytes([ENTRY_THUMB if item.thumb else 0]))
 
 
 def list_end_message(total: int) -> bytes:
@@ -253,13 +263,19 @@ class Library:
                     self._disk[path] = {"cle": [stat.st_size, stat.st_mtime], "duree": info.get("duration"),
                                         "images": info.get("images") or 0, "decodeur": info["decoder"]}
                     self._disk_dirty = True
+            name = video.display_name(path)
             if path.lower().endswith(".numv"):
                 from . import numv
-                fmt = numv.read_header(path).fmt
+                header = numv.read_header(path)
+                fmt = header.fmt
+                # Nom donné par prepare --name : le titre complet (section 3),
+                # sinon celui de l'en-tête (31 octets), sinon le nom du fichier
+                title = numv.title_of(path) or header.name.strip("\0")
+                if title:
+                    name = unicodedata.normalize("NFKD", title)
             else:
                 fmt = self._format_for(path)
-            result = Item(path, video.display_name(path), fmt, info.get("duration"), info.get("images") or 0,
-                          info["decoder"])
+            result = Item(path, name, fmt, info.get("duration"), info.get("images") or 0, info["decoder"])
         except (VideoError, OSError) as error:
             # Gardé dans la liste, grisé, avec la raison
             no_decoder = isinstance(error, video.NoDecoderError)
@@ -319,11 +335,16 @@ PONG_HELLO_NAME = "NUM Pong"
 class Server:
     """Répond au catalogue pendant que la calculatrice est connectée."""
 
-    def __init__(self, link, session, library: Library, log, delta=False, fps=30, cache=None, precalc=None):
+    def __init__(self, link, session, library: Library, log, delta=False, fps=30, cache=None, precalc=None,
+                 thumbnails=None):
         self.link, self.session, self.library, self.log = link, session, library, log
         self.delta, self.fps = delta, fps
         self.cache = cache if cache is not None else convert.Cache(log=log)
         self.precalc = precalc          # precalc.Precalc (--precalc), ou None
+        from .thumbnails import Thumbnails
+        self.thumbnails = thumbnails if thumbnails is not None else Thumbnails(log=log)
+        self._outbox = queue.Queue()    # messages prêts dans un fil (miniatures) -> boucle de service
+        self._pending = deque()
 
     def _pong_opponent(self):
         remote = getattr(self.session, "remote_hello", None)
@@ -348,8 +369,43 @@ class Server:
             time.sleep(0.001)
         return True
 
+    def _flush_outbox(self) -> None:
+        """Messages préparés dans un fil (miniatures) : envoyés sans bloquer,
+        dans l'ordre ; le reste attend le tour suivant."""
+        while self._pending or not self._outbox.empty():
+            if not self._pending:
+                self._pending.append(self._outbox.get_nowait())
+            if not self.session.connected:
+                self._pending.clear()
+                return
+            if not self.session.send_normal(PORT_CATALOG, self._pending[0]):
+                return
+            self._pending.popleft()
+
+    def _thumbnail(self, index: int) -> None:
+        """MINIATURE ? : calculée (ou relue) dans un fil, envoyée en morceaux."""
+        from . import thumbnails
+        items = self.library.items
+        item = items[index] if 0 <= index < len(items) else None
+
+        def work():
+            pixels = b""
+            if item is not None and item.thumb:
+                try:
+                    pixels = self.thumbnails.pixels(item)
+                except Exception as error:      # vidéo illisible : pas de miniature
+                    self.log(f"miniature : {item.name} : {error!r}")
+            for message in thumbnails.messages(index, pixels, mtu=NORMAL_MAX_PAYLOAD):
+                self._outbox.put(message)
+        threading.Thread(target=work, daemon=True, name="miniature").start()
+
     def send_list(self):
         items = self.library.scan()
+        for item in items:
+            try:
+                item.thumb = self.thumbnails.available(item)
+            except OSError:
+                item.thumb = False
         for index, item in enumerate(items):
             if not self._send(entry_message(index, len(items), item)):
                 return
@@ -471,11 +527,14 @@ class Server:
             self._service()
             if opponent is not None:
                 opponent.step()
+            self._flush_outbox()
             while (message := self.session.receive_normal()) is not None:
                 port, data = message
                 if port != PORT_CATALOG or not data:
                     continue        # BILAN en retard, KEYFRAME hors lecture…
-                if data[0] == LIST:
+                if data[0] == THUMB_REQUEST and len(data) >= 3:
+                    self._thumbnail(int.from_bytes(data[1:3], "little"))
+                elif data[0] == LIST:
                     self.send_list()
                 elif data[0] == PLAY:
                     name, settings = parse_play(data)
