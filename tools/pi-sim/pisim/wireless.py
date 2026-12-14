@@ -22,6 +22,7 @@ import struct
 import subprocess
 import threading
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 
@@ -550,6 +551,8 @@ class PairingRequest:
     name: str
     result: str = ""
     shown: bool = False
+    cancel: object = None           # coupe la poignée de main en cours (refus sur la calculatrice)
+    refused: bool = False
 
     def message(self):
         if self.result:
@@ -621,7 +624,7 @@ class PeerServer:
             nonlocal request
             name = "".join(char for char in name if char.isprintable())
             name = name.encode("utf-8")[:32].decode("utf-8", errors="ignore") or "Correspondant"
-            request = PairingRequest(code, name)
+            request = PairingRequest(code, name, cancel=pipe.close)
             self.pairing_events.put((request, ""))
             self.log(f"appairage demandé par « {name} »")
 
@@ -632,7 +635,9 @@ class PeerServer:
         except (OSError, ConnectionError, TimeoutError, secure.SecureError) as error:
             self.log(f"sans fil : {address[0]} refusé ({error})")
             if request is not None:
-                if isinstance(error, TimeoutError):
+                if request.refused:
+                    result = "refusé sur la calculatrice"
+                elif isinstance(error, TimeoutError):
                     result = "expiré"
                 elif isinstance(error, secure.SecureError):
                     result = "refusé"
@@ -719,6 +724,7 @@ class RelayLink:
         self._up_decoder = Decoder(LARGE_MTU)   # calculatrice -> pair : trames, pour router le canal 3 en UDP
         self._calc_hello = None
         self._pairings = deque(maxlen=PAIRING_HISTORY)
+        self._notice_ids = {}               # identifiant d'avis -> demande (refus)
         self._notice = None
         self._fast_ready = lambda: True
         self.dropped_fast = 0
@@ -766,7 +772,7 @@ class RelayLink:
 
     def feed(self, data: bytes) -> None:
         if (self._calc_hello is None or self._notice is not None or self.notifier.pending
-                or self._module_sent is not None):
+                or self._module_sent is not None or any(not r.result for r in self._pairings)):
             self._observe_calculator(data)
         if self._relaying:
             self._to_peer(data)
@@ -807,6 +813,12 @@ class RelayLink:
         self.calc_up = True
         self._calc_decoder = Decoder(LARGE_MTU)
         self._calc_hello = None
+        # Une demande encore en attente est remontrée à la prochaine app
+        # (Maj + OK sur la notification ouvre Sans-fil après Discussion)
+        for request in self._pairings:
+            if not request.result:
+                request.shown = False
+        self._notice = None
         self._module_sent = self._module_acked = None
         self._withdraw_offer()
         # Le HELLO local identifie l'application avant tout transfert au pair.
@@ -1004,6 +1016,10 @@ class RelayLink:
                 request.result = result
             else:
                 self._pairings.append(request)
+                # Point 8 : notification ; Maj + OK ouvre Sans-fil, qui
+                # montre le code avec « OK : accepter, Retour : refuser »
+                from .presence import N_PAIR_REQUEST
+                self.notify(N_PAIR_REQUEST, f"{request.name} demande l'appairage")
 
     def _observe_calculator(self, data: bytes) -> None:
         for frame in self._calc_decoder.feed(data):
@@ -1020,10 +1036,32 @@ class RelayLink:
                 self.notifier.acked(frame.payload)
             if frame.type == Type.MODULE_ACK and self._module_sent is not None:
                 self._module_acked, self._module_sent = self._module_sent, None
-            if frame.type == Type.PAIRING_NOTICE_ACK and self._notice is not None:
-                if frame.payload == self._notice.payload[:4]:
+            if frame.type == Type.PAIRING_NOTICE_ACK and len(frame.payload) >= 5 and frame.payload[4] == 1:
+                self._refuse_pairing(bytes(frame.payload[:4]))
+            elif frame.type == Type.PAIRING_NOTICE_ACK and self._notice is not None:
+                if frame.payload[:4] == self._notice.payload[:4]:
+                    self._notice_ids[bytes(frame.payload[:4])] = self._notice.request
+                    while len(self._notice_ids) > PAIRING_HISTORY:
+                        self._notice_ids.pop(next(iter(self._notice_ids)))
                     self._mark_notice_shown(self._notice.request, self._notice.result)
                     self._notice = None
+
+    def _refuse_pairing(self, ident: bytes) -> None:
+        """Refus sur la calculatrice (PAIRING_NOTICE_ACK + 1) : la poignée de
+        main en attente du code est coupée ; le résultat (« refusé sur la
+        calculatrice ») revient comme un avis ordinaire."""
+        request = self._notice_ids.get(ident)
+        if request is None and self._notice is not None and self._notice.payload[:4] == ident:
+            request = self._notice.request
+        if request is None or request.result or request.refused:
+            return
+        request.refused = True
+        self.log(f"sans fil : appairage de « {request.name} » refusé sur la calculatrice")
+        if request.cancel is not None:
+            try:
+                request.cancel()
+            except OSError:
+                pass
 
     def _mark_notice_shown(self, request: PairingRequest, result: str) -> None:
         request.shown = True
@@ -1075,7 +1113,9 @@ class RelayLink:
             request = next((r for r in self._pairings if r.result or not r.shown), None)
             if request is None:
                 return
-            payload = os.urandom(4) + request.message().encode("utf-8")
+            # NFKD : Sans-fil l'affiche en grande police (sans lettres
+            # accentuées précomposées) ; Discussion recompose (composeFrench)
+            payload = os.urandom(4) + unicodedata.normalize("NFKD", request.message()).encode("utf-8")
             notice = self._notice = PairingNotice(request, request.result, payload)
 
         now = time.monotonic()

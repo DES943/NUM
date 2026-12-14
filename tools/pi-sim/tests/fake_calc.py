@@ -11,6 +11,7 @@ import select
 import socket
 import sys
 import time
+import unicodedata
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -50,8 +51,13 @@ class DiscussionSession(Session):
             key = frame.payload[:4]
             if self.last_notice != key:
                 self.last_notice = key
-                self.show_notice(frame.payload[4:].decode())
+                # Comme Discussion (Utf8::composeFrench) : accents recomposés
+                self.show_notice(unicodedata.normalize("NFC", frame.payload[4:].decode()))
             self._send(Frame(Channel.CONTROL, Type.PAIRING_NOTICE_ACK, payload=key))
+
+    def refuse_pairing(self):
+        """Retour sur l'avis d'appairage (Labo > Sans-fil) : refus."""
+        self._send(Frame(Channel.CONTROL, Type.PAIRING_NOTICE_ACK, payload=bytes(self.last_notice) + b"\x01"))
 
 
 class FakeCalculator:

@@ -144,6 +144,9 @@ private:
   int m_inputLength;
   I18n::Message m_messageTitle;
   bool m_messageError;
+  // Avis d'appairage avec un code (pas un résultat) : Retour le refuse
+  bool m_pairingPending;
+  uint8_t m_pairingId[Link::Session::k_pairingNoticeIdSize];
   char m_message[k_textSize + 2 * k_nameSize + k_passwordSize];
   uint8_t m_waitingFor;              // demande sans réponse (0 : aucune)
   uint8_t m_deferred[k_maxMessage];  // demande faite avant la connexion : partira à la connexion

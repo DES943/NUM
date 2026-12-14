@@ -97,6 +97,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **BLE débit** (28) — fait : fil d'envoi qui remplit les paquets GATT des deux côtés, le Mac n'attend plus chaque écriture. À mesurer (30 Ko/s, fichiers 18-20 Ko/s, 62 ms avant).
 - [x] **Pair en double sur le Mac** (29) — fait : identifiant d'un Pi neuf tiré de son numéro de série ; le Mac essaie d'abord le pair vu le plus récemment ; `pisim sans-fil nettoyer` oublie les pairs pas vus depuis 14 jours quand un autre l'a été (ou tout de suite : `pisim sans-fil oublier NUM-2423`).
 - [x] **num demarrage** (30) — fait : l'écart 10,56 s / 5,6 s n'était pas un saut d'horloge (tout est en temps monotone) mais deux repères : depuis le noyau et depuis systemd ; l'écart est le temps du noyau (~5 s). Les deux colonnes sont affichées, plus le vrai total (pi-sim prêt à 13,2 s depuis le noyau ≈ 15-16 s depuis la mise sous tension). À relancer sur le Pi.
+- [x] **Appairage : accepter / refuser** (8, fin) — fait, à reflasher : notification « X demande l'appairage » ; Maj + OK ouvre Sans-fil, qui montre le code avec « OK : accepter   Retour : refuser » ; le refus coupe la poignée de main sur le Pi (captures `sansfil-appairage-code.png`, `sansfil-appairage-refuse.png`).
 
 ### P10 — À faire plus tard (retours de tests de 688549e57)
 - [x] **YUV 320x240 sur la calculatrice** (3) — fait (13 décembre 2026, voir « Améliorations de performances » plus bas), à mesurer sur la calculatrice. Avant : décodage à ramener sous 15 ms par image (mesuré 17,4 à 26,5 ms ; 320x240-16bits : 3,0 ms).

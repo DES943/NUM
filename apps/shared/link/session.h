@@ -3,6 +3,7 @@
 
 #include "byte_link.h"
 #include "frame.h"
+#include <string.h>
 
 /* NUM Link, côté calculatrice : canal 0 (session), canal 1 (fiable,
  * fichiers), canal 2 (normal, chat) et canal 3 (rapide, jeux).
@@ -101,6 +102,15 @@ public:
   void update(uint64_t nowMs);
   // Poignée de main faite
   bool isConnected() const { return m_connected; }
+  /* Refus d'un appairage (Labo > Sans-fil, Retour sur l'avis du code) :
+   * PAIRING_NOTICE_ACK avec l'identifiant de l'avis suivi de 1 ; le Pi
+   * coupe la poignée de main. Ignoré par un Pi d'avant. */
+  void refusePairing(const uint8_t * noticeId) {
+    uint8_t payload[k_pairingNoticeIdSize + 1];
+    memcpy(payload, noticeId, k_pairingNoticeIdSize);
+    payload[k_pairingNoticeIdSize] = 1;
+    sendControl(Type::PairingNoticeAck, payload, sizeof(payload));
+  }
   uint16_t remoteCapabilities() const { return m_remoteCapabilities; }
   // Nom lisible du HELLO de l'autre côté (« Mac de Martin (Wi-Fi) »), "" avant
   const char * remoteName() const { return m_remoteName; }

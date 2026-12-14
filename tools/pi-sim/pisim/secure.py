@@ -19,6 +19,7 @@ import hmac
 import json
 import os
 import secrets
+import select
 import socket
 import struct
 import threading
@@ -215,27 +216,53 @@ class DatagramCipher:
 # --- Prise ---
 
 class SocketPipe:
-    """sendall / recv_exact sur une socket bloquante (avec délai)."""
+    """sendall / recv_exact sur une socket bloquante (avec délai). close()
+    débloque toujours un recv_exact en cours dans un autre fil : sous
+    macOS, shutdown() ne réveille pas un fil qui attend une socket à délai
+    (refus d'un appairage sur la calculatrice, point 8) ; l'attente se fait
+    donc par tranches de WAKE_S qui regardent si la liaison a été fermée."""
+
+    WAKE_S = 0.2
 
     def __init__(self, sock: socket.socket):
         self.sock = sock
+        self.closed = False
+        self._timeout = sock.gettimeout()
 
     def sendall(self, data: bytes) -> None:
         self.sock.sendall(data)
 
     def settimeout(self, seconds) -> None:
+        self._timeout = seconds
         self.sock.settimeout(seconds)
 
     def close(self) -> None:
+        self.closed = True
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         self.sock.close()
 
+    def _wait_readable(self) -> None:
+        deadline = None if self._timeout is None else time.monotonic() + self._timeout
+        while True:
+            if self.closed:
+                raise ConnectionError("liaison fermée")
+            wait = self.WAKE_S if deadline is None else min(self.WAKE_S, deadline - time.monotonic())
+            if wait <= 0:
+                raise TimeoutError("timed out")
+            try:
+                readable, _, _ = select.select([self.sock], [], [], wait)
+            except (OSError, ValueError):
+                raise ConnectionError("liaison fermée") from None
+            if readable:
+                return
+
     def recv_exact(self, count: int) -> bytes:
         chunks = []
         while count:
+            self._wait_readable()
             chunk = self.sock.recv(count)
             if not chunk:
                 raise ConnectionError("liaison fermée")

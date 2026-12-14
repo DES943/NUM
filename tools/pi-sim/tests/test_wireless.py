@@ -256,6 +256,29 @@ def test_pending_code_reappears_after_discussion_sends_bye(setup):
         done.set()
 
 
+def test_pairing_request_notified_and_refused_on_the_calculator(setup):
+    """Point 8 : « Mac-test demande l'appairage » en notification ; Retour sur
+    l'avis du code (refus) coupe la poignée de main, le résultat revient."""
+    from pisim.presence import N_PAIR_REQUEST
+    unblock = threading.Event()
+
+    def typed():
+        unblock.wait(10)
+        return None
+
+    setup.until(lambda: setup.pi_session.connected)
+    setup.open_mac(pair_code=typed)
+    try:
+        setup.until(lambda: (N_PAIR_REQUEST, "Mac-test demande l'appairage") in setup.calc.session.notices)
+        setup.until(lambda: any(text.startswith("Code d'appairage") for text in setup.calc.chat))
+        setup.calc.session.refuse_pairing()
+        setup.until(lambda: "Appairage avec « Mac-test » : refusé sur la calculatrice." in setup.calc.chat)
+        assert any("refusé sur la calculatrice" in line for line in setup.log)
+        assert setup.relay.peer is None
+    finally:
+        unblock.set()
+
+
 def test_expired_pairing_is_reported_when_discussion_opens(setup, monkeypatch):
     monkeypatch.setattr(wireless, "PAIRING_TIMEOUT", 0.3)
     setup.calc._drop()

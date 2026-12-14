@@ -248,7 +248,16 @@ annonce la capacité 5 et reçoit du Pi des `PAIRING_NOTICE` composés d'un
 identifiant de 4 octets suivi du texte UTF-8. Discussion confirme en
 renvoyant cet identifiant dans `PAIRING_NOTICE_ACK` et garde le dernier
 identifiant affiché pour éviter un doublon en cas de retransmission. Ces
-avis sont indépendants du canal normal du correspondant sans fil.
+avis sont indépendants du canal normal du correspondant sans fil. Le texte
+est en NFKD (Labo > Sans-fil l'affiche en grande police ; Discussion
+recompose les accents). **Refus** (ajout de NUM) : Retour sur l'avis d'un
+code dans Labo > Sans-fil envoie `PAIRING_NOTICE_ACK` avec l'identifiant
+suivi de l'octet `1` ; le Pi coupe la poignée de main en attente du code
+et renvoie un avis « … : refusé sur la calculatrice. ». Un Pi d'avant
+ignore l'octet de plus. Le Pi envoie aussi une notification (`NOTIFY`
+genre 2, « X demande l'appairage ») ; Maj + OK ouvre Sans-fil, où l'avis
+du code encore en attente est remontré (il l'est à chaque nouvelle
+session de la calculatrice tant que la demande n'a pas de résultat).
 
 **`MODULE`** (ajout de NUM) : quand la calculatrice annonce la capacité 6,
 pi-sim envoie après chaque poignée de main, puis à chaque changement

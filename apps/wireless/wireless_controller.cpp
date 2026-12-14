@@ -253,6 +253,7 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_inputLength(0),
   m_messageTitle(I18n::Message::WirelessDone),
   m_messageError(false),
+  m_pairingPending(false),
   m_waitingFor(0),
   m_deferredLength(0),
   m_waitingSince(0),
@@ -367,6 +368,7 @@ bool WirelessController::sendSimple(uint8_t request, uint64_t timeoutMs) {
 }
 
 void WirelessController::showMessage(I18n::Message title, const char * text, bool error) {
+  m_pairingPending = false;
   m_messageTitle = title;
   m_messageError = error;
   m_previousMode = Mode::Home;
@@ -790,6 +792,10 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
       return event != Ion::Events::Home && event != Ion::Events::OnOff;
     case Mode::Message:
       if (ok || event == Ion::Events::Back) {
+        if (m_pairingPending && event == Ion::Events::Back && m_session->isConnected()) {
+          m_session->refusePairing(m_pairingId);   // le résultat revient en avis
+        }
+        m_pairingPending = false;
         // Après un avis d'appairage : retour où l'on était ; sinon à l'accueil
         Mode next = m_previousMode;
         m_previousMode = Mode::Home;
@@ -851,13 +857,36 @@ bool WirelessController::pairingNoticeReceived(const uint8_t * data, size_t leng
     textLength = k_textSize - 1;
   }
   char text[k_textSize];
-  memcpy(text, data + idSize, textLength);
-  text[textLength] = 0;
+  /* « et » (C2 AB, C2 BB) n'existent pas dans la grande police : '"' à la
+   * place, espaces intérieures retirées (le texte ne peut que raccourcir) */
+  size_t out = 0;
+  for (size_t i = 0; i < textLength; i++) {
+    const uint8_t c = data[idSize + i];
+    if (c == 0xC2 && i + 1 < textLength && (data[idSize + i + 1] == 0xAB || data[idSize + i + 1] == 0xBB)) {
+      bool opening = data[idSize + i + 1] == 0xAB;
+      if (!opening && out > 0 && text[out - 1] == ' ') {
+        out--;                                  // « nom » -> "nom"
+      }
+      text[out++] = '"';
+      i++;
+      if (opening && i + 1 < textLength && data[idSize + i + 1] == ' ') {
+        i++;
+      }
+      continue;
+    }
+    text[out++] = static_cast<char>(c);
+  }
+  text[out] = 0;
   Mode previous = m_mode == Mode::Message ? m_previousMode : m_mode;
   uint8_t waiting = m_waitingFor;
   showMessage(I18n::Message::WirelessPairingTitle, text, false);
   m_previousMode = previous;
   m_waitingFor = waiting;
+  /* Un code (« Code d'appairage NUM pour … ») attend une réponse ; un
+   * résultat (« Appairage avec … : réussi. ») non */
+  m_pairingPending = strncmp(text, "Code", 4) == 0;
+  memcpy(m_pairingId, data, idSize);
+  render();
   return true;
 }
 
@@ -1592,7 +1621,9 @@ void WirelessController::renderMessage() {
   while (next < 11) {
     m_view.setLine(next++, "");
   }
-  m_view.setLine(11, I18n::translate(busy ? I18n::Message::WirelessBusyKeys : I18n::Message::WirelessMessageKeys),
+  m_view.setLine(11, I18n::translate(busy ? I18n::Message::WirelessBusyKeys
+                                         : (m_pairingPending ? I18n::Message::WirelessPairingKeys
+                                                             : I18n::Message::WirelessMessageKeys)),
                  LinesView::Style::Dim);
 }
 
