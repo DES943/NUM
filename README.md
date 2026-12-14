@@ -409,6 +409,7 @@ Pour retrouver l'ancien comportement d'Upsilon (brancher un PC ouvre « calculat
    ```
 
 3. Le script installe `rsync` sur le Pi si nécessaire, copie `pi-sim` et active le service `num-link` au démarrage du Pi. Pour les mises à jour suivantes, relance la même commande. Elle compare le contenu et copie les fichiers nouveaux ou modifiés. Le code mis à jour entraîne un redémarrage du service. Un changement de l'installateur ou des dépendances relance l'installation. Tes vidéos, tes réglages et ton venv restent en place. [Guide détaillé du Pi](docs/pi.md)
+   La calculatrice peut rester débranchée pendant l’installation et la mise à jour. Le selftest indique l’avancement de l’encodage 1080p, puis la mesure de la mémoire. Il saute le contrôle USB si aucune calculatrice NUM Link ne répond.
 4. Branche l'alimentation du Pi sur **PWR IN**. Branche la calculatrice au port **USB** du Pi avec l'adaptateur OTG et un câble de données. Sur NUM, ouvre **Labo > Liaison > Discussion** et attends la pastille **orange** pour vérifier la liaison USB. [Ports du Raspberry Pi Zero 2 W](https://www.raspberrypi.com/documentation/computers/zero.html)
 
 ### Appairer le Mac et tester Discussion
