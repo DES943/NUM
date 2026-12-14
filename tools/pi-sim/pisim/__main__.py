@@ -187,7 +187,23 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
             power = "simule"
         elif kind in ("usb", "ep0", "bulk") and wifi is not None and type(wifi).__name__ == "SystemWifi":
             power = "systeme"
-        service = WirelessService(session, relay, store, wifi=wifi, log=_log, bluetooth=bluetooth, power=power)
+        from . import audio
+        headsets = audio.shared()
+        if headsets is None:
+            headsets = audio.default_audio(log=_log)
+            audio.set_shared(headsets)
+            if headsets is not None:
+                def start_audio():
+                    # Agent Bluetooth, puis le dernier casque s'il est allumé
+                    headsets.start()
+                    time.sleep(audio.RECONNECT_DELAY_S)
+                    try:
+                        headsets.reconnect_last()
+                    except audio.AudioError:
+                        pass
+                threading.Thread(target=start_audio, daemon=True, name="audio : démarrage").start()
+        service = WirelessService(session, relay, store, wifi=wifi, log=_log, bluetooth=bluetooth, power=power,
+                                  audio=headsets)
         relay.services.append(service)
         if getattr(args, "relier", None):
             _start_bridge(service, args)
@@ -523,6 +539,10 @@ def run_prepare(args) -> int:
     except (video.VideoError, OSError) as error:
         _log(f"échec : {error}")
         return 1
+    if not args.sans_son:
+        from . import audio
+        side = audio.extract_sidecar(args.file, out)
+        _log(f"son gardé : {side}" if side else "pas de son gardé (vidéo muette ou ffmpeg absent)")
     return 0
 
 
@@ -889,6 +909,8 @@ def build_parser() -> argparse.ArgumentParser:
                            help="format (par défaut : celui écrit dans le nom, sinon 160x120-palette)")
     preparing.add_argument("--fps", type=int, default=15, help="images par seconde (15)")
     preparing.add_argument("--name", help="nom montré dans la liste (par défaut : celui du fichier)")
+    preparing.add_argument("--sans-son", action="store_true",
+                           help="ne pas garder la piste audio (sinon NOM.son.mka à côté du .numv)")
     streaming = sub.add_parser("stream", parents=[link_options, video_options, engine_options],
                                help="mire animée générée (app Vidéo)")
     streaming.add_argument("--duration", type=float, help="s'arrêter après N secondes")
@@ -908,6 +930,12 @@ def build_parser() -> argparse.ArgumentParser:
     admin = sub.add_parser("sans-fil", help="pairs sans fil appairés : liste, oublier NOM, nettoyer (doublons)")
     admin.add_argument("action", choices=["liste", "oublier", "nettoyer"])
     admin.add_argument("nom", nargs="?", metavar="NOM", help="oublier : nom ou identifiant du pair")
+    sound = sub.add_parser("audio", help="casque Bluetooth du Pi (son des vidéos) : recherche, appairer, "
+                                         "connecter, deconnecter, oublier, etat, volume")
+    sound.add_argument("action", choices=["recherche", "scan", "appairer", "connecter", "deconnecter", "oublier",
+                                          "etat", "volume", "decalage"])
+    sound.add_argument("valeur", nargs="?", metavar="ADRESSE_OU_VALEUR",
+                       help="adresse du casque (AA:BB:…), volume en %% ou décalage en ms")
     checking = sub.add_parser("selftest", parents=[engine_options],
                               help="vérifier l'installation sans calculatrice (modules, moteurs, décodage "
                                    "matériel, conversion de chaque format, mémoire, USB)")
@@ -918,6 +946,74 @@ def build_parser() -> argparse.ArgumentParser:
     checking.add_argument("--video", metavar="FICHIER",
                           help="mesurer la conversion sur cette vidéo au lieu d'une vidéo de test générée")
     return parser
+
+
+def run_audio(args) -> int:
+    """pisim audio … (num audio sur le Pi) : le casque du son des vidéos."""
+    from . import audio
+    backend = audio.default_audio(log=_log)
+    if backend is None:
+        _log("audio : pas de Bluetooth (bluetoothctl absent)")
+        return 1
+    backend.start()
+    action, value = args.action, args.valeur
+    try:
+        if action in ("recherche", "scan"):
+            _log(f"recherche des casques ({audio.SCAN_S:.0f} s ; mettez le casque en mode appairage)…")
+            devices = backend.scan()
+            for d in devices:
+                state = "connecté" if d["connecte"] else "appairé" if d["appaire"] else "nouveau"
+                signal = "" if d["signal"] == 255 else f"  signal {d['signal']} %"
+                print(f"  {d['adresse']}  {d['nom']:28} {state}{signal}")
+            if not devices:
+                print("  aucun casque vu : mettez-le en mode appairage (boîtier ouvert, bouton tenu)")
+            return 0
+        if action in ("appairer", "connecter", "oublier") and not audio.valid_address(value or ""):
+            # Un nom suffit s'il est unique parmi les casques vus ou connus
+            matches = [a for a, e in backend.store.headsets.items() if (value or "").lower() in e["nom"].lower()]
+            if action == "appairer" or not matches:
+                matches += [d["adresse"] for d in backend.scan() if (value or "").lower() in d["nom"].lower()]
+            matches = sorted(set(matches))
+            if len(matches) != 1:
+                _log(f"pisim audio {action} ADRESSE (ou un nom unique) ; {len(matches)} casque(s) trouvé(s)")
+                return 2
+            value = matches[0]
+        if action == "appairer":
+            done = backend.pair(value)
+            print(f"casque {done['nom']} appairé et connecté")
+        elif action == "connecter":
+            done = backend.connect(value)
+            print(f"casque {done['nom']} connecté")
+        elif action == "deconnecter":
+            backend.disconnect(value)
+            print("casque déconnecté")
+        elif action == "oublier":
+            backend.forget(value)
+            print("casque oublié")
+        elif action == "volume":
+            if value is not None:
+                backend.set_volume(int(value))
+            print(f"volume : {backend.store.data.get('volume')} %")
+        elif action == "decalage":
+            if value is not None:
+                backend.store.set("decalage", max(-500, min(500, int(value))))
+            print(f"décalage du son : {backend.store.data.get('decalage')} ms (positif : son plus tôt)")
+        else:
+            state = backend.status()
+            if state["connecte"]:
+                delay = state.get("retard_ms")
+                print(f"casque : {state['nom']} ({state['adresse']}), connecté ; retard annoncé "
+                      f"{'?' if delay is None else f'{delay:.0f}'} ms")
+            else:
+                print("casque : aucun connecté" + (f" (dernier : {state['dernier']})" if state.get("dernier") else ""))
+            print(f"volume {state['volume']} %, décalage {state['decalage']} ms, {state['connus']} casque(s) connu(s)")
+        return 0
+    except audio.AudioError as error:
+        _log(f"audio : {error}")
+        return 1
+    except ValueError:
+        _log("valeur attendue : un nombre")
+        return 2
 
 
 def main(argv=None) -> int:
@@ -1036,6 +1132,8 @@ def _dispatch(args) -> int:
         return run_wireless_admin(args)
     if args.command == "scan":
         return run_scan(args)
+    if args.command == "audio":
+        return run_audio(args)
     if args.command in ("ls", "send", "get", "rm"):
         if args.command == "send" and args.name:
             args.operands = args.operands + [args.name]

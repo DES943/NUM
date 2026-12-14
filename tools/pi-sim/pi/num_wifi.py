@@ -15,6 +15,7 @@
     num-wifi redemarrer-wifi           Wi-Fi bloqué : radio, interface, pilote brcmfmac, puis bus SDIO
     num-wifi surveiller                gardien (service num-wifi-garde) : répare seul un Wi-Fi bloqué
     num-wifi redemarrer-pi | eteindre  redémarre ou éteint le Pi (Labo > Sans-fil, calculatrice en USB)
+    num-wifi son marche|arret|etat     bluealsa (son Bluetooth) : lancé par pi-sim quand un casque sert
 
     --json        réponses en JSON (service num-link : onglet Sans-fil du Labo)
     --stdin       connecter : mot de passe lu sur l'entrée standard (une ligne)
@@ -610,6 +611,27 @@ def restart_wifi(steps=RECOVERY_STEPS):
                     cause=CAUSE_UNAVAILABLE, detail=" ; ".join(done))
 
 
+SOUND_UNITS = ("bluealsa", "bluealsa-aplay")
+
+
+def sound(action, run=None):
+    """bluealsa : lancé seulement quand un casque sert (il coûte ~1,1 s au
+    démarrage et occupe la radio). Le Pi envoie le son (A2DP source) :
+    bluealsa-aplay (qui joue le son reçu d'un téléphone) n'est pas lancé,
+    seulement arrêté."""
+    run = run or _run
+    if action == "marche":
+        run(["systemctl", "start", "bluealsa"], timeout=20)
+    elif action == "arret":
+        for unit in SOUND_UNITS:
+            run(["systemctl", "stop", unit], timeout=20)
+    states = {}
+    for unit in SOUND_UNITS:
+        result = run(["systemctl", "is-active", unit], timeout=10)
+        states[unit] = (result.stdout or "").strip() or "inconnu"
+    return {"son": states}
+
+
 def power(action):
     """redemarrer-pi, eteindre : systemd s'en charge (--no-block : la
     réponse part avant ; num-link envoie son BYE en s'arrêtant)."""
@@ -1118,6 +1140,9 @@ def show(command, result):
         show("etat", result)
     elif command in ("redemarrer-pi", "eteindre"):
         print("le Pi redémarre" if command == "redemarrer-pi" else "le Pi s'éteint")
+    elif command == "son":
+        for unit, state in result["son"].items():
+            print(f"{unit} : {state}")
     elif command == "diagnostic":
         print(f"pays : {result['pays'] or '?'} (voulu {result['pays_voulu']})")
         profile = result["profil"]
@@ -1169,6 +1194,8 @@ def build_parser():
     watching.add_argument("--periode", type=float, default=GUARD_PERIOD_S)
     sub.add_parser("redemarrer-pi", help="redémarre le Pi")
     sub.add_parser("eteindre", help="éteint le Pi")
+    sound = sub.add_parser("son", help="bluealsa (son Bluetooth) : marche, arret, etat")
+    sound.add_argument("action", choices=["marche", "arret", "etat"])
     starting = sub.add_parser("auto", help="au démarrage : point d'accès si aucun réseau connu")
     starting.add_argument("--attente", type=float, default=float(os.environ.get("ATTENTE", "45")))
     return parser
@@ -1177,7 +1204,9 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in ("nom", "etat", "scan", "connus", "sante") and os.geteuid() != 0:
+        if args.command == "son" and args.action == "etat":
+            pass
+        elif args.command not in ("nom", "etat", "scan", "connus", "sante") and os.geteuid() != 0:
             raise WifiError("à lancer avec sudo (sudo num-wifi " + args.command + " …)")
         if args.command == "scan":
             result = scan()
@@ -1216,6 +1245,8 @@ def main(argv=None):
             return 0
         elif args.command in ("redemarrer-pi", "eteindre"):
             result = power(args.command)
+        elif args.command == "son":
+            result = sound(args.action)
         else:
             result = auto(args.attente)
     except WifiError as error:

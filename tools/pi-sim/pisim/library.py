@@ -100,25 +100,39 @@ class PlaySettings:
     """Réglages envoyés par la calculatrice dans LIRE (§8.7) : nom, 0, puis
     version 1, taille (0 160x120, 1 320x240), couleurs (0 16 bits, 1 256
     couleurs, 2 YUV), images/s (10, 15, 20, 30), delta, tramage (0 aucun,
-    1 léger, 2 fort), mesures affichées (calculatrice seulement)."""
+    1 léger, 2 fort), mesures affichées (calculatrice seulement) ; puis,
+    depuis le son (facultatif) : son u8 (0 non, 1 oui), volume u8 (%),
+    décalage i16 (ms, positif : son plus tôt)."""
 
     SIZES = ("160x120", "320x240")
     COLORS = ("16bits", "palette", "yuv420")
     DITHERS = ("none", "bayer", "fs")       # aucun, léger, fort
     FPS = (10, 15, 20, 30)
 
-    def __init__(self, size=0, colors=0, fps=15, delta=True, dither=1, banner=True):
+    def __init__(self, size=0, colors=0, fps=15, delta=True, dither=1, banner=True, sound=True, volume=None,
+                 offset=None):
         self.size, self.colors, self.fps = size, colors, fps
         self.delta, self.dither, self.banner = delta, dither, banner
+        # volume, offset : None = réglage du Pi (num audio volume / decalage)
+        self.sound, self.volume, self.offset = sound, volume, offset
 
     @classmethod
     def decode(cls, data: bytes):
         if len(data) < 7 or data[0] != 1 or data[1] > 1 or data[2] > 2 or data[3] not in cls.FPS or data[5] > 2:
             return None
-        return cls(data[1], data[2], data[3], bool(data[4]), data[5], bool(data[6]))
+        settings = cls(data[1], data[2], data[3], bool(data[4]), data[5], bool(data[6]))
+        if len(data) >= 11:
+            settings.sound = bool(data[7])
+            settings.volume = min(100, data[8])
+            settings.offset = max(-500, min(500, int.from_bytes(data[9:11], "little", signed=True)))
+        return settings
 
     def encode(self) -> bytes:
-        return bytes([1, self.size, self.colors, self.fps, int(self.delta), self.dither, int(self.banner)])
+        data = bytes([1, self.size, self.colors, self.fps, int(self.delta), self.dither, int(self.banner)])
+        if self.volume is not None or self.offset is not None or not self.sound:
+            data += bytes([int(self.sound), 60 if self.volume is None else self.volume]) + \
+                int(self.offset or 0).to_bytes(2, "little", signed=True)
+        return data
 
     @property
     def format_name(self) -> str:
@@ -370,6 +384,7 @@ class Server:
         if self.precalc is not None:
             self.precalc.remember(settings)     # précalculés ensuite pour toute la bibliothèque
         streamer = Streamer(self.link, self.session, self.log, tiles.fmt, delta, fps)
+        self._attach_audio(streamer, item, settings)
         if self.precalc is not None:
             self.precalc.pause()        # le CPU va à la lecture
         try:
@@ -389,6 +404,36 @@ class Server:
                 self.log(f"conversion interrompue : {tiles.error}")
             self.log(self.cache.describe())
         return not result["interrupted"]
+
+    def _attach_audio(self, streamer, item, settings) -> None:
+        """Son sur le casque Bluetooth du Pi (audio.shared()), s'il y en a un
+        de connecté, si la vidéo a une piste audio et si le son est demandé
+        (Vidéo > Réglages > Son) ; sinon vidéo muette."""
+        from . import audio
+        backend = audio.shared()
+        if backend is None or (settings is not None and not settings.sound):
+            return
+        try:
+            current = backend.connected()
+        except audio.AudioError:
+            current = None
+        if current is None:
+            return
+        source = audio.audio_source_for(item.path)
+        if source is None:
+            self.log(f"son : {item.name} n'a pas de piste audio (vidéo muette)")
+            return
+        store = backend.store.data
+        volume = settings.volume if settings is not None and settings.volume is not None else \
+            store.get("volume", audio.DEFAULT_VOLUME)
+        offset = settings.offset if settings is not None and settings.offset is not None else store.get("decalage", 0)
+        delay = backend.delay_ms(current[0])
+        hardware = backend.set_volume(volume)
+        streamer.audio = audio.AudioPlayer(source, delay, offset, volume, log=self.log,
+                                           software_volume=not hardware, spawn=audio.player_spawn(backend))
+        streamer.on_volume = lambda v, muted: backend.set_volume(v) and not muted
+        self.log(f"son : {current[1]}, retard du casque {'?' if delay is None else f'{delay:.0f}'} ms, "
+                 f"décalage {offset} ms, volume {volume} %")
 
     def serve(self) -> bool:
         """Jusqu'à la déconnexion (True) ou Ctrl+C (False)."""

@@ -1283,12 +1283,13 @@ DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 | Message | Contenu |
 |---|---|
 | `0x20` LISTE | — (envoyé à la connexion et au retour à la liste) |
-| `0x21` LIRE | nom (UTF-8) ; si le Pi accepte les réglages (FIN DE LISTE, bit 0) : nom, `0`, puis les réglages (7 octets, ci-dessous) ; sinon le nom seul, jusqu'à la fin du message |
+| `0x21` LIRE | nom (UTF-8) ; si le Pi accepte les réglages (FIN DE LISTE, bit 0) : nom, `0`, puis les réglages (7 octets, ou 11 avec le son, ci-dessous) ; sinon le nom seul, jusqu'à la fin du message |
 | `0x22` PAUSE | — |
 | `0x23` REPRENDRE | — |
 | `0x24` AVANCE | secondes i16 (négatif : recule) |
 | `0x25` STOP | — (la calculatrice envoie ensuite son BILAN, §8.6) |
 | `0x26` VITESSE | pourcentage u16 (`100` normale, `200` : 2x tant que OK est tenu sur la calculatrice). Un Pi plus ancien l'ignore |
+| `0x27` VOLUME | volume u8 (%), muet u8 (0 ou 1) : touches + et − pendant la lecture. Le Pi règle le volume du casque (AVRCP, `bluealsa-cli`) ou, à défaut, relance le son au nouveau volume. Un Pi plus ancien l'ignore |
 
 **Pi → calculatrice** :
 
@@ -1313,6 +1314,9 @@ Réglages, gardés dans le Snapshot de l'app jusqu'à la réinitialisation) :
 | 4 | delta : `1` oui |
 | 5 | tramage (256 couleurs) : `0` aucun, `1` léger (Bayer, `--dither bayer`), `2` fort (Floyd-Steinberg, `fs`) |
 | 6 | mesures affichées au début de la lecture (calculatrice seulement) |
+| 7 | son : `1` oui (facultatif, avec 8 à 10) |
+| 8 | volume au départ (%) |
+| 9–10 | décalage du son i16 (ms, positif : son plus tôt, −500 à 500) |
 
 Valeurs par défaut : 160x120, 16 bits, 15 images/s, delta oui, tramage
 léger, mesures oui. Compatibilité : un pi-sim plus ancien ne met pas le
@@ -1653,14 +1657,22 @@ renvoie. Messages ≤ 255 octets.
 | REDÉMARRER LE WI-FI | `0x0E` | — (RÉSULTAT en cours, puis fait ou erreur, puis ÉTAT ; jusqu'à 4 étapes, `docs/sans-fil.md` §5.1) |
 | REDÉMARRER LE PI | `0x0F` | — (calculatrice reliée au Pi en USB seulement) |
 | ÉTEINDRE LE PI | `0x10` | — (idem ; RÉSULTAT fait, puis le Pi s'éteint) |
+| CASQUE ? | `0x11` | — (réponse : CASQUE) |
+| CHERCHER LES CASQUES | `0x12` | — (recherche Bluetooth classique de 8 s ; liste, genre 3) |
+| APPAIRER LE CASQUE | `0x13` | nom tel qu'affiché `\0` (RÉSULTAT en cours, puis fait ou erreur, puis CASQUE) |
+| CONNECTER LE CASQUE | `0x14` | nom `\0` (casque déjà appairé) |
+| OUBLIER LE CASQUE | `0x15` | nom `\0` |
+| DÉCONNECTER LE CASQUE | `0x16` | — |
+| RÉGLAGES DU SON | `0x17` | volume u8 (%), décalage i16 (ms, positif : son plus tôt) : valeurs par défaut du Pi (réponse : CASQUE) |
 
 | Réponse | Code | Contenu |
 |---|---|---|
 | ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté, 4 arrêt et redémarrage du Pi acceptés, 5 Wi-Fi du Pi bloqué, 6 redémarrage du Pi conseillé), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
-| ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth), nom |
+| ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module, 3 casque audio), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth), nom |
 | FIN DE LISTE | `0x83` | genre u8, nombre u8, erreur u8 (0 ou 1), texte de l'erreur |
 | RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu, 4 mot de passe demandé), texte |
 | RÉSEAU CRÉÉ | `0x85` | nom, mot de passe, adresse du Pi |
+| CASQUE | `0x87` | drapeaux u8 (bit 0 casque connecté, 1 son Bluetooth disponible sur ce module, 2 simulé), volume u8 (%), décalage i16 (ms), retard annoncé par le casque u16 (ms, `0xFFFF` inconnu), puis nom du casque connecté, nom du dernier casque (chaînes) |
 | ÉTAT DU PI | `0x86` | température i16 (dixièmes de °C, `0x7FFF` inconnue), CPU u8 (%, 255 inconnu), mémoire totale u16, disponible u16, de pi-sim u16 (Mo, `0xFFFF` inconnue), throttling u32 (`vcgencmd get_throttled` : bit 0 sous-tension, 1–3 ralenti ; +16 depuis le démarrage ; `0xFFFFFFFF` inconnu), allumé depuis u32 (s), charge u16 (centièmes), puis version de pi-sim, modèle, nom (chaînes) |
 
 - Le mot de passe ne fait que passer : la calculatrice l'efface dès

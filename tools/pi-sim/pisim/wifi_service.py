@@ -46,6 +46,14 @@ REQ_PI_STATE = 0x0D      # réponse : pi_status.REP_PI_STATE (0x86)
 REQ_RESTART_WIFI = 0x0E  # Wi-Fi bloqué : radio, interface, pilote, puce (num-wifi redemarrer-wifi)
 REQ_REBOOT = 0x0F        # calculatrice en USB seulement
 REQ_POWEROFF = 0x10      # calculatrice en USB seulement : RÉSULTAT OK, puis arrêt du Pi
+# Casque audio (son des vidéos, pisim/audio.py)
+REQ_AUDIO_STATUS = 0x11      # réponse REP_AUDIO
+REQ_AUDIO_SCAN = 0x12        # entrées LIST_AUDIO, puis FIN
+REQ_AUDIO_PAIR = 0x13        # nom\0 (tel qu'affiché) : trust, pair, connect
+REQ_AUDIO_CONNECT = 0x14     # nom\0
+REQ_AUDIO_FORGET = 0x15      # nom\0
+REQ_AUDIO_DISCONNECT = 0x16
+REQ_AUDIO_SETTINGS = 0x17    # volume u8 (%), décalage i16 (ms) : réglages par défaut du Pi
 
 # Réponses (Pi -> calculatrice)
 REP_STATUS = 0x81
@@ -53,9 +61,11 @@ REP_ENTRY = 0x82
 REP_END = 0x83
 REP_RESULT = 0x84
 REP_CREATED = 0x85
+REP_AUDIO = 0x87         # drapeaux u8, volume u8, décalage i16, retard u16 (ms, 0xFFFF inconnu), nom\0, dernier\0
 
 MODE_NONE, MODE_CLIENT, MODE_AP, MODE_UNAVAILABLE = 0, 1, 2, 3
-LIST_NETWORKS, LIST_KNOWN, LIST_MODULES = 0, 1, 2
+LIST_NETWORKS, LIST_KNOWN, LIST_MODULES, LIST_AUDIO = 0, 1, 2, 3
+AUDIO_FLAG_CONNECTED, AUDIO_FLAG_AVAILABLE, AUDIO_FLAG_SIMULATED = 1, 2, 4
 ENTRY_SECURED, ENTRY_ACTIVE, ENTRY_KNOWN, ENTRY_BLUETOOTH = 1, 2, 4, 8
 STATUS_FLAG_WIFI_CONTROL, STATUS_FLAG_BLUETOOTH, STATUS_FLAG_LINKED, STATUS_FLAG_PEER = 1, 2, 4, 8
 STATUS_FLAG_POWER = 0x10            # REDÉMARRER et ÉTEINDRE acceptés (calculatrice en USB sur ce Pi)
@@ -107,6 +117,17 @@ def encode_end(kind, count, error="") -> bytes:
 
 def encode_result(request, status, text="") -> bytes:
     return bytes([REP_RESULT, request, status]) + _cstr(text, TEXT_MAX)
+
+
+def encode_audio(state: dict, available=True, simulated=False) -> bytes:
+    flags = (AUDIO_FLAG_CONNECTED if state.get("connecte") else 0) | (AUDIO_FLAG_AVAILABLE if available else 0) \
+        | (AUDIO_FLAG_SIMULATED if simulated else 0)
+    delay = state.get("retard_ms")
+    delay = 0xFFFF if delay is None else max(0, min(0xFFFE, int(round(delay))))
+    offset = max(-500, min(500, int(state.get("decalage", 0))))
+    return (bytes([REP_AUDIO, flags, max(0, min(100, int(state.get("volume", 60))))])
+            + offset.to_bytes(2, "little", signed=True) + delay.to_bytes(2, "little")
+            + _cstr(state.get("nom", ""), 32) + _cstr(state.get("dernier", ""), 32))
 
 
 def encode_created(name, password, address) -> bytes:
@@ -295,12 +316,14 @@ class WirelessService:
     vers un autre module (tests : remplaçable)."""
 
     def __init__(self, session, relay, store, wifi=None, log=print, discover=None, make_bridge=None,
-                 bluetooth=None, ble_scan=None, power=None):
+                 bluetooth=None, ble_scan=None, power=None, audio=None):
         """power : None (arrêt refusé), "systeme" (Pi relié à la calculatrice
         en USB : num-wifi redemarrer-pi / eteindre) ou "simule" (essais,
         simulateur : la session se ferme comme à l'arrêt)."""
         self.session, self.relay, self.store, self.wifi, self._log = session, relay, store, wifi, log
         self.power = power
+        self.audio = audio                  # audio.SystemAudio, SimulatedAudio ou None
+        self._audio_names = {}              # nom affiché (NFKD) -> adresse du casque
         self.halting = None                 # (action, quand) : arrêt demandé, réponse en route
         self.halted = None                  # action lancée
         self._discover = discover
@@ -361,6 +384,9 @@ class WirelessService:
             REQ_CREATE: self._create, REQ_STOP: self._stop, REQ_KNOWN: self._known, REQ_MODULES: self._modules,
             REQ_LINK: self._link, REQ_UNLINK: self._unlink, REQ_BLUETOOTH: self._bluetooth, REQ_CODE: self._code_typed,
             REQ_RESTART_WIFI: self._restart_wifi, REQ_REBOOT: self._power_request, REQ_POWEROFF: self._power_request,
+            REQ_AUDIO_STATUS: self._audio_status, REQ_AUDIO_SCAN: self._audio_scan, REQ_AUDIO_PAIR: self._audio_pair,
+            REQ_AUDIO_CONNECT: self._audio_connect, REQ_AUDIO_FORGET: self._audio_forget,
+            REQ_AUDIO_DISCONNECT: self._audio_disconnect, REQ_AUDIO_SETTINGS: self._audio_settings,
         }
         if request == REQ_PI_STATE:
             # vcgencmd prend quelques ms : hors de la boucle, sans bloquer les autres demandes
@@ -373,8 +399,16 @@ class WirelessService:
         if request in (REQ_REBOOT, REQ_POWEROFF):
             self._power_request(request)
             return
-        if request in (REQ_STATUS, REQ_LINK, REQ_UNLINK, REQ_BLUETOOTH, REQ_CODE):
+        if request in (REQ_STATUS, REQ_LINK, REQ_UNLINK, REQ_BLUETOOTH, REQ_CODE, REQ_AUDIO_SETTINGS):
             handler(body)                   # rapide (ou lance son propre fil)
+        elif request == REQ_AUDIO_STATUS:
+            # bluetoothctl info : quelques dizaines de ms, sans prendre le verrou
+            threading.Thread(target=self._audio_guarded, args=(request, handler, body), daemon=True,
+                             name="sans-fil : état du casque").start()
+        elif request in (REQ_AUDIO_SCAN, REQ_AUDIO_PAIR, REQ_AUDIO_CONNECT, REQ_AUDIO_FORGET,
+                         REQ_AUDIO_DISCONNECT):
+            threading.Thread(target=self._audio_guarded, args=(request, handler, body, True), daemon=True,
+                             name=f"sans-fil : casque {request:#x}").start()
         else:
             threading.Thread(target=self._guarded, args=(request, handler, body), daemon=True,
                              name=f"sans-fil : demande {request:#x}").start()
@@ -400,6 +434,100 @@ class WirelessService:
             self._reply(encode_result(request, RESULT_ERROR, "erreur inattendue sur le Pi (num journal)"))
         finally:
             self._busy.release()
+
+    def _audio_guarded(self, request, handler, body, exclusive=False):
+        """Demandes du casque : leur propre verrou (une recherche Bluetooth
+        ne bloque pas le Wi-Fi)."""
+        from . import audio
+        lock = getattr(self, "_audio_busy", None)
+        if lock is None:
+            lock = self._audio_busy = threading.Lock()
+        if exclusive and not lock.acquire(blocking=False):
+            self._reply(encode_result(request, RESULT_ERROR, "le casque est déjà occupé (recherche ou appairage)"))
+            return
+        try:
+            if self.audio is None and request != REQ_AUDIO_STATUS:
+                raise audio.AudioError("Pas de Bluetooth audio sur ce module")
+            handler(body)
+        except audio.AudioError as error:
+            if request == REQ_AUDIO_SCAN:
+                self._reply(encode_end(LIST_AUDIO, 0, str(error)))
+            else:
+                self._reply(encode_result(request, RESULT_ERROR, str(error)))
+        except Exception as error:
+            self._log(f"sans-fil : casque {request:#x} : {error!r}")
+            self._reply(encode_result(request, RESULT_ERROR, "erreur inattendue sur le Pi (num journal)"))
+        finally:
+            if exclusive:
+                lock.release()
+
+    def audio_payload(self) -> bytes:
+        if self.audio is None:
+            return encode_audio({}, available=False)
+        return encode_audio(self.audio.status(), simulated=getattr(self.audio, "simulated", False))
+
+    def _audio_status(self, body):
+        self._reply(self.audio_payload())
+
+    def _audio_scan(self, body):
+        devices = self.audio.scan()[:MAX_ENTRIES]
+        self._audio_names = {}
+        for d in devices:
+            shown = _cstr(d["nom"], 32)[:-1].decode("utf-8")
+            self._audio_names[shown] = d["adresse"]
+            flags = (ENTRY_ACTIVE if d.get("connecte") else 0) | \
+                (ENTRY_KNOWN if d.get("appaire") or d.get("connu") else 0)
+            self._reply(encode_entry(LIST_AUDIO, d["nom"], None if d.get("signal") == 255 else d.get("signal"), flags))
+        self._reply(encode_end(LIST_AUDIO, len(devices)))
+
+    def _audio_address(self, body) -> str:
+        from . import audio
+        (shown,) = split_strings(body, 1)
+        if shown in self._audio_names:
+            return self._audio_names[shown]
+        for key, address in self._audio_names.items():
+            if display(key) == display(shown):
+                return address
+        for address, entry in self.audio.store.headsets.items():
+            if display(entry.get("nom", "")) == display(shown):
+                return address
+        if audio.valid_address(shown):
+            return shown
+        raise audio.AudioError("Casque inconnu : relancez la recherche")
+
+    def _audio_pair(self, body):
+        address = self._audio_address(body)
+        self._reply(encode_result(REQ_AUDIO_PAIR, RESULT_PENDING, "appairage du casque…"))
+        done = self.audio.pair(address)
+        self._log(f"audio : casque {done['nom']} appairé depuis la calculatrice")
+        self._reply(encode_result(REQ_AUDIO_PAIR, RESULT_OK, f"{done['nom']} connecté"))
+        self._reply(self.audio_payload())
+
+    def _audio_connect(self, body):
+        address = self._audio_address(body)
+        self._reply(encode_result(REQ_AUDIO_CONNECT, RESULT_PENDING, "connexion du casque…"))
+        done = self.audio.connect(address)
+        self._reply(encode_result(REQ_AUDIO_CONNECT, RESULT_OK, f"{done['nom']} connecté"))
+        self._reply(self.audio_payload())
+
+    def _audio_forget(self, body):
+        address = self._audio_address(body)
+        self.audio.forget(address)
+        self._reply(encode_result(REQ_AUDIO_FORGET, RESULT_OK, "casque oublié"))
+        self._reply(self.audio_payload())
+
+    def _audio_disconnect(self, body):
+        self.audio.disconnect()
+        self._reply(encode_result(REQ_AUDIO_DISCONNECT, RESULT_OK, "casque déconnecté"))
+        self._reply(self.audio_payload())
+
+    def _audio_settings(self, body):
+        if self.audio is None or len(body) < 3:
+            self._reply(encode_result(REQ_AUDIO_SETTINGS, RESULT_ERROR, "Pas de Bluetooth audio sur ce module"))
+            return
+        self.audio.store.set("volume", min(100, body[0]))
+        self.audio.store.set("decalage", max(-500, min(500, int.from_bytes(body[1:3], "little", signed=True))))
+        self._reply(self.audio_payload())
 
     def _real(self, shown: str) -> str:
         """Le vrai nom d'un réseau ou d'un module renvoyé par la calculatrice

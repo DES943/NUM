@@ -397,6 +397,30 @@ PISIM_WIFI=simule pisim tcp --sans-fil --nom-module NUM-0F0F --relier NUM-2423
 pisim tcp --sans-fil --nom-module NUM-0F0F --relier NUM-2423 --par-bluetooth
 ```
 
+**Son des vidéos** (casque Bluetooth du Pi : AirPods…). Le Pi cherche en
+Bluetooth classique, marque le casque de confiance, l'appaire et le
+connecte ; il reconnecte le dernier casque à son démarrage. Aussi depuis
+la calculatrice : Labo > Bluetooth > Appareils audio. Sans casque, la
+vidéo reste muette.
+
+- `pisim audio recherche` : casques à portée (en mode appairage) ;
+- `pisim audio appairer ADRESSE_OU_NOM`, `connecter`, `deconnecter`,
+  `oublier` ;
+- `pisim audio etat` : casque, retard annoncé, volume, décalage ;
+- `pisim audio volume 60`, `pisim audio decalage 80` (ms, positif : son
+  plus tôt) : réglages par défaut ;
+- `pisim prepare` garde la piste son à côté du `.numv` (`NOM.son.mka`),
+  `--sans-son` pour ne pas la garder.
+
+```
+pisim audio recherche
+pisim audio appairer AirPods
+pisim audio etat
+```
+
+Sur le Pi : `num audio …` (mêmes actions). Hors du Pi (Mac),
+`PISIM_AUDIO=simule` imite deux casques, sans son.
+
 **Sur le Pi** : `num aide` liste les commandes (`num etat`, `num wifi`,
 `num appairage`, `num journal`, `num selftest`, `num banc`, `num maj`,
 `num demarrage` (temps de démarrage), `num lecture-seule`,

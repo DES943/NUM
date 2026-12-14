@@ -16,6 +16,8 @@
 #                  service arrêté le temps du banc)
 #   num bluetooth [marche|arret]   Bluetooth (BLE) allumé ou éteint, tout de suite et au démarrage
 #   num son [marche|arret]   son Bluetooth (bluealsa), lancé seulement quand il sert
+#   num audio …    casque Bluetooth des vidéos : recherche, appairer, connecter,
+#                  deconnecter, oublier, etat, volume N, decalage MS
 #   num demarrage  temps de démarrage (systemd-analyze, pi-sim prêt à …)
 #   num lecture-seule   système en lecture seule ou non (étude : docs/pi.md)
 #   num reglages   ouvre /etc/default/num-link, puis redémarre le service
@@ -66,6 +68,13 @@ Bluetooth (BLE ; aussi : Labo > Sans-fil > Bluetooth, jusqu'au redémarrage)
   num bluetooth         état
   sudo num bluetooth marche | arret   allume ou éteint tout de suite, et au démarrage
   num son               son Bluetooth (bluealsa) : état ; sudo num son marche | arret
+
+Casque audio (son des vidéos ; aussi : Labo > Bluetooth > Appareils audio)
+  num audio recherche   casques à portée (mettre le casque en mode appairage)
+  num audio appairer ADRESSE_OU_NOM    appaire, marque de confiance, connecte
+  num audio connecter | deconnecter | oublier [ADRESSE_OU_NOM]
+  num audio etat        casque connecté, retard annoncé, volume, décalage
+  num audio volume N    volume par défaut (%) ; num audio decalage MS (son plus tôt si positif)
 
 Vérifications
   num selftest          vérification complète (ok / !! / --)
@@ -299,7 +308,8 @@ case "$command" in
              journalctl -b -1 -p warning --no-pager -n 40 2>/dev/null || echo "(pas de journal du démarrage précédent)" ;;
     redemarrer|restart) sudo systemctl restart num-link && systemctl is-active num-link ;;
     bluetooth|ble) bluetooth "$@" ;;
-    son|audio) son "$@" ;;
+    son) son "$@" ;;
+    audio|casque) pisim audio "$@" ;;
     selftest) pisim selftest "$@" ;;
     demarrage|démarrage|boot) demarrage ;;
     lecture-seule) lecture_seule ;;

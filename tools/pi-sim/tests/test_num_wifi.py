@@ -488,3 +488,19 @@ def test_power_uses_systemd_without_blocking(monkeypatch):
     assert num_wifi.power("eteindre") == {"action": "eteindre"}
     assert num_wifi.power("redemarrer-pi") == {"action": "redemarrer-pi"}
     assert calls == [["systemctl", "--no-block", "poweroff"], ["systemctl", "--no-block", "reboot"]]
+
+
+def test_sound_starts_only_bluealsa_and_stops_both():
+    calls = []
+
+    def run(argv, timeout=40):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="active\n", stderr="")
+
+    result = num_wifi.sound("marche", run=run)
+    assert ["systemctl", "start", "bluealsa"] in calls
+    assert ["systemctl", "start", "bluealsa-aplay"] not in calls
+    assert result["son"]["bluealsa"] == "active"
+    calls.clear()
+    num_wifi.sound("arret", run=run)
+    assert ["systemctl", "stop", "bluealsa"] in calls and ["systemctl", "stop", "bluealsa-aplay"] in calls

@@ -62,6 +62,7 @@ END_REASONS = {0: "fin de la vidéo", 1: "arrêtée (Retour)", 2: "app quittée"
 PORT_CATALOG = 18
 LIST, PLAY, PAUSE, RESUME, SEEK, STOP = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25
 SPEED = 0x26                    # VITESSE + pourcentage u16 (100, 200 : OK tenu sur la calculatrice)
+VOLUME = 0x27                   # VOLUME + volume u8 (%) + muet u8 (+ et − pendant la lecture)
 ENTRY, LIST_END, POSITION, ERROR = 0xA0, 0xA1, 0xA2, 0xA3
 POSITION_PERIOD = 1.0           # POSITION toutes les secondes pendant la lecture
 PALETTE = 0x12                  # Pi -> calculatrice, canal 2, port 17 : couleurs de la palette
@@ -1481,6 +1482,8 @@ class Streamer:
         self.stages = new_stages()      # temps par étape (s, cumulés), voir stage_report()
         self.received = deque(maxlen=64)    # (port, type) des derniers messages du canal 2 reçus
         self.end_note = None            # pourquoi le BILAN manque (voir _finish_stream)
+        self.audio = None               # audio.AudioPlayer : son sur le casque Bluetooth, ou None
+        self.on_volume = None           # fonction(volume, muet) : volume du casque (AVRCP)
 
     def pump(self):
         self.link.poll()
@@ -1521,6 +1524,13 @@ class Streamer:
             percent = int.from_bytes(data[1:3], "little")
             self.speed = min(4.0, max(0.25, percent / 100)) if percent else 1.0
             self._position_due = True
+        elif command == VOLUME and len(data) >= 3:
+            volume, muted = min(100, data[1]), bool(data[2])
+            hardware = self.on_volume(volume, muted) if self.on_volume is not None else False
+            if self.audio is not None:
+                # Volume du casque réglé (AVRCP) : le son continue ; sinon
+                # volume logiciel, le son repart au nouveau volume
+                self.audio.set_volume(volume, muted, restart=not hardware)
         elif self.on_command is not None:
             self.on_command(data)
 
@@ -1801,6 +1811,9 @@ class Streamer:
                         paused_at = now
                     target = None
                     self._position_due = True
+                if self.audio is not None:
+                    # Son : seulement à vitesse normale, pendant que la vidéo avance
+                    self.audio.follow(now, media_time(now), paused_at is None and not preparing and speed == 1.0)
                 if now - last_usage >= USAGE_PERIOD:
                     self._send_usage(source, media_time(now))
                     last_usage = now
@@ -1956,6 +1969,9 @@ class Streamer:
                     self.end_note = "liaison fermée avant la fin de l'essai"
         except KeyboardInterrupt:
             interrupted = True
+        finally:
+            if self.audio is not None:
+                self.audio.close()
         self.link.always_active = False
         result = {
             "format": self.fmt.name, "seconds": sent_seconds, "images": self.images,
@@ -1968,6 +1984,8 @@ class Streamer:
             "quality_max": getattr(self, "quality_max", 0), "held": getattr(source, "held", 0),
             "prepare_seconds": self.prepare_seconds, "preparations": self.preparations,
             "usage": self.usage_summary(), "stages": stage_report(stages),
+            "audio": None if self.audio is None or not self.audio.active else
+            {"starts": self.audio.starts, "latency_ms": round(self.audio.sync.latency * 1000)},
             "usb_host": usb_host_report(link_stats.since(usb_mark), sent_seconds, self.images)
             if usb_mark is not None else None,
         }
