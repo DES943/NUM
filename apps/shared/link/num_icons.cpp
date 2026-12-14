@@ -44,7 +44,7 @@ KDCoordinate Draw(KDContext * ctx, Icon icon, KDPoint origin, int scale, KDColor
     return 0;
   }
   // Une bande de deux lignes de points au plus par écriture (pile bornée)
-  constexpr int k_maxScale = 2;
+  constexpr int k_maxScale = 3;
   if (scale < 1) {
     scale = 1;
   } else if (scale > k_maxScale) {
@@ -139,6 +139,24 @@ void DrawWaitingDots(KDContext * ctx, KDRect area, int phase, KDColor color, KDC
       ctx->fillRect(KDRect(x + k_dot, y0, k_gap, k_dot), background);
     }
   }
+}
+
+void DrawScene(KDContext * ctx, KDRect area, Icon left, Icon right, int phase, KDColor color, KDColor background) {
+  constexpr KDCoordinate k_icon = 3 * k_size;
+  constexpr KDCoordinate k_gap = 18;
+  constexpr KDCoordinate k_dots = 40;
+  KDCoordinate x0 = area.x() + (area.width() - k_sceneWidth) / 2;
+  KDCoordinate y0 = area.y() + (area.height() - k_icon) / 2;
+  // Bandes au-dessus, en dessous, à gauche et à droite de la scène
+  ctx->fillRect(KDRect(area.x(), area.y(), area.width(), y0 - area.y()), background);
+  ctx->fillRect(KDRect(area.x(), y0 + k_icon, area.width(), area.bottom() + 1 - y0 - k_icon), background);
+  ctx->fillRect(KDRect(area.x(), y0, x0 - area.x(), k_icon), background);
+  ctx->fillRect(KDRect(x0 + k_sceneWidth, y0, area.right() + 1 - x0 - k_sceneWidth, k_icon), background);
+  Draw(ctx, left, KDPoint(x0, y0), 3, color, background);
+  ctx->fillRect(KDRect(x0 + k_icon, y0, k_gap, k_icon), background);
+  DrawWaitingDots(ctx, KDRect(x0 + k_icon + k_gap, y0, k_dots, k_icon), phase, color, background);
+  ctx->fillRect(KDRect(x0 + k_icon + k_gap + k_dots, y0, k_gap, k_icon), background);
+  Draw(ctx, right, KDPoint(x0 + k_icon + 2 * k_gap + k_dots, y0), 3, color, background);
 }
 
 }

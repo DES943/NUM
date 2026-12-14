@@ -155,3 +155,11 @@ QUIZ_CASE(labo_return_from_sub_app) {
   Deactivate();                      // masqué entre-temps : plus de retour direct
   quiz_assert(!TakeMenuRequest());
 }
+
+QUIZ_CASE(labo_without_module) {
+  // Sans Pi : Flash et Diagnostic seulement
+  quiz_assert(k_numberOfEntriesWithoutModule == 2);
+  quiz_assert(!NeedsModule(Entry::Flash) && !NeedsModule(Entry::Diagnostic));
+  quiz_assert(NeedsModule(Entry::Chat) && NeedsModule(Entry::Video) && NeedsModule(Entry::WirelessNetworks));
+  quiz_assert(NeedsModule(Entry::Hide) && NeedsModule(Entry::Pong));
+}

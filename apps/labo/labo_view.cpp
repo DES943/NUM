@@ -143,6 +143,11 @@ KDRect LaboView::diagnosticLineRect(int line) const {
   return KDRect(0, 40 + line * k_lineHeight, bounds().width(), k_lineHeight);
 }
 
+KDRect LaboView::noModuleRowRect(int row) const {
+  return KDRect(0, bounds().height() - 2 - (k_numberOfEntriesWithoutModule - row) * k_rowHeight,
+                bounds().width(), k_rowHeight);
+}
+
 void LaboView::reloadRows(int first, int last) {
   if (first > last) {
     int t = first; first = last; last = t;
@@ -157,6 +162,7 @@ void LaboView::drawRect(KDContext * ctx, KDRect rect) const {
     case Screen::Mode::ConfirmHide: drawConfirm(ctx, rect); return;
     case Screen::Mode::FlashCable: drawConfirm(ctx, rect); return;
     case Screen::Mode::Diagnostic: drawDiagnostic(ctx, rect); return;
+    case Screen::Mode::NoModule: drawNoModule(ctx, rect); return;
   }
 }
 
@@ -259,6 +265,19 @@ void LaboView::drawCode(KDContext * ctx, KDRect rect) const {
 
 /* ---------- Menu à onglets ---------- */
 
+void LaboView::DrawEntryRow(KDContext * ctx, KDRect r, Entry entry, bool selected) {
+  KDColor background = selected ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
+  // Icône (28 x 28) dans une colonne à gauche, puis le nom et l'explication
+  constexpr KDCoordinate k_iconColumn = 50;
+  KDRect icon(r.x() + 12, r.y() + (r.height() - 1 - 2 * NumIcons::k_size) / 2, 2 * NumIcons::k_size, 2 * NumIcons::k_size);
+  FillExcept(ctx, KDRect(r.x(), r.y(), k_iconColumn, r.height() - 1), icon, background);
+  NumIcons::Draw(ctx, EntryIcon(entry), icon.origin(), 2, NumIcons::k_accent, background);
+  KDRect text(r.x() + k_iconColumn, r.y(), r.width() - k_iconColumn, r.height());
+  DrawLine(ctx, KDRect(text.x(), text.y(), text.width(), 23), I18n::translate(EntryName(entry)), KDFont::LargeFont, Palette::PrimaryText, background, false, 0);
+  DrawLine(ctx, KDRect(text.x(), text.y() + 23, text.width(), text.height() - 24), I18n::translate(EntryHelp(entry)), KDFont::SmallFont, Palette::SecondaryText, background, false, 0);
+  ctx->fillRect(KDRect(r.x(), r.bottom(), r.width(), 1), Palette::ListCellBorder);
+}
+
 void LaboView::drawMenu(KDContext * ctx, KDRect rect) const {
   KDCoordinate width = bounds().width();
   const Menu * menu = m_screen->menu;
@@ -291,18 +310,7 @@ void LaboView::drawMenu(KDContext * ctx, KDRect rect) const {
     if (!rect.intersects(r)) {
       continue;
     }
-    bool selected = row == menu->row();
-    KDColor background = selected ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
-    Entry entry = Menu::EntryAt(menu->tab(), row);
-    // Icône (28 x 28) dans une colonne à gauche, puis le nom et l'explication
-    constexpr KDCoordinate k_iconColumn = 50;
-    KDRect icon(r.x() + 12, r.y() + (r.height() - 1 - 2 * NumIcons::k_size) / 2, 2 * NumIcons::k_size, 2 * NumIcons::k_size);
-    FillExcept(ctx, KDRect(r.x(), r.y(), k_iconColumn, r.height() - 1), icon, background);
-    NumIcons::Draw(ctx, EntryIcon(entry), icon.origin(), 2, NumIcons::k_accent, background);
-    KDRect text(r.x() + k_iconColumn, r.y(), r.width() - k_iconColumn, r.height());
-    DrawLine(ctx, KDRect(text.x(), text.y(), text.width(), 23), I18n::translate(EntryName(entry)), KDFont::LargeFont, Palette::PrimaryText, background, false, 0);
-    DrawLine(ctx, KDRect(text.x(), text.y() + 23, text.width(), text.height() - 24), I18n::translate(EntryHelp(entry)), KDFont::SmallFont, Palette::SecondaryText, background, false, 0);
-    ctx->fillRect(KDRect(r.x(), r.bottom(), r.width(), 1), Palette::ListCellBorder);
+    DrawEntryRow(ctx, r, Menu::EntryAt(menu->tab(), row), row == menu->row());
   }
   KDCoordinate listBottom = k_listTop + count * k_rowHeight;
   ctx->fillRect(KDRect(0, listBottom, width, bounds().height() - listBottom).intersectedWith(rect), Palette::BackgroundApps);
@@ -373,6 +381,46 @@ void LaboView::drawDiagnostic(KDContext * ctx, KDRect rect) const {
     DrawLine(ctx, keys, I18n::translate(I18n::Message::LaboDiagnosticKeys), KDFont::SmallFont, Palette::SecondaryText, background, true);
   }
   ctx->fillRect(KDRect(0, keys.bottom() + 1, width, bounds().height() - keys.bottom() - 1).intersectedWith(rect), background);
+}
+
+/* ---------- Module NUM non branché ---------- */
+
+void LaboView::drawNoModule(KDContext * ctx, KDRect rect) const {
+  KDColor background = Palette::BackgroundApps;
+  KDCoordinate width = bounds().width();
+  KDRect title(0, 6, width, 26);
+  ctx->fillRect(KDRect(0, 0, width, 6).intersectedWith(rect), background);
+  if (rect.intersects(title)) {
+    DrawLine(ctx, title, I18n::translate(I18n::Message::LaboNoModuleTitle), KDFont::LargeFont,
+             Palette::PrimaryText, background, true);
+  }
+  KDRect scene = sceneRect();
+  ctx->fillRect(KDRect(0, title.bottom() + 1, width, scene.y() - title.bottom() - 1).intersectedWith(rect), background);
+  if (rect.intersects(scene)) {
+    NumIcons::DrawScene(ctx, scene, NumIcons::Icon::Plug, NumIcons::Icon::Module, m_screen->phase,
+                        NumIcons::k_accent, background);
+  }
+  KDRect line1(0, scene.bottom() + 3, width, 18);
+  KDRect line2(0, line1.bottom() + 1, width, 18);
+  ctx->fillRect(KDRect(0, scene.bottom() + 1, width, 2).intersectedWith(rect), background);
+  if (rect.intersects(line1)) {
+    DrawLine(ctx, line1, I18n::translate(I18n::Message::LaboNoModuleLine1), KDFont::SmallFont,
+             Palette::PrimaryText, background, true);
+  }
+  if (rect.intersects(line2)) {
+    DrawLine(ctx, line2, I18n::translate(I18n::Message::LaboNoModuleLine2), KDFont::SmallFont,
+             Palette::SecondaryText, background, true);
+  }
+  KDRect first = noModuleRowRect(0);
+  ctx->fillRect(KDRect(0, line2.bottom() + 1, width, first.y() - line2.bottom() - 1).intersectedWith(rect), background);
+  for (int row = 0; row < k_numberOfEntriesWithoutModule; row++) {
+    KDRect r = noModuleRowRect(row);
+    if (rect.intersects(r)) {
+      DrawEntryRow(ctx, r, k_entriesWithoutModule[row], row == m_screen->noModuleRow);
+    }
+  }
+  KDCoordinate bottom = noModuleRowRect(k_numberOfEntriesWithoutModule - 1).bottom() + 1;
+  ctx->fillRect(KDRect(0, bottom, width, bounds().height() - bottom).intersectedWith(rect), background);
 }
 
 }

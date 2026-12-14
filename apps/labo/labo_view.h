@@ -8,7 +8,7 @@ namespace Labo {
 
 /* Ce que montre l'écran : rempli par LaboController, lu par LaboView. */
 struct Screen {
-  enum class Mode : uint8_t { Code, Menu, ConfirmHide, Diagnostic, FlashCable };
+  enum class Mode : uint8_t { Code, Menu, ConfirmHide, Diagnostic, FlashCable, NoModule };
   enum class Info : uint8_t { None, Wrong, Locked, Unlocked };
   static constexpr int k_diagnosticLines = 6;
   static constexpr int k_lineLength = 64;
@@ -20,6 +20,8 @@ struct Screen {
   uint64_t now;
   const CodePad * pad;
   const Menu * menu;
+  int noModuleRow;   // NoModule : Flash ou Diagnostic (k_entriesWithoutModule)
+  int phase;         // animation des écrans d'attente (0 à 11)
   char diagnostic[k_diagnosticLines][k_lineLength];
 };
 
@@ -37,6 +39,8 @@ public:
   void reloadTabs() { markRectAsDirty(KDRect(0, 0, bounds().width(), bounds().height())); }
   void reloadRows(int first, int last);
   void reloadDiagnosticLine(int line) { markRectAsDirty(diagnosticLineRect(line)); }
+  void reloadScene() { markRectAsDirty(sceneRect()); }
+  void reloadNoModuleRows() { markRectAsDirty(noModuleRowRect(0).unionedWith(noModuleRowRect(k_numberOfEntriesWithoutModule - 1))); }
 
 private:
   static constexpr KDCoordinate k_tabHeight = 26;
@@ -53,11 +57,16 @@ private:
   KDRect infoRect() const;
   KDRect rowRect(int row) const;
   KDRect diagnosticLineRect(int line) const;
+  KDRect sceneRect() const { return KDRect(0, 36, bounds().width(), 50); }
+  KDRect noModuleRowRect(int row) const;
 
   void drawCode(KDContext * ctx, KDRect rect) const;
   void drawMenu(KDContext * ctx, KDRect rect) const;
   void drawConfirm(KDContext * ctx, KDRect rect) const;
   void drawDiagnostic(KDContext * ctx, KDRect rect) const;
+  void drawNoModule(KDContext * ctx, KDRect rect) const;
+  // Rangée d'entrée (icône, nom, explication), comme dans le menu
+  static void DrawEntryRow(KDContext * ctx, KDRect r, Entry entry, bool selected);
   void drawBox(KDContext * ctx, int i) const;
   /* Texte dans une bande : le fond autour du texte et le texte (avec son
    * fond) couvrent la bande exactement une fois */

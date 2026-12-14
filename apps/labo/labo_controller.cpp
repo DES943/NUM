@@ -1,5 +1,6 @@
 #include "labo_controller.h"
 #include <apps/shared/link/module_info.h>
+#include <apps/shared/link/presence.h>
 #include <ion/rtc.h>
 #include "session.h"
 #include "../apps_container.h"
@@ -33,7 +34,9 @@ LaboController::LaboController(Responder * parentResponder, Lockout * lockout, M
   m_view(&m_screen),
   m_revealing(false)
 {
-  m_screen.mode = openMenu ? Screen::Mode::Menu : Screen::Mode::Code;
+  m_screen.mode = openMenu ? HomeMode() : Screen::Mode::Code;
+  m_screen.noModuleRow = 0;
+  m_screen.phase = 0;
   m_screen.info = Screen::Info::None;
   m_screen.pad = &m_pad;
   m_screen.menu = m_menu;
@@ -51,6 +54,13 @@ void LaboController::viewWillAppear() {
 void LaboController::viewDidDisappear() {
   AppsContainer::sharedAppsContainer()->removeTimer(this);
   ViewController::viewDidDisappear();
+}
+
+Screen::Mode LaboController::HomeMode() {
+  /* Le Pi est alimenté par la calculatrice et la relie en USB : sans câble
+   * (VBUS), pas de module. Un chargeur seul compte comme branché ; les apps
+   * montrent alors leur écran d'attente. */
+  return Link::CablePlugged() ? Screen::Mode::Menu : Screen::Mode::NoModule;
 }
 
 void LaboController::setMode(Screen::Mode mode) {
@@ -76,10 +86,12 @@ bool LaboController::handleEvent(Ion::Events::Event event) {
         return true;
       }
       if (event == Ion::Events::Back) {
-        setMode(Screen::Mode::Menu);
+        setMode(HomeMode());
         return true;
       }
       return false;
+    case Screen::Mode::NoModule:
+      return handleNoModuleEvent(event);
     case Screen::Mode::FlashCable:
       /* Câble branché : événement USBPlug (pas la minuterie, dont la boucle
        * suivrait encore ce contrôleur détruit par le changement d'app) */
@@ -88,13 +100,13 @@ bool LaboController::handleEvent(Ion::Events::Event event) {
         return true;
       }
       if (event == Ion::Events::Back) {
-        setMode(Screen::Mode::Menu);
+        setMode(HomeMode());
         return true;
       }
       return event.isKeyboardEvent() && event != Ion::Events::OnOff && event != Ion::Events::Home;
     case Screen::Mode::Diagnostic:
       if (event == Ion::Events::Back || event == Ion::Events::OK || event == Ion::Events::EXE) {
-        setMode(Screen::Mode::Menu);
+        setMode(HomeMode());
         return true;
       }
       return false;
@@ -137,7 +149,7 @@ bool LaboController::handleCodeEvent(Ion::Events::Event event) {
       m_lockout->succeed();
       m_pad.clear();
       m_menu->reset();
-      setMode(Screen::Mode::Menu);
+      setMode(HomeMode());
       return true;
     }
     m_pad.clear();
@@ -156,7 +168,35 @@ bool LaboController::handleCodeEvent(Ion::Events::Event event) {
   return event.isKeyboardEvent() && event != Ion::Events::OnOff && event != Ion::Events::Home;
 }
 
+bool LaboController::handleNoModuleEvent(Ion::Events::Event event) {
+  if (event == Ion::Events::USBPlug) {
+    if (Link::CablePlugged()) {
+      setMode(Screen::Mode::Menu);
+    }
+    return true;
+  }
+  if (event == Ion::Events::Up || event == Ion::Events::Down) {
+    int row = m_screen.noModuleRow + (event == Ion::Events::Down ? 1 : -1);
+    if (row >= 0 && row < k_numberOfEntriesWithoutModule) {
+      m_screen.noModuleRow = row;
+      m_view.reloadNoModuleRows();
+    }
+    return true;
+  }
+  if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+    open(k_entriesWithoutModule[m_screen.noModuleRow]);
+    return true;
+  }
+  return false;                  // Retour, Home : l'Accueil
+}
+
 bool LaboController::handleMenuEvent(Ion::Events::Event event) {
+  if (event == Ion::Events::USBPlug) {
+    if (!Link::CablePlugged()) {
+      setMode(Screen::Mode::NoModule);
+    }
+    return true;
+  }
   if (event == Ion::Events::Left || event == Ion::Events::Right) {
     m_menu->nextTab(event == Ion::Events::Right ? 1 : -1);
     m_view.reloadTabs();
@@ -188,6 +228,10 @@ static ::App::Snapshot * SnapshotNamed(I18n::Message name) {
 }
 
 void LaboController::open(Entry entry) {
+  if (NeedsModule(entry) && !Link::CablePlugged()) {
+    setMode(Screen::Mode::NoModule);
+    return;
+  }
   I18n::Message app = I18n::Message::Default;
   switch (entry) {
     case Entry::Chat: app = I18n::Message::ChatApp; break;
@@ -341,6 +385,15 @@ bool LaboController::fire() {
     updateLock(true);
   } else if (m_screen.mode == Screen::Mode::Diagnostic) {
     updateDiagnostic(true);
+  } else if (m_screen.mode == Screen::Mode::NoModule) {
+    if (Link::CablePlugged()) {
+      setMode(Screen::Mode::Menu);   // filet si USBPlug a été manqué
+    } else {
+      m_screen.phase = (m_screen.phase + 4) % 12;
+      m_view.reloadScene();
+    }
+  } else if (m_screen.mode == Screen::Mode::Menu && !Link::CablePlugged()) {
+    setMode(Screen::Mode::NoModule);
   }
   /* Vrai : escher redessine ; sans zone salie, Window::redraw ne fait rien
    * (pas même l'attente de l'écran) */

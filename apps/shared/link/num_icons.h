@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* Icônes des écrans NUM (Labo, Connexions, écrans d'attente) : bitmaps de
- * 14 x 14 points, dessinés à l'échelle 1 ou 2 en une seule écriture par
+ * 14 x 14 points, dessinés à l'échelle 1 à 3 en une seule écriture par
  * icône (chaque pixel une fois, avec son fond). */
 
 namespace NumIcons {
@@ -43,6 +43,12 @@ void DrawChevron(KDContext * ctx, KDPoint origin, KDColor color, KDColor backgro
 /* Points d'attente animés (trois points qui grossissent tour à tour), largeur
  * 3 x 2 x radius + 2 x gap, hauteur 2 x radius ; phase : 0 à 11 */
 void DrawWaitingDots(KDContext * ctx, KDRect area, int phase, KDColor color, KDColor background);
+
+/* Scène d'attente des écrans NUM : icône de gauche (x3), points animés,
+ * icône de droite (x3), centrée dans area, qui est couverte une fois.
+ * Hauteur utile 42 px, largeur k_sceneWidth. */
+constexpr KDCoordinate k_sceneWidth = 3 * k_size * 2 + 40 + 2 * 18;
+void DrawScene(KDContext * ctx, KDRect area, Icon left, Icon right, int phase, KDColor color, KDColor background);
 
 }
 

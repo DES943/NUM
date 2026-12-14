@@ -172,6 +172,19 @@ constexpr int k_numberOfMenuItems = sizeof(k_menuItems) / sizeof(k_menuItems[0])
 constexpr int k_numberOfTabs = 5;
 constexpr int k_maxEntriesPerTab = k_numberOfMenuItems;
 
+/* Sans module NUM branché (pas de câble USB), le Labo ne propose que ce
+ * qui n'a pas besoin du Pi, dans cet ordre */
+constexpr Entry k_entriesWithoutModule[] = {Entry::Flash, Entry::Diagnostic};
+constexpr int k_numberOfEntriesWithoutModule = sizeof(k_entriesWithoutModule) / sizeof(k_entriesWithoutModule[0]);
+inline bool NeedsModule(Entry entry) {
+  for (Entry e : k_entriesWithoutModule) {
+    if (e == entry) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class Menu {
 public:
   constexpr Menu() : m_tab(0), m_row(0) {}

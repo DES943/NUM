@@ -27,6 +27,9 @@ private:
   void open(Entry entry);
   void updateLock(bool redraw);
   void updateDiagnostic(bool redraw);
+  // Menu si le module (câble USB) est branché, sinon l'écran « non branché »
+  static Screen::Mode HomeMode();
+  bool handleNoModuleEvent(Ion::Events::Event event);
 
   Screen m_screen;
   CodePad m_pad;
