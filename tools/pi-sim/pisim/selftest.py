@@ -87,7 +87,7 @@ def check_engines(report):
     report.line(OK, native.describe())
 
 
-def make_test_video(path, seconds=10, fps=30, size=(640, 360)):
+def make_test_video(path, seconds=10, fps=30, size=(640, 360), progress=None):
     """Vidéo de test : H.264 si un encodeur existe (le décodeur matériel
     du Pi s'essaie dessus), sinon MPEG-4 ; fond qui change, carré qui
     bouge, bandes noires."""
@@ -118,8 +118,11 @@ def make_test_video(path, seconds=10, fps=30, size=(640, 360)):
         (size[0], size[1] - 2 * band), Image.BILINEAR)
     gradient = Image.linear_gradient("L").resize(noise.size)
     texture = Image.merge("RGB", (ImageChops.add(noise, gradient, 2.0), noise, gradient))
+    frame_count = seconds * fps
     try:
-        for i in range(seconds * fps):
+        if progress is not None:
+            progress(0, frame_count)
+        for i in range(frame_count):
             image = Image.new("RGB", size, (0, 0, 0))
             image.paste(ImageChops.offset(texture, 3 * i, i), (0, band))
             for k in range(3):
@@ -127,10 +130,15 @@ def make_test_video(path, seconds=10, fps=30, size=(640, 360)):
                 image.paste(Image.new("RGB", (48, 48), (250, 200 - 60 * k, 60 * k)), (x, band + 20 + 70 * k))
             for packet in stream.encode(av.VideoFrame.from_image(image)):
                 container.mux(packet)
+            done = i + 1
+            if progress is not None and done < frame_count and done % max(1, fps // 2) == 0:
+                progress(done, frame_count)
         for packet in stream.encode():
             container.mux(packet)
     finally:
         container.close()
+    if progress is not None:
+        progress(frame_count, frame_count)
     return codec
 
 
@@ -381,10 +389,14 @@ def check_memory(report, quick=False, seconds=16.0):
         try:
             # Assez d'images pour remplir le cache du profil pi en 320x240
             # 16 bits (~77 Ko par image de cette vidéo bruitée)
-            make_test_video(path, seconds=int(seconds), fps=25, size=(1920, 1080))
+            make_test_video(
+                path, seconds=int(seconds), fps=25, size=(1920, 1080),
+                progress=lambda done, total: report.log(f"Test 1080p : encodage {done}/{total} images"),
+            )
         except Exception as error:
             report.line(SKIP, f"vidéo 1080p de test impossible : {error}")
             return
+        report.log("Test 1080p : mesure de la mémoire")
         load = load_in_fresh_process(path)
         if load is None or load.get("error"):
             report.line(BAD, f"conversion 1080p : {(load or {}).get('error') or 'mesure impossible'}")
