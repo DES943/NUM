@@ -35,6 +35,10 @@ public:
   App::Snapshot * laboAppSnapshot();
   // Labo > Flash : mode mise à jour (DFU) à la demande ; faux si impossible
   bool enterFlashMode();
+  /* NUM : ouvre l'app de la dernière notification (Maj + OK dans le Labo
+   * et ses apps) ; faux s'il n'y en a pas */
+  bool openLastNotice() { return openNotice(0); }
+  bool openNotice(int index);   // 0 : la plus récente
   void reset();
   Poincare::Context * globalContext();
   MathToolbox * mathToolbox();
@@ -52,6 +56,8 @@ public:
   void resetXNT() { m_XNTLoop.reset(); }
   OnBoarding::PromptController * promptController();
   void redrawWindow(bool force = false);
+  // NUM : icônes du module et bandeau de notification (barre du haut) ; vrai si à redessiner
+  bool updateNumStatus();
   // Ion::StorageDelegate
   void storageDidChangeForRecord(const Ion::Storage::Record record) override;
   void storageIsFull() override;

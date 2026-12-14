@@ -333,6 +333,7 @@ class WirelessService:
         self.bluetooth = bluetooth          # objet avec .active, .start(), .stop() (ble.BluetoothSwitch)
         self.bridge = None
         self.modules = {}                   # nom -> wireless.Found (dernière recherche)
+        self.modules_seen_at = None         # quand (time.monotonic) ; « module à portée » dans MODULE
         self._names = {}                    # nom affiché (NFKD) -> vrai nom (réseau ou module)
         self._outbox = queue.Queue()        # réponses prêtes (fil -> boucle principale)
         self._pending = deque()
@@ -699,6 +700,7 @@ class WirelessService:
         found = [f for f in discover(2.5) if f.ident != self.store.ident]
         paired = {ident for ident, _, _ in self.store.pairs()}
         self.modules = {}
+        self.modules_seen_at = time.monotonic()
         for f in found[:MAX_ENTRIES]:
             self.modules[f.name] = f
         # Bluetooth activé : les modules qui l'annoncent aussi (hors réseau commun)

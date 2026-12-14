@@ -171,6 +171,8 @@ la fiabilité du canal 1 et 2 s'occupe de la renvoyer.
 | `PAIRING_NOTICE_ACK` | `0x18` | 0 | réception de l'avis confirmée par Discussion |
 | `MODULE` | `0x19` | 0 | nom du module et état de ses connexions, Pi → calculatrice (§5.1) |
 | `MODULE_ACK` | `0x1A` | 0 | réception de `MODULE` confirmée |
+| `NOTIFY` | `0x1B` | 0 | notification pour le Labo, Pi → calculatrice |
+| `NOTIFY_ACK` | `0x1C` | 0 | réception de `NOTIFY` confirmée (charge : identifiant, 4 octets) |
 
 Une trame de type inconnu est ignorée (compatibilité future).
 
@@ -210,7 +212,7 @@ attente. Les `ACK` partent toujours en priorité contrôle.
 | 1 | rôle : `1` calculatrice, `2` Pi |
 | 2 | MTU maximal accepté en réception |
 | 1 | fenêtre du canal 1 acceptée en réception (1 à 24 ; chaque côté émet avec le plus petit des deux : 4 en USB direct, 24 proposé par pi-sim en Wi-Fi et en Bluetooth, docs/sans-fil.md §2) |
-| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage, 6 `MODULE` compris ; autres à 0) |
+| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage, 6 `MODULE` compris, 7 `NOTIFY` compris) |
 | 1 + n | nom lisible (longueur puis UTF-8, ≤ 32 octets), ex. `NUM 1.1` |
 
 Valeurs effectives : MTU = minimum des deux, fenêtre = minimum des deux.
@@ -253,6 +255,7 @@ pi-sim envoie après chaque poignée de main, puis à chaque changement
 d'état, la version `2`, un octet de drapeaux, le signal Wi-Fi en %
 (`255` : inconnu), puis le nom (UTF-8, 16 octets au plus) et `\0` ; nom
 vide sur un Mac, `NUM-xxxx` sur un Pi ou un Pi virtuel (`--nom-module`).
+Facultatif ensuite : le nom du pair relié (24 octets au plus) et `\0`.
 Drapeaux : bit 0 relié à un Wi-Fi, 1 héberge son réseau `NUM-xxxx`, 2
 Bluetooth allumé, 3 un pair (Mac, autre module) est relié, 4 un autre
 module est à portée, 5 casque audio connecté, 6 le pair passe par le
@@ -261,6 +264,19 @@ Bluetooth. La calculatrice garde le nom et l'état jusqu'au reset
 connexion du Labo) et répond `MODULE_ACK` ; sans accusé, pi-sim renvoie
 chaque seconde, 5 fois au plus. Le relais ne transmet jamais un `MODULE`
 venu d'un pair sans fil : seul le Pi branché donne son nom.
+
+**`NOTIFY`** (ajout de NUM) : quand la calculatrice annonce la capacité 7,
+le Pi branché lui envoie ses notifications : identifiant (4 octets,
+choisi par le Pi), genre u8 (1 message reçu, 2 demande d'appairage, 3 pair
+relié, 4 pair parti, 5 casque connecté, 6 Wi-Fi perdu, 7 Wi-Fi retrouvé,
+8 casque déconnecté), puis le texte (UTF-8, 47 octets au plus, sans `\0`).
+La calculatrice répond `NOTIFY_ACK` avec l'identifiant, ignore un
+identifiant déjà reçu (retransmission) et garde les 6 dernières en RAM.
+Sans accusé, pi-sim renvoie chaque seconde, 10 fois au plus. Comme
+`MODULE`, le relais l'injecte même quand un pair sans fil tient la session,
+et ne transmet jamais un `NOTIFY` venu d'un pair. Elles ne s'affichent que
+dans le Labo et ses apps (bandeau de 4 s dans la barre du haut, liste
+Labo > Outils > Notifications, Maj + OK ouvre l'app de la dernière).
 
 Plus aucune heure ne vient du Pi : le Pi Zero 2 W n'a pas d'horloge temps
 réel, son heure n'est juste qu'après une synchronisation réseau. Ancien

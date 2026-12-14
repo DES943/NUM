@@ -2,6 +2,7 @@
 #include "apps/i18n.h"
 #include <escher/palette.h>
 #include <apps/shared/link/num_icons.h>
+#include <apps/shared/link/notifications.h>
 #include <string.h>
 
 namespace Labo {
@@ -18,6 +19,7 @@ static I18n::Message EntryName(Entry entry) {
     case Entry::Internet: return I18n::Message::LaboInternet;
     case Entry::ChatGPT: return I18n::Message::LaboChatGPT;
     case Entry::YouTube: return I18n::Message::LaboYouTube;
+    case Entry::Notices: return I18n::Message::LaboNotices;
     case Entry::WirelessNetworks: return I18n::Message::LaboWirelessNetworks;
     case Entry::WirelessModules: return I18n::Message::LaboWirelessModules;
     case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetooth;
@@ -44,6 +46,7 @@ static I18n::Message EntryHelp(Entry entry) {
     case Entry::WirelessAudio: return I18n::Message::LaboWirelessAudioHelp;
     case Entry::ChatGPT: return I18n::Message::LaboChatGPTHelp;
     case Entry::YouTube: return I18n::Message::LaboYouTubeHelp;
+    case Entry::Notices: return I18n::Message::LaboNoticesHelp;
   }
   return I18n::Message::LaboDiagnosticHelp;
 }
@@ -66,6 +69,7 @@ static NumIcons::Icon EntryIcon(Entry entry) {
     case Entry::WirelessBluetooth: return Icon::Bluetooth;
     case Entry::WirelessPiState: return Icon::Board;
     case Entry::WirelessAudio: return Icon::Headphones;
+    case Entry::Notices: return Icon::Bell;
   }
   return Icon::None;
 }
@@ -108,6 +112,33 @@ void LaboView::FillExcept(KDContext * ctx, KDRect area, KDRect hole, KDColor col
   ctx->fillRect(KDRect(area.x(), hole.bottom() + 1, area.width(), area.bottom() - hole.bottom()), color);
   ctx->fillRect(KDRect(area.x(), hole.y(), hole.x() - area.x(), hole.height()), color);
   ctx->fillRect(KDRect(hole.right() + 1, hole.y(), area.right() - hole.right(), hole.height()), color);
+}
+
+/* Recopie au plus maxGlyphs caractères (pas octets) de source, en
+ * terminant par « ... » quand il faut couper */
+static void FitText(char * out, size_t size, const char * source, int maxGlyphs) {
+  int total = 0;
+  for (const char * q = source; *q != 0; q++) {
+    if ((static_cast<uint8_t>(*q) & 0xC0) != 0x80) {
+      total++;
+    }
+  }
+  int keep = total <= maxGlyphs ? total : (maxGlyphs > 3 ? maxGlyphs - 3 : 0);
+  size_t n = 0;
+  int glyphs = 0;
+  for (const char * p = source; *p != 0 && n + 4 < size; p++) {
+    if ((static_cast<uint8_t>(*p) & 0xC0) != 0x80) {
+      if (glyphs == keep) {
+        break;
+      }
+      glyphs++;
+    }
+    out[n++] = *p;
+  }
+  if (keep < total) {
+    out[n++] = '.'; out[n++] = '.'; out[n++] = '.';
+  }
+  out[n] = 0;
 }
 
 void LaboView::DrawLine(KDContext * ctx, KDRect line, const char * text, const KDFont * font,
@@ -163,6 +194,7 @@ void LaboView::drawRect(KDContext * ctx, KDRect rect) const {
     case Screen::Mode::FlashCable: drawConfirm(ctx, rect); return;
     case Screen::Mode::Diagnostic: drawDiagnostic(ctx, rect); return;
     case Screen::Mode::NoModule: drawNoModule(ctx, rect); return;
+    case Screen::Mode::Notices: drawNotices(ctx, rect); return;
   }
 }
 
@@ -421,6 +453,92 @@ void LaboView::drawNoModule(KDContext * ctx, KDRect rect) const {
   }
   KDCoordinate bottom = noModuleRowRect(k_numberOfEntriesWithoutModule - 1).bottom() + 1;
   ctx->fillRect(KDRect(0, bottom, width, bounds().height() - bottom).intersectedWith(rect), background);
+}
+
+/* ---------- Notifications ---------- */
+
+static NumIcons::Icon NoticeIcon(Link::NoticeKind kind) {
+  using Icon = NumIcons::Icon;
+  switch (kind) {
+    case Link::NoticeKind::Message: return Icon::Chat;
+    case Link::NoticeKind::PairRequest: return Icon::Key;
+    case Link::NoticeKind::PeerJoined: return Icon::Link;
+    case Link::NoticeKind::PeerLeft: return Icon::Forget;
+    case Link::NoticeKind::Headset:
+    case Link::NoticeKind::HeadsetLost: return Icon::Headphones;
+    case Link::NoticeKind::WifiLost:
+    case Link::NoticeKind::WifiBack: return Icon::Wifi;
+    default: return Icon::Bell;
+  }
+}
+
+// « à l'instant », « 3 min », « 2 h »
+static void NoticeAge(char * buffer, size_t size, uint64_t age) {
+  uint64_t minutes = age / 60000;
+  buffer[0] = 0;
+  if (minutes == 0) {
+    strlcpy(buffer, I18n::translate(I18n::Message::LaboNoticeNow), size);
+  } else if (minutes < 60) {
+    AppendNumber(buffer, size, static_cast<int>(minutes));
+    strlcat(buffer, " min", size);
+  } else {
+    AppendNumber(buffer, size, static_cast<int>(minutes / 60));
+    strlcat(buffer, " h", size);
+  }
+}
+
+void LaboView::drawNotices(KDContext * ctx, KDRect rect) const {
+  constexpr KDCoordinate k_noticeTop = 32;
+  constexpr KDCoordinate k_noticeHeight = 26;
+  KDColor background = Palette::BackgroundApps;
+  KDCoordinate width = bounds().width();
+  KDRect title(0, 2, width, 28);
+  ctx->fillRect(KDRect(0, 0, width, 2).intersectedWith(rect), background);
+  if (rect.intersects(title)) {
+    DrawLine(ctx, title, I18n::translate(I18n::Message::LaboNotices), KDFont::LargeFont, Palette::PrimaryText, background, true);
+  }
+  ctx->fillRect(KDRect(0, title.bottom() + 1, width, k_noticeTop - title.bottom() - 1).intersectedWith(rect), background);
+  int count = Link::NoticeCount();
+  KDCoordinate y = k_noticeTop;
+  if (count == 0) {
+    KDRect empty(0, y, width, 60);
+    if (rect.intersects(empty)) {
+      DrawLine(ctx, empty, I18n::translate(I18n::Message::LaboNoNotice), KDFont::SmallFont, Palette::SecondaryText, background, true);
+    }
+    y = empty.bottom() + 1;
+  }
+  for (int i = 0; i < count; i++) {
+    KDRect r(0, y, width, k_noticeHeight);
+    y += k_noticeHeight;
+    if (!rect.intersects(r)) {
+      continue;
+    }
+    const Link::Notice * notice = Link::NoticeAt(i);
+    bool selected = i == m_screen->noticeRow;
+    KDColor bg = selected ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
+    KDRect icon(12, r.y() + (r.height() - 1 - NumIcons::k_size) / 2, NumIcons::k_size, NumIcons::k_size);
+    FillExcept(ctx, KDRect(0, r.y(), 34, r.height() - 1), icon, bg);
+    NumIcons::Draw(ctx, NoticeIcon(notice->kind), icon.origin(), 1, NumIcons::k_accent, bg);
+    /* Deux lignes en TinyFont : le texte sur toute la largeur (coupé avec
+     * « ... » s'il dépasse, drawString ne coupe pas), l'âge dessous, en gris */
+    const KDFont * font = KDFont::TinyFont;
+    KDCoordinate textWidth = width - 34 - 6;
+    char shown[Link::k_noticeTextSize + 4];
+    FitText(shown, sizeof(shown), notice->text, textWidth / font->glyphSize().width());
+    KDCoordinate half = (r.height() - 1) / 2;
+    DrawLine(ctx, KDRect(34, r.y(), width - 34, half + 1), shown, font, Palette::PrimaryText, bg, false, 0);
+    char age[16];
+    NoticeAge(age, sizeof(age), m_screen->now - notice->at);
+    DrawLine(ctx, KDRect(34, r.y() + half + 1, width - 34, r.height() - 2 - half), age, font,
+             Palette::SecondaryText, bg, false, 0);
+    ctx->fillRect(KDRect(0, r.bottom(), width, 1), Palette::ListCellBorder);
+  }
+  KDRect keys(0, bounds().height() - 26, width, 22);
+  ctx->fillRect(KDRect(0, y, width, keys.y() - y).intersectedWith(rect), background);
+  if (rect.intersects(keys)) {
+    DrawLine(ctx, keys, I18n::translate(I18n::Message::LaboNoticesKeys), KDFont::SmallFont, Palette::SecondaryText, background, true);
+  }
+  ctx->fillRect(KDRect(0, keys.bottom() + 1, width, bounds().height() - keys.bottom() - 1).intersectedWith(rect), background);
 }
 
 }

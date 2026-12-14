@@ -29,6 +29,7 @@ CAP_PYTHON = 1 << 3
 CAP_RELAY = 1 << 4
 CAP_PAIRING_NOTICE = 1 << 5
 CAP_MODULE = 1 << 6           # la calculatrice comprend MODULE (0x19)
+CAP_NOTIFY = 1 << 7           # la calculatrice comprend NOTIFY (0x1B)
 MODULE_RETRY = 1.0            # s entre deux MODULE sans accusé
 MODULE_TRIES = 5
 

@@ -1,5 +1,9 @@
 #include "apps_container.h"
 #include "labo/session.h"
+#include "wireless/wireless_controller.h"
+#include <apps/shared/link/module_info.h>
+#include <apps/shared/link/notifications.h>
+#include <apps/shared/link/presence.h>
 #include "apps_container_storage.h"
 #include "global_preferences.h"
 #include <ion.h>
@@ -222,11 +226,25 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
         return true;
       }
     }
+    /* NUM : Maj + OK ouvre l'app de la dernière notification, seulement
+     * dans le Labo et ses apps (ailleurs, Maj + OK garde son sens) */
+    if (event == Ion::Events::ShiftOK && s_activeApp != nullptr
+        && s_activeApp->snapshot()->descriptor()->homeVisibility() != App::Descriptor::HomeVisibility::Always
+        && openLastNotice()) {
+      return true;
+    }
     didProcessEvent = Container::dispatchEvent(event);
   }
 
   if (!didProcessEvent) {
     didProcessEvent = processEvent(event);
+  }
+  /* Container::dispatchEvent a déjà redessiné : sans ce redraw, la barre du
+   * haut restait en retard d'un évènement (bandeau encore visible sur
+   * l'accueil après avoir quitté le Labo) */
+  if (updateNumStatus()) {
+    didProcessEvent = true;
+    window()->redraw();
   }
   /* NUM Link : un PC ou un Pi qui dialogue (vidéo, partie de Pong) compte
    * comme une activité, sinon la calculatrice s'éteindrait en plein flux */
@@ -343,6 +361,58 @@ bool AppsContainer::processEvent(Ion::Events::Event event) {
       GlobalPreferences::sharedGlobalPreferences()->setBrightnessLevel(GlobalPreferences::sharedGlobalPreferences()->brightnessLevel()+direction);
   }
   // Else, the event was not processed.
+  return false;
+}
+
+bool AppsContainer::updateNumStatus() {
+  NumStatus status = {false, false, 0, Link::k_moduleUnknownSignal, nullptr, Link::NoticeSerial()};
+  if (s_activeApp != nullptr) {
+    App::Descriptor * descriptor = s_activeApp->snapshot()->descriptor();
+    App::Descriptor::HomeVisibility visibility = descriptor->homeVisibility();
+    status.visible = visibility != App::Descriptor::HomeVisibility::Always
+      && (visibility != App::Descriptor::HomeVisibility::LaboEntry || Labo::Unlocked())
+      && !descriptor->fullScreen() && Link::CablePlugged();
+  }
+  if (status.visible) {
+    status.session = Link::SessionConnected();
+    Link::ModuleState state = Link::LastModuleState();
+    status.flags = state.flags;
+    status.signal = state.signal;
+    const Link::Notice * notice = Link::BannerNotice(Ion::Timing::millis());
+    status.banner = notice != nullptr ? notice->text : nullptr;
+  }
+  return m_window.setNumStatus(status);
+}
+
+bool AppsContainer::openNotice(int index) {
+  const Link::Notice * notice = Link::NoticeAt(index);
+  if (notice == nullptr) {
+    return false;
+  }
+  I18n::Message app = I18n::Message::WirelessApp;
+  switch (notice->kind) {
+    case Link::NoticeKind::Message:
+    case Link::NoticeKind::PeerJoined:
+      app = I18n::Message::ChatApp;
+      break;
+    case Link::NoticeKind::Headset:
+    case Link::NoticeKind::HeadsetLost:
+      Wireless::SetStartScreen(Wireless::StartScreen::Audio);
+      break;
+    default:
+      Wireless::SetStartScreen(Wireless::StartScreen::Home);
+      break;
+  }
+  Link::DismissBanner();
+  for (int i = 1; i < numberOfApps(); i++) {
+    App::Snapshot * snapshot = appSnapshotAtIndex(i);
+    if (snapshot->descriptor()->name() == app) {
+      if (s_activeApp == nullptr || s_activeApp->snapshot() != snapshot) {
+        switchTo(snapshot);
+      }
+      return true;
+    }
+  }
   return false;
 }
 

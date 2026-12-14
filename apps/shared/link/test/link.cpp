@@ -3,6 +3,7 @@
 #include "../frame.h"
 #include "../session.h"
 #include "../module_info.h"
+#include "../notifications.h"
 #include <stdio.h>
 
 /* quiz_assert n'indique pas la ligne : on l'affiche avant d'échouer. */
@@ -377,9 +378,48 @@ QUIZ_CASE(link_module_message) {
   CHECK(ParseModuleMessage(legacy, sizeof(legacy), &state, name, sizeof(name)));
   CHECK(strcmp(name, "NUM-2423") == 0 && state.flags == 0 && state.signal == k_moduleUnknownSignal);
   CHECK(!ParseModuleMessage(legacy, 7, &state, name, sizeof(name)));
+  // Nom du pair après celui du module
+  const uint8_t withPeer[] = {2, k_modulePeer, 255, 'N', 'U', 'M', '-', '1', 0, 'M', 'a', 'c', 0};
+  char peer[k_modulePeerSize];
+  CHECK(ParseModuleMessage(withPeer, sizeof(withPeer), &state, name, sizeof(name), peer, sizeof(peer)));
+  CHECK(strcmp(name, "NUM-1") == 0 && strcmp(peer, "Mac") == 0);
+  CHECK(ParseModuleMessage(message, sizeof(message), &state, name, sizeof(name), peer, sizeof(peer)) && peer[0] == 0);
   // Nom trop long : coupé sans casser « é » (2 octets)
   const uint8_t longName[] = {2, 0, 255, 'a', 'b', 'c', 0xC3, 0xA9};
   char small[5];
   CHECK(ParseModuleMessage(longName, sizeof(longName), &state, small, sizeof(small)));
   CHECK(strcmp(small, "abc") == 0);
+}
+
+QUIZ_CASE(link_notices) {
+  ResetNotices();
+  CHECK(NoticeCount() == 0 && BannerNotice(0) == nullptr);
+  const uint8_t a[] = {1, 2, 3, 4};
+  CHECK(PostNotice(a, 1, "NUM-061C : salut", 16, 1000));
+  CHECK(!PostNotice(a, 1, "NUM-061C : salut", 16, 1100));    // renvoi
+  const uint8_t bad[] = {9, 9, 9, 9};
+  CHECK(!PostNotice(bad, 0, "x", 1, 1000) && !PostNotice(bad, k_lastNoticeKind + 1, "x", 1, 1000));
+  CHECK(NoticeCount() == 1 && strcmp(NoticeAt(0)->text, "NUM-061C : salut") == 0);
+  CHECK(BannerNotice(1000 + k_bannerMs - 1) == NoticeAt(0) && BannerNotice(1000 + k_bannerMs) == nullptr);
+  uint32_t serial = NoticeSerial();
+  DismissBanner();
+  CHECK(BannerNotice(1001) == nullptr && NoticeSerial() != serial);
+  // Les plus anciennes tombent ; la plus récente d'abord
+  for (uint8_t i = 0; i < k_noticeCount + 2; i++) {
+    const uint8_t id[] = {7, 7, 7, i};
+    char text[] = {static_cast<char>('a' + i), 0};
+    CHECK(PostNotice(id, 3, text, 1, 2000 + i));
+  }
+  CHECK(NoticeCount() == k_noticeCount);
+  CHECK(NoticeAt(0)->text[0] == 'a' + k_noticeCount + 1 && NoticeAt(k_noticeCount - 1)->text[0] == 'c');
+  CHECK(NoticeAt(k_noticeCount) == nullptr && BannerNotice(2000 + k_noticeCount + 1) != nullptr);
+  // Texte trop long : coupé sans casser « é »
+  char longText[k_noticeTextSize + 4];
+  memset(longText, 'x', sizeof(longText));
+  longText[k_noticeTextSize - 2] = static_cast<char>(0xC3);
+  longText[k_noticeTextSize - 1] = static_cast<char>(0xA9);
+  const uint8_t c[] = {5, 5, 5, 5};
+  CHECK(PostNotice(c, 6, longText, sizeof(longText), 5000));
+  CHECK(strlen(NoticeAt(0)->text) == k_noticeTextSize - 2);
+  ResetNotices();
 }

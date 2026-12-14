@@ -27,7 +27,9 @@ void App::Snapshot::reset() {
  * depuis l'Accueil, le code est toujours demandé */
 App::App(Snapshot * snapshot) :
   ::App(snapshot, &m_controller),
-  m_controller(&m_modalViewController, snapshot->lockout(), snapshot->menu(), TakeMenuRequest())
+  m_link(),
+  m_session(&m_link, "NUM Labo"),
+  m_controller(&m_modalViewController, &m_session, snapshot->lockout(), snapshot->menu(), TakeMenuRequest())
 {
 }
 

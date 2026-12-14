@@ -46,8 +46,10 @@ class Type(IntEnum):
     BYE = 0x16
     PAIRING_NOTICE = 0x17
     PAIRING_NOTICE_ACK = 0x18
-    MODULE = 0x19            # NUM : heure et nom du module (Pi -> calculatrice)
+    MODULE = 0x19            # NUM : nom et état du module (Pi -> calculatrice)
     MODULE_ACK = 0x1A
+    NOTIFY = 0x1B            # NUM : notification du module (Pi -> calculatrice)
+    NOTIFY_ACK = 0x1C
 
 
 @dataclass(frozen=True)

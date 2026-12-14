@@ -137,7 +137,8 @@ private:
 enum class Entry : uint8_t {
   Chat, Files, Pong, Video, Diagnostic, Hide,
   Flash, Internet, ChatGPT, YouTube,
-  WirelessNetworks, WirelessModules, WirelessBluetooth, WirelessPiState, WirelessAudio
+  WirelessNetworks, WirelessModules, WirelessBluetooth, WirelessPiState, WirelessAudio,
+  Notices
 };
 
 enum class Tab : uint8_t { Link, Games, Media, Wireless, Tools };
@@ -165,6 +166,7 @@ constexpr MenuItem k_menuItems[] = {
   {Tab::Wireless, Entry::WirelessModules, false},
   {Tab::Wireless, Entry::WirelessBluetooth, false},
   {Tab::Tools, Entry::Diagnostic, true},
+  {Tab::Tools, Entry::Notices, true},
   {Tab::Tools, Entry::Flash, true},
   {Tab::Tools, Entry::Hide, true},
 };
@@ -175,6 +177,7 @@ constexpr int k_maxEntriesPerTab = k_numberOfMenuItems;
 /* Sans module NUM branché (pas de câble USB), le Labo ne propose que ce
  * qui n'a pas besoin du Pi, dans cet ordre */
 constexpr Entry k_entriesWithoutModule[] = {Entry::Flash, Entry::Diagnostic};
+// Notifications : le module est branché, sinon il n'y en a pas de nouvelles
 constexpr int k_numberOfEntriesWithoutModule = sizeof(k_entriesWithoutModule) / sizeof(k_entriesWithoutModule[0]);
 inline bool NeedsModule(Entry entry) {
   for (Entry e : k_entriesWithoutModule) {

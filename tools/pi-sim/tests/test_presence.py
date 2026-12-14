@@ -1,0 +1,86 @@
+"""État du module (MODULE) et notifications (NOTIFY) : presence.py et le relais."""
+
+from pisim import presence
+from pisim.presence import (F_BLUETOOTH, F_HEADSET, F_HOTSPOT, F_NEARBY, F_PEER, F_PEER_BLUETOOTH, F_WIFI,
+                            N_HEADSET, N_PEER_JOINED, N_PEER_LEFT, N_WIFI_BACK, N_WIFI_LOST)
+
+
+def test_compute_state():
+    assert presence.compute_state() == (0, None)
+    flags, signal = presence.compute_state({"mode": "client", "reseau": "Box", "signal": 64}, bluetooth=True)
+    assert flags == F_WIFI | F_BLUETOOTH and signal == 64
+    assert presence.compute_state({"mode": "point d'accès"})[0] == F_HOTSPOT
+    # Pair en Bluetooth ; un module à portée ne compte que sans pair
+    assert presence.compute_state(peer="NUM-061C", peer_transport="Bluetooth", nearby=True)[0] \
+        == F_PEER | F_PEER_BLUETOOTH
+    assert presence.compute_state(nearby=True, headset=True)[0] == F_NEARBY | F_HEADSET
+
+
+def test_notices_between():
+    assert presence.notices_between({}, {"reseau": "Box"}) == []       # premier état : rien
+    base = {"reseau": "Box", "peer": None, "headset": None}
+    assert presence.notices_between(base, dict(base, reseau=None)) == [(N_WIFI_LOST, "Wi-Fi perdu : Box")]
+    # Passer en point d'accès n'est pas « perdre le Wi-Fi »
+    assert presence.notices_between(base, dict(base, reseau=None, hotspot=True)) == []
+    assert presence.notices_between(dict(base, reseau=None), base) == [(N_WIFI_BACK, "Wi-Fi retrouvé : Box")]
+    assert presence.notices_between(base, dict(base, peer="NUM-061C")) == [(N_PEER_JOINED, "NUM-061C est relié")]
+    assert presence.notices_between(dict(base, peer="NUM-061C"), base) == [(N_PEER_LEFT, "NUM-061C est parti")]
+    assert presence.notices_between(base, dict(base, headset="AirPods")) == [(N_HEADSET, "Casque connecté : AirPods")]
+
+
+def test_notice_payload_cut_without_breaking_utf8():
+    payload = presence.notice_payload(1, "é" * 40, ident=b"abcd")
+    assert payload[:5] == b"abcd\x01"
+    assert len(payload) - 5 <= presence.NOTICE_TEXT_MAX and payload[5:].decode("utf-8") == "é" * 23
+
+
+def test_notifier_retries_until_acknowledged():
+    now = [0.0]
+    notifier = presence.Notifier(clock=lambda: now[0])
+    first = notifier.add(1, "salut")
+    assert notifier.due() == first and notifier.due() is None      # renvoi dans 1 s
+    now[0] = 1.0
+    assert notifier.due() == first
+    notifier.acked(first[:4])
+    assert notifier.due() is None and not notifier.pending
+    # Sans accusé : abandonnée après TRIES envois
+    notifier.add(3, "x")
+    for i in range(presence.Notifier.TRIES):
+        now[0] += 1.0
+        assert notifier.due() is not None
+    now[0] += 1.0
+    assert notifier.due() is None
+    # File bornée : les plus anciennes tombent
+    for i in range(presence.Notifier.QUEUE + 3):
+        notifier.add(1, str(i))
+    assert len(notifier.pending) == presence.Notifier.QUEUE
+
+
+class _Wifi:
+    def __init__(self):
+        self.state = {"mode": "client", "reseau": "Box", "signal": 70}
+
+    def status(self):
+        return self.state
+
+
+class _Audio:
+    def __init__(self):
+        self.on = False
+
+    def status(self):
+        return {"connecte": self.on, "nom": "AirPods"}
+
+
+def test_watcher_state_and_notifications():
+    wifi, audio, sent = _Wifi(), _Audio(), []
+    watcher = presence.ModuleWatcher(wifi=wifi, audio=audio, notify=lambda k, t: sent.append((k, t)))
+    watcher.refresh_slow()
+    flags, signal, peer = watcher.state()
+    assert flags == F_WIFI and signal == 70 and peer == "" and sent == []
+    audio.on = True
+    wifi.state = {"mode": "aucun"}
+    watcher.refresh_slow()
+    flags, _, _ = watcher.state()
+    assert flags == F_HEADSET
+    assert sent == [(N_WIFI_LOST, "Wi-Fi perdu : Box"), (N_HEADSET, "Casque connecté : AirPods")]

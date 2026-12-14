@@ -1,6 +1,7 @@
 #include "labo_controller.h"
 #include <apps/shared/link/module_info.h>
 #include <apps/shared/link/presence.h>
+#include <apps/shared/link/notifications.h>
 #include "session.h"
 #include "../apps_container.h"
 #include "../wireless/wireless_controller.h"
@@ -23,11 +24,13 @@ static const struct {
   {Ion::Events::Nine, '9'},
 };
 
-LaboController::LaboController(Responder * parentResponder, Lockout * lockout, Menu * menu, bool openMenu) :
+LaboController::LaboController(Responder * parentResponder, Link::Session * session, Lockout * lockout, Menu * menu, bool openMenu) :
   ViewController(parentResponder),
   Timer(1),
   m_screen(),
   m_pad(),
+  m_session(session),
+  m_noticeSerial(0),
   m_lockout(lockout),
   m_menu(menu),
   m_view(&m_screen),
@@ -36,6 +39,7 @@ LaboController::LaboController(Responder * parentResponder, Lockout * lockout, M
   m_screen.mode = openMenu ? HomeMode() : Screen::Mode::Code;
   m_screen.noModuleRow = 0;
   m_screen.phase = 0;
+  m_screen.noticeRow = 0;
   m_screen.info = Screen::Info::None;
   m_screen.pad = &m_pad;
   m_screen.menu = m_menu;
@@ -64,6 +68,7 @@ Screen::Mode LaboController::HomeMode() {
 
 void LaboController::setMode(Screen::Mode mode) {
   m_screen.mode = mode;
+  SetUnlocked(mode != Screen::Mode::Code);
   if (mode == Screen::Mode::Diagnostic) {
     updateDiagnostic(false);
   }
@@ -72,6 +77,10 @@ void LaboController::setMode(Screen::Mode mode) {
 
 bool LaboController::handleEvent(Ion::Events::Event event) {
   m_screen.now = Ion::Timing::millis();
+  if (event == Ion::Events::LinkData) {
+    updateLink();
+    return true;
+  }
   switch (m_screen.mode) {
     case Screen::Mode::Code:
       return handleCodeEvent(event);
@@ -91,6 +100,8 @@ bool LaboController::handleEvent(Ion::Events::Event event) {
       return false;
     case Screen::Mode::NoModule:
       return handleNoModuleEvent(event);
+    case Screen::Mode::Notices:
+      return handleNoticesEvent(event);
     case Screen::Mode::FlashCable:
       /* Câble branché : événement USBPlug (pas la minuterie, dont la boucle
        * suivrait encore ce contrôleur détruit par le changement d'app) */
@@ -189,6 +200,54 @@ bool LaboController::handleNoModuleEvent(Ion::Events::Event event) {
   return false;                  // Retour, Home : l'Accueil
 }
 
+bool LaboController::handleNoticesEvent(Ion::Events::Event event) {
+  if (event == Ion::Events::Up || event == Ion::Events::Down) {
+    int row = m_screen.noticeRow + (event == Ion::Events::Down ? 1 : -1);
+    if (row >= 0 && row < Link::NoticeCount()) {
+      m_screen.noticeRow = row;
+      m_view.reloadNotices();
+    }
+    return true;
+  }
+  if (event == Ion::Events::OK || event == Ion::Events::EXE) {
+    openNotice(m_screen.noticeRow);
+    return true;
+  }
+  if (event == Ion::Events::Back) {
+    setMode(HomeMode());
+    return true;
+  }
+  return false;
+}
+
+void LaboController::openNotice(int index) {
+  if (index < Link::NoticeCount()) {
+    AppsContainer::sharedAppsContainer()->openNotice(index);
+  }
+}
+
+/* Liaison du menu : seulement avec le câble (sans lui, rien à attendre).
+ * Les messages du canal 2 ne sont pas pour le menu : jetés ; MODULE et
+ * NOTIFY sont traités par la session elle-même. */
+void LaboController::updateLink() {
+  if (m_screen.mode == Screen::Mode::FlashCable || m_screen.mode == Screen::Mode::Code || !Link::CablePlugged()) {
+    return;
+  }
+  m_session->update(m_screen.now);
+  uint8_t port;
+  uint8_t buffer[64];
+  size_t length;
+  while (m_session->receiveNormal(&port, buffer, sizeof(buffer), &length)) {
+  }
+  if (m_screen.mode == Screen::Mode::Notices && Link::NoticeSerial() != m_noticeSerial) {
+    m_noticeSerial = Link::NoticeSerial();
+    if (m_screen.noticeRow >= Link::NoticeCount()) {
+      m_screen.noticeRow = 0;
+    }
+    m_view.reloadNotices();
+  }
+}
+
 bool LaboController::handleMenuEvent(Ion::Events::Event event) {
   if (event == Ion::Events::USBPlug) {
     if (!Link::CablePlugged()) {
@@ -254,10 +313,18 @@ void LaboController::open(Entry entry) {
     case Entry::Hide:
       setMode(Screen::Mode::ConfirmHide);
       return;
+    case Entry::Notices:
+      m_screen.noticeRow = 0;
+      m_noticeSerial = Link::NoticeSerial();
+      setMode(Screen::Mode::Notices);
+      return;
     case Entry::Flash:
       /* Câble branché : mode mise à jour tout de suite (le conteneur ferme le
        * Labo, ce contrôleur n'existe plus au retour). Sinon, on attend le
        * câble (événement USBPlug). */
+      // La liaison du menu se ferme d'abord : le mode DFU a besoin de l'USB
+      m_session->close();
+      Ion::USB::Link::stop();
       if (!AppsContainer::sharedAppsContainer()->enterFlashMode()) {
         setMode(Screen::Mode::FlashCable);
       }
@@ -368,6 +435,7 @@ void LaboController::updateDiagnostic(bool redraw) {
 
 bool LaboController::fire() {
   m_screen.now = Ion::Timing::millis();
+  updateLink();
   if (m_screen.mode == Screen::Mode::Code) {
     // Le dernier chiffre se masque
     if (m_revealing && !m_pad.revealing(m_screen.now)) {

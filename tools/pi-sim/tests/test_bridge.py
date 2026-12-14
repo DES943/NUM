@@ -217,3 +217,27 @@ def test_two_modules_over_bluetooth(pair):
     pair.b.calc.files.files["bt.py"] = script
     assert pair.b.calc.session.send_chat("/envoyer bt.py")
     pair.until(lambda: pair.a.calc.files.files.get("bt.py") == script)
+
+
+def test_message_kept_and_announced_while_discussion_is_closed(pair):
+    """B a quitté Discussion (Fichiers ouverte) : le message de A est gardé
+    par le pont, annoncé à B par une notification, puis remis quand
+    Discussion se rouvre."""
+    from pisim.presence import N_MESSAGE
+    _link_with_code(pair)
+    hello = pair.b.calc.session.local_hello
+    hello.name = "NUM Fichiers"
+    pair.b.calc._drop()
+    pair.until(lambda: not pair.b.relay.calc_up)
+    pair.b.calc.connect()
+    pair.until(lambda: pair.b.relay._calc_hello is not None and pair.b.relay._calc_hello.name == "NUM Fichiers")
+    assert pair.a.calc.session.send_chat("Tu es là ?")
+    pair.until(lambda: (N_MESSAGE, "NUM-AAAA : Tu es là ?") in pair.b.calc.session.notices)
+    pair.until(lambda: any("message gardé" in t for t in pair.a.calc.chat))
+    assert "Tu es là ?" not in pair.b.calc.chat
+    hello.name = "NUM"
+    pair.b.calc._drop()
+    pair.until(lambda: not pair.b.relay.calc_up)
+    pair.b.calc.connect()
+    pair.until(lambda: "Tu es là ?" in pair.b.calc.chat)
+    assert not pair.bridge.mailbox

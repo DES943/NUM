@@ -4,6 +4,7 @@
 #include <escher.h>
 #include "labo_view.h"
 #include "logic.h"
+#include <apps/shared/link/session.h>
 
 namespace Labo {
 
@@ -13,7 +14,7 @@ namespace Labo {
  * met le Diagnostic à jour. */
 class LaboController : public ViewController, public Timer {
 public:
-  LaboController(Responder * parentResponder, Lockout * lockout, Menu * menu, bool openMenu);
+  LaboController(Responder * parentResponder, Link::Session * session, Lockout * lockout, Menu * menu, bool openMenu);
   View * view() override { return &m_view; }
   bool handleEvent(Ion::Events::Event event) override;
   void viewWillAppear() override;
@@ -30,9 +31,14 @@ private:
   // Menu si le module (câble USB) est branché, sinon l'écran « non branché »
   static Screen::Mode HomeMode();
   bool handleNoModuleEvent(Ion::Events::Event event);
+  bool handleNoticesEvent(Ion::Events::Event event);
+  void updateLink();
+  void openNotice(int index);
 
   Screen m_screen;
   CodePad m_pad;
+  Link::Session * m_session;
+  uint32_t m_noticeSerial;
   Lockout * m_lockout;
   Menu * m_menu;
   LaboView m_view;

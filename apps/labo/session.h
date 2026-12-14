@@ -20,6 +20,12 @@ void Deactivate();
 void RequestMenuOnNextOpen();
 bool TakeMenuRequest();
 
+/* Code du Labo accepté pour cette ouverture : la barre du haut ne montre
+ * les icônes du module et les notifications qu'après (rien sur l'écran du
+ * code, par discrétion). Posé par le Labo, lu par le conteneur. */
+void SetUnlocked(bool unlocked);
+bool Unlocked();
+
 // Correspondance avec le descripteur d'escher (apps/labo/logic.h)
 bool ShownOnHome(::App::Descriptor * descriptor);
 bool OpenableByShortcut(::App::Descriptor * descriptor);

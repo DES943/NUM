@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 from . import secure
 from .frame import LARGE_MTU, Channel, Decoder, Frame, Type, encode
-from .session import CAP_PAIRING_NOTICE, ROLE_CALCULATOR, Hello
+from .session import CAP_MODULE, CAP_NOTIFY, CAP_PAIRING_NOTICE, ROLE_CALCULATOR, Hello
 
 SERVICE_TYPE = "_numlink._tcp.local."
 DEFAULT_PORT = 5560
@@ -680,6 +680,15 @@ class RelayLink:
         self.relayed_fast = 0
         self.extra = []                     # à fermer avec le relais (ble.BluetoothSwitch)
         self.services = []                  # servis à chaque poll (wifi_service.WirelessService et son pont)
+        # Notifications (NOTIFY) et état du module (MODULE) : envoyés par le
+        # relais lui-même, même quand un pair tient la session de la calculatrice
+        from .presence import Notifier
+        self.notifier = Notifier()
+        self.module_info = None             # fonction qui rend le MODULE à jour
+        self._module_sent = None
+        self._module_acked = None
+        self._module_due = 0.0
+        self._module_tries = 0
 
     # --- Côté liaison enveloppée (elle croit parler à une session) ---
 
@@ -692,8 +701,14 @@ class RelayLink:
         self._fast_ready = function
         self.local.fast_ready = function
 
+    def notify(self, kind: int, text: str) -> None:
+        """Notification pour le Labo de la calculatrice (presence.N_…)."""
+        self.notifier.add(kind, text)
+        self.log(f"notification : {text}")
+
     def feed(self, data: bytes) -> None:
-        if self._calc_hello is None or self._notice is not None:
+        if (self._calc_hello is None or self._notice is not None or self.notifier.pending
+                or self._module_sent is not None):
             self._observe_calculator(data)
         if self._relaying:
             self._to_peer(data)
@@ -733,6 +748,7 @@ class RelayLink:
         self.calc_up = True
         self._calc_decoder = Decoder(LARGE_MTU)
         self._calc_hello = None
+        self._module_sent = self._module_acked = None
         self._withdraw_offer()
         # Le HELLO local identifie l'application avant tout transfert au pair.
         self.local.link_opened()
@@ -827,6 +843,8 @@ class RelayLink:
             self._attach(connection)
         self._collect_pairings()
         self._send_pairing_notice()
+        self._send_notices()
+        self._refresh_module()
         peer = self.peer
         if peer is None:
             return
@@ -938,6 +956,10 @@ class RelayLink:
                     continue
                 if hello.role == ROLE_CALCULATOR:
                     self._calc_hello = hello
+            if frame.type == Type.NOTIFY_ACK:
+                self.notifier.acked(frame.payload)
+            if frame.type == Type.MODULE_ACK and self._module_sent is not None:
+                self._module_acked, self._module_sent = self._module_sent, None
             if frame.type == Type.PAIRING_NOTICE_ACK and self._notice is not None:
                 if frame.payload == self._notice.payload[:4]:
                     self._mark_notice_shown(self._notice.request, self._notice.result)
@@ -947,6 +969,31 @@ class RelayLink:
         request.shown = True
         if result and request in self._pairings:
             self._pairings.remove(request)
+
+    def _send_notices(self) -> None:
+        hello = self._calc_hello
+        if not self.calc_up or hello is None or not (hello.capabilities & CAP_NOTIFY):
+            return
+        payload = self.notifier.due()
+        if payload is not None:
+            self.inner.send(encode(Frame(Channel.CONTROL, Type.NOTIFY, payload=payload)))
+
+    def _refresh_module(self) -> None:
+        """MODULE renvoyé à chaque changement d'état (Wi-Fi, pair, casque…),
+        jusqu'à son accusé, 5 fois au plus par état."""
+        hello = self._calc_hello
+        if self.module_info is None or not self.calc_up or hello is None or not (hello.capabilities & CAP_MODULE):
+            return
+        payload = self.module_info()
+        if payload is None or payload == self._module_acked:
+            return
+        now = time.monotonic()
+        if payload != self._module_sent:
+            self._module_sent, self._module_tries, self._module_due = payload, 0, 0.0
+        if now >= self._module_due and self._module_tries < 5:
+            self.inner.send(encode(Frame(Channel.CONTROL, Type.MODULE, payload=payload)))
+            self._module_tries += 1
+            self._module_due = now + 1.0
 
     def _send_pairing_notice(self) -> None:
         hello = self._calc_hello

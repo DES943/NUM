@@ -25,14 +25,18 @@ MODULE_VERSION = 2
 UNKNOWN_SIGNAL = 255
 
 
-def module_payload(name: str = "", flags: int = 0, signal: int = None) -> bytes:
+def module_payload(name: str = "", flags: int = 0, signal: int = None, peer: str = "") -> bytes:
     """MODULE v2 : version (2), drapeaux de connexion, signal Wi-Fi en %
-    (255 : inconnu), puis le nom (UTF-8, 16 octets au plus) et \0. Plus
-    d'heure : le Pi Zero 2 W n'a pas d'horloge temps réel (docs/pi.md)."""
+    (255 : inconnu), le nom (UTF-8, 16 octets au plus) et \0, puis celui
+    du pair relié (24 octets au plus) et \0 s'il y en a un. Plus d'heure :
+    le Pi Zero 2 W n'a pas d'horloge temps réel (docs/pi.md)."""
     # 16 octets au plus ; un caractère coupé en deux est retiré
     encoded = (name or "").encode("utf-8")[:16].decode("utf-8", "ignore").encode("utf-8")
     level = UNKNOWN_SIGNAL if signal is None else max(0, min(100, int(signal)))
-    return bytes([MODULE_VERSION, flags & 0xFF, level]) + encoded + b"\0"
+    payload = bytes([MODULE_VERSION, flags & 0xFF, level]) + encoded + b"\0"
+    if peer:
+        payload += peer.encode("utf-8")[:24].decode("utf-8", "ignore").encode("utf-8") + b"\0"
+    return payload
 
 
 def _read(root: str, path: str):

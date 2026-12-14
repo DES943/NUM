@@ -483,3 +483,23 @@ def test_idle_peer_leaves_the_calculator_to_the_pi(setup):
     setup.until(lambda: setup.mac_session.connected)
     assert setup.relay.lent_to == "Mac-test"
     assert any("session cédée à « Mac-test »" in str(line) for line in setup.log[mark:])
+
+
+def test_relay_sends_notifications_and_module_changes(setup):
+    """NOTIFY renvoyé jusqu'à l'accusé ; MODULE renvoyé à chaque changement
+    d'état, même sans que la session locale ne le demande."""
+    from pisim import pi_status, presence
+    state = {"flags": 0}
+    setup.relay.module_info = lambda: pi_status.module_payload("NUM-test", state["flags"], None)
+    setup.until(lambda: setup.pi_session.connected)
+    setup.until(lambda: setup.calc.session.modules)
+    setup.relay.notify(presence.N_PEER_JOINED, "Mac-test est relié")
+    setup.until(lambda: setup.calc.session.notices == [(presence.N_PEER_JOINED, "Mac-test est relié")])
+    setup.until(lambda: not setup.relay.notifier.pending)          # accusé vu par le relais
+    state["flags"] = presence.F_PEER | presence.F_WIFI
+    setup.until(lambda: setup.calc.session.modules[-1][1] == presence.F_PEER | presence.F_WIFI)
+    count = len(setup.calc.session.modules)
+    for _ in range(50):                                            # accusé : plus de renvoi
+        setup.pump()
+        time.sleep(0.002)
+    assert len(setup.calc.session.modules) == count

@@ -1,5 +1,7 @@
 #include "session.h"
 #include "module_info.h"
+#include "notifications.h"
+#include "presence.h"
 #include <string.h>
 
 namespace Link {
@@ -82,6 +84,7 @@ void Session::resetState() {
   m_lastRx = m_now;
   m_lastPing = m_now;
   m_connected = false;
+  SetSessionConnected(false);
   m_mtu = k_mtu;
   m_remoteCapabilities = 0;
   m_normalTx.clear();
@@ -254,6 +257,7 @@ void Session::handleControl(const Frame & frame) {
       m_reliableWindowSize = remoteWindow < 1 ? 1 : (remoteWindow < k_reliableWindow ? remoteWindow : k_reliableWindow);
       m_reliableCredit = static_cast<uint8_t>(m_reliableWindowSize);
       m_connected = true;
+      SetSessionConnected(true);
       return;
     }
     case Type::Ping:
@@ -271,9 +275,19 @@ void Session::handleControl(const Frame & frame) {
       }
       return;
     case Type::Module:
-      // Heure et nom du Pi : horloge réglée, nom gardé pour À propos
+      // Nom et état du Pi : gardés pour À propos, le Labo et la barre du haut
       if (m_connected && ApplyModuleMessage(frame.payload, frame.length)) {
         sendControl(Type::ModuleAck);
+      }
+      return;
+    case Type::Notify:
+      /* Notification du module : gardée (bandeau du Labo), puis accusée,
+       * même si c'est un renvoi déjà vu */
+      if (m_connected && frame.length > k_noticeIdSize) {
+        PostNotice(frame.payload, frame.payload[k_noticeIdSize],
+                   reinterpret_cast<const char *>(frame.payload + k_noticeIdSize + 1),
+                   frame.length - k_noticeIdSize - 1, m_now);
+        sendControl(Type::NotifyAck, frame.payload, k_noticeIdSize);
       }
       return;
     case Type::Reset:
@@ -345,7 +359,7 @@ uint16_t Session::helloPayload(uint8_t * buffer) const {
   // MTU de réception (§4) : on n'émet jamais plus de k_mtu (m_mtu)
   buffer[2] = k_rxMtu & 0xFF;
   buffer[3] = k_rxMtu >> 8;
-  uint16_t capabilities = k_capabilityFiles | k_capabilityChat | k_capabilityModule;
+  uint16_t capabilities = k_capabilityFiles | k_capabilityChat | k_capabilityModule | k_capabilityNotify;
   if (m_pairingHandler != nullptr) {
     capabilities |= k_capabilityPairingNotice;
   }

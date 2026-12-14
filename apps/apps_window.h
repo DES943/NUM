@@ -15,6 +15,7 @@ public:
   void reloadTitleBarView();
   bool updateAlphaLock();
   void hideTitleBarView(bool hide);
+  bool setNumStatus(const NumStatus & status) { return m_titleBarView.setNumStatus(status); }
 private:
   int numberOfSubviews() const override;
   void layoutSubviews(bool force = false) override;

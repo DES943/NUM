@@ -2,6 +2,8 @@
 #define LABO_APP_H
 
 #include <escher.h>
+#include <apps/shared/link/platform_link.h>
+#include <apps/shared/link/session.h>
 #include "labo_controller.h"
 #include "logic.h"
 
@@ -33,8 +35,13 @@ public:
     Lockout m_lockout;
     Menu m_menu;
   };
+  ~App() { m_session.close(); }
 private:
   App(Snapshot * snapshot);
+  /* Liaison du menu : état du module (icônes de la barre du haut) et
+   * notifications aussi dans le menu ; elle ne s'ouvre qu'avec le câble */
+  Link::PlatformLink m_link;
+  Link::Session m_session;
   LaboController m_controller;
 };
 

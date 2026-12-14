@@ -61,4 +61,14 @@ bool OpenableByShortcut(::App::Descriptor * descriptor) {
   return Labo::OpenableByShortcut(VisibilityOf(descriptor), IsActivated());
 }
 
+static bool s_unlocked;   // .bss, sans constructeur
+
+void SetUnlocked(bool unlocked) {
+  s_unlocked = unlocked;
+}
+
+bool Unlocked() {
+  return s_unlocked;
+}
+
 }

@@ -16,19 +16,34 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from pisim.frame import Channel, Frame, Type  # noqa: E402
-from pisim.session import CAP_PAIRING_NOTICE, PORT_CHAT, ROLE_CALCULATOR, Hello, Session  # noqa: E402
+from pisim.session import CAP_MODULE, CAP_NOTIFY, CAP_PAIRING_NOTICE, PORT_CHAT, ROLE_CALCULATOR, Hello, Session  # noqa: E402
 from fake_files import FakeFileServer  # noqa: E402
 
 
 class DiscussionSession(Session):
     def __init__(self, send, close, log, show_notice):
         hello = Hello(role=ROLE_CALCULATOR, name="NUM")
-        hello.capabilities |= CAP_PAIRING_NOTICE
+        hello.capabilities |= CAP_PAIRING_NOTICE | CAP_MODULE | CAP_NOTIFY
         super().__init__(send, close, log=log, hello=hello)
         self.show_notice = show_notice
         self.last_notice = None
+        self.notices = []           # (genre, texte) des NOTIFY reçus, sans les renvois
+        self.modules = []           # MODULE reçus (octets)
 
     def _handle_control(self, frame):
+        if frame.type == Type.NOTIFY:
+            # Comme la calculatrice : gardée une fois, accusée à chaque fois
+            if self.connected and len(frame.payload) > 4:
+                entry = (frame.payload[4], frame.payload[5:].decode("utf-8", "replace"))
+                if not self.notices or self.notices[-1] != entry:
+                    self.notices.append(entry)
+                self._send(Frame(Channel.CONTROL, Type.NOTIFY_ACK, payload=frame.payload[:4]))
+            return
+        if frame.type == Type.MODULE:
+            if self.connected:
+                self.modules.append(bytes(frame.payload))
+                self._send(Frame(Channel.CONTROL, Type.MODULE_ACK))
+            return
         if frame.type != Type.PAIRING_NOTICE:
             super()._handle_control(frame)
         elif self.connected and self.local_hello.capabilities & CAP_PAIRING_NOTICE:

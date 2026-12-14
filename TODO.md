@@ -68,6 +68,17 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] **`num bluetooth arret` coupait seulement au prochain démarrage** — fait : adaptateur éteint tout de suite et au démarrage, gardé par install-pi.sh.
 - [ ] **Son des vidéos en Bluetooth** (10) — étude de faisabilité faite (voir le compte rendu), code pas commencé : à décider.
 
+### P15 — Retours des essais réels de 79d142584 (14 décembre 2026)
+- [x] **Son des vidéos en Bluetooth** (1, 2) — fait, testé avec la radio simulée : `num audio`, agent qui n'accepte que le casque demandé, trust, reconnexion, bluealsa à la demande, piste audio du .mp4 et du .numv, synchro avec le Delay BlueZ + décalage. À tester avec les AirPods.
+- [x] **Casque côté calculatrice** (3) — fait, à reflasher : Connexions > Casque audio, volume sur + et −, muet sur 0, Vidéo > Réglages > Son.
+- [x] **Mesure du son** (4) — outils faits (`pisim audio mire`, charge du son comptée) ; mesure à faire sur le Pi (`docs/sans-fil.md` §5.3).
+- [x] **Labo sans le Pi** (5) — fait, à reflasher : « Module NUM non branché », seuls Flash et Diagnostic.
+- [x] **Refonte des connexions** (6) — fait, à reflasher : un seul écran Connexions (état en haut, actions dessous), icônes.
+- [x] **Écrans d'attente** (7) — fait, à reflasher : plus aucune ligne de commande ; Pong joue contre le module tout seul.
+- [x] **Notifications** (8) — fait, à reflasher : bandeau de 4 s dans la barre du haut, Labo > Outils > Notifications, **Maj + OK** ouvre l'app de la dernière (Maj + OK ne sert ailleurs qu'à la boîte à outils, hors Labo). Le refus/acceptation d'un appairage arrive avec la partie C.
+- [x] **Icônes de connexion** (9) — fait, à reflasher : à côté de la batterie, dans le Labo et ses apps seulement (le Labo reste discret ailleurs).
+- [x] **Heure du Pi supprimée** (24) — fait, à reflasher.
+
 ### P10 — À faire plus tard (retours de tests de 688549e57)
 - [x] **YUV 320x240 sur la calculatrice** (3) — fait (13 décembre 2026, voir « Améliorations de performances » plus bas), à mesurer sur la calculatrice. Avant : décodage à ramener sous 15 ms par image (mesuré 17,4 à 26,5 ms ; 320x240-16bits : 3,0 ms).
   - Cause probable trouvée dans `epsilon.A.elf` : le Makefile compile en `-ffreestanding`, donc GCC n'écrit jamais `memcpy` en ligne, et le `memcpy` de liba copie octet par octet. `put2` (`apps/video/stream.cpp`) appelait donc `memcpy` pour chaque paire de pixels : 38 400 appels par image 320x240, plus des registres sauvés sur la pile. LZ4 (`ion/src/external/lz4/lz4.c`) l'appelait 11 fois dans sa boucle (copies de 8 octets), et le doublement des lignes ×2 copiait 640 octets octet par octet.

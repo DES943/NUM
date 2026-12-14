@@ -207,6 +207,18 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         service = WirelessService(session, relay, store, wifi=wifi, log=_log, bluetooth=bluetooth, power=power,
                                   audio=headsets)
         relay.services.append(service)
+        # État du module (icônes du Labo) et notifications des changements
+        from . import presence
+        watcher = presence.ModuleWatcher(wifi=wifi, audio=headsets, relay=relay, bluetooth=bluetooth,
+                                         service=service, notify=relay.notify)
+        watcher.start()
+        relay.extra.append(watcher)
+
+        def module_info():
+            flags, signal, peer = watcher.state()
+            return pi_status.module_payload(module_name[0], flags, signal, peer)
+        session.module_info = module_info
+        relay.module_info = module_info
         if getattr(args, "relier", None):
             _start_bridge(service, args)
     if kind == "tcp":

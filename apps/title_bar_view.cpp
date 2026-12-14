@@ -40,7 +40,18 @@ bool TitleBarView::setShiftAlphaLockStatus(Ion::Events::ShiftAlphaStatus status)
 }
 
 int TitleBarView::numberOfSubviews() const {
-  return 4;
+  return 5;
+}
+
+bool TitleBarView::setNumStatus(const NumStatus & status) {
+  bool hadBanner = m_numStatusView.hasBanner();
+  KDCoordinate width = m_numStatusView.iconsWidth();
+  bool changed = m_numStatusView.setStatus(status);
+  if (changed && (hadBanner != m_numStatusView.hasBanner() || width != m_numStatusView.iconsWidth())) {
+    layoutSubviews();
+    markRectAsDirty(bounds());
+  }
+  return changed;
 }
 
 View * TitleBarView::subviewAtIndex(int index) {
@@ -52,6 +63,9 @@ View * TitleBarView::subviewAtIndex(int index) {
   }
   if (index == 2) {
     return &m_shiftAlphaLockView;
+  }
+  if (index == 4) {
+    return &m_numStatusView;    // après le titre : le bandeau le recouvre
   }
   return &m_batteryView;
 }
@@ -67,7 +81,21 @@ void TitleBarView::layoutSubviews(bool force) {
   KDSize batterySize = m_batteryView.minimalSizeForOptimalDisplay();
   m_batteryView.setFrame(KDRect(bounds().width() - batterySize.width() - Metric::TitleBarExternHorizontalMargin, (bounds().height()- batterySize.height())/2, batterySize), force);
   KDSize shiftAlphaLockSize = m_shiftAlphaLockView.minimalSizeForOptimalDisplay();
-  m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
+  KDCoordinate alphaLeft = bounds().width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width();
+  m_shiftAlphaLockView.setFrame(KDRect(alphaLeft, (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);
+  /* NUM : icônes du module à gauche de shift/alpha ; avec un bandeau, la
+   * vue couvre aussi le titre et les préférences (cachés) */
+  KDCoordinate right = alphaLeft - 2;
+  if (m_numStatusView.hasBanner()) {
+    // Le bandeau prend aussi la place des préférences (sym/deg), cachées
+    KDCoordinate left = Metric::TitleBarExternHorizontalMargin;
+    m_titleView.setFrame(KDRectZero, force);
+    m_preferenceView.setFrame(KDRectZero, force);
+    m_numStatusView.setFrame(KDRect(left, 0, right - left, bounds().height()), force);
+  } else {
+    KDCoordinate width = m_numStatusView.iconsWidth();
+    m_numStatusView.setFrame(KDRect(right - width, 0, width, bounds().height()), force);
+  }
 }
 
 void TitleBarView::refreshPreferences() {

@@ -32,6 +32,9 @@ HELP_COMMAND = "/aide"
 CHAT_MAX = 255
 
 
+MAILBOX_SIZE = 16          # messages gardés pour Discussion fermée
+DISCUSSION_NAME = "NUM"    # HELLO de Discussion (wireless.DISCUSSION_NAME)
+
 class LocalPeer:
     """Pair « sans réseau » : ce que RelayLink attend d'une PeerConnection,
     branché sur des files en mémoire. L'autre bout est LocalClientLink."""
@@ -178,6 +181,9 @@ class Bridge:
         self.remote = Side("l'autre calculatrice", remote_session, self.remote_link)
         self.local = Side("cette calculatrice", local_session, self.local_link)
         self.pong_host = None
+        # Messages de l'autre module arrivés pendant que Discussion était
+        # fermée ici : gardés, annoncés (notification), remis à l'ouverture
+        self.mailbox = deque(maxlen=MAILBOX_SIZE)
         relay.server.ready.put(self.peer)       # le relais confie la calculatrice au pont
         self._log("pont : en route vers l'autre module")
 
@@ -232,6 +238,20 @@ class Bridge:
         for side, other in ((self.local, self.remote), (self.remote, self.local)):
             self._forward_normal(side, other)
             self._forward_fast(side, other)
+        self._deliver_mailbox()
+
+    def _discussion_open(self) -> bool:
+        """Discussion est l'app ouverte sur cette calculatrice (pas Fichiers
+        ni Pong, qui ne lisent pas le chat)."""
+        hello = getattr(self.relay, "_calc_hello", None)
+        return self.local.ready and (hello is None or hello.name == DISCUSSION_NAME)
+
+    def _deliver_mailbox(self) -> None:
+        while self.mailbox and self._discussion_open():
+            if not self.local.session.send_normal(PORT_CHAT, self.mailbox[0]):
+                return                       # file pleine : au prochain tour
+            self.mailbox.popleft()
+            self.forwarded["chat"] += 1
 
     def _forward_normal(self, side: Side, other: Side) -> None:
         while (message := side.session.receive_normal()) is not None:
@@ -243,9 +263,17 @@ class Bridge:
                 self._send_file(side, other, text[len(SEND_COMMAND):].strip())
             elif text.lower() == HELP_COMMAND:
                 side.session.send_chat("[module] /envoyer NOM.py : copie ce script vers l'autre calculatrice")
-            elif other.ready:
+            elif other.ready and not (other is self.local and (self.mailbox or not self._discussion_open())):
                 other.session.send_normal(PORT_CHAT, data)
                 self.forwarded["chat"] += 1
+            elif other is self.local:
+                # Discussion fermée ici : gardé, et le Labo le signale
+                self.mailbox.append(data)
+                notify = getattr(self.relay, "notify", None)
+                if notify is not None:
+                    from .presence import N_MESSAGE
+                    notify(N_MESSAGE, f"{self.peer_name or 'Module'} : {text}")
+                side.session.send_chat("[module] message gardé : il s'affichera quand Discussion s'ouvrira")
             else:
                 side.session.send_chat("[module] l'autre calculatrice n'a pas Discussion ouverte")
 

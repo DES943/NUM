@@ -50,8 +50,10 @@ enum class Type : uint8_t {
   Bye = 0x16,
   PairingNotice = 0x17,
   PairingNoticeAck = 0x18,
-  Module = 0x19,          // NUM : heure et nom du module (Pi → calculatrice)
-  ModuleAck = 0x1A
+  Module = 0x19,          // NUM : nom et état du module (Pi → calculatrice)
+  ModuleAck = 0x1A,
+  Notify = 0x1B,          // NUM : notification du module (Pi → calculatrice)
+  NotifyAck = 0x1C
 };
 
 struct Frame {

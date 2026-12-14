@@ -4,6 +4,7 @@
 #include <escher.h>
 #include "battery_view.h"
 #include "shift_alpha_lock_view.h"
+#include "num_status_view.h"
 #include <apps/i18n.h>
 
 class TitleBarView : public View {
@@ -17,6 +18,7 @@ public:
   bool setShiftAlphaLockStatus(Ion::Events::ShiftAlphaStatus status);
   void refreshPreferences();
   void reload();
+  bool setNumStatus(const NumStatus & status);
 private:
   constexpr static KDCoordinate k_alphaRightMargin = 5;
   int numberOfSubviews() const override;
@@ -26,6 +28,7 @@ private:
   BatteryView m_batteryView;
   ShiftAlphaLockView m_shiftAlphaLockView;
   BufferTextView m_preferenceView;
+  NumStatusView m_numStatusView;
 };
 
 #endif

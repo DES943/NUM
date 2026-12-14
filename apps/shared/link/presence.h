@@ -10,6 +10,11 @@ namespace Link {
  * d'environnement NUM_USB_BRANCHE=0. */
 bool CablePlugged();
 
+/* Une session NUM Link est en cours avec le module (posé par Link::Session,
+ * lu par la barre du haut) */
+void SetSessionConnected(bool connected);
+bool SessionConnected();
+
 }
 
 #endif

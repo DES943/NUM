@@ -13,6 +13,7 @@
 namespace Link {
 
 constexpr size_t k_moduleNameSize = 17;     // NUM-xxxx, 16 octets + \0
+constexpr size_t k_modulePeerSize = 25;     // nom du pair, 24 octets + \0
 constexpr uint8_t k_moduleVersion = 2;      // version, drapeaux, signal, nom
 constexpr size_t k_moduleHeaderSize = 3;
 constexpr size_t k_moduleLegacyHeaderSize = 8;   // ancien pi-sim : heure (ignorée), puis le nom
@@ -35,7 +36,8 @@ struct ModuleState {
 /* Pur (test/link.cpp). false si le message est trop court ; name reçoit le
  * nom (vide si absent), coupé sans casser un caractère UTF-8. Un ancien
  * MODULE (heure, puis nom) donne son nom et un état vide. */
-bool ParseModuleMessage(const uint8_t * data, size_t length, ModuleState * state, char * name, size_t nameSize);
+bool ParseModuleMessage(const uint8_t * data, size_t length, ModuleState * state, char * name, size_t nameSize,
+                        char * peer = nullptr, size_t peerSize = 0);
 
 /* Applique un MODULE reçu : nom gardé s'il n'est pas vide, état remplacé.
  * false si le message est invalide. */
@@ -43,6 +45,9 @@ bool ApplyModuleMessage(const uint8_t * data, size_t length);
 
 // Dernier nom reçu ("" si aucun depuis le reset)
 const char * ModuleName();
+/* Nom du pair relié au module (2e chaîne de MODULE, « NUM-061C »,
+ * « Mac de Martin »), "" s'il n'y en a pas */
+const char * ModulePeerName();
 // Dernier état reçu ; valid : au moins un MODULE depuis le reset
 ModuleState LastModuleState();
 bool ModuleStateReceived();
