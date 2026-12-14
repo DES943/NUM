@@ -664,9 +664,21 @@ def run_scan(args) -> int:
     return 0 if found else 1
 
 
+def pi_store_label(is_pi=None, system=None) -> str:
+    """Point 29 : sur un vrai Pi, « ce Pi » ; ailleurs, l'identité de Pi
+    est celle du Pi virtuel (pisim tcp --sans-fil, Pi simulé)."""
+    if is_pi is None:
+        is_pi = _is_local_pi()
+    if is_pi:
+        return "ce Pi"
+    import platform
+    machine = {"Darwin": "ce Mac", "Windows": "ce PC"}.get(system or platform.system(), "cet ordinateur")
+    return f"Pi virtuel de {machine}"
+
+
 def run_wireless_admin(args) -> int:
     from . import wireless
-    stores = [(label, path) for label, path in (("ce Pi", wireless.config_path(wireless.PI_APP)),
+    stores = [(label, path) for label, path in ((pi_store_label(), wireless.config_path(wireless.PI_APP)),
                                                 ("ce poste", wireless.config_path(wireless.CLIENT_APP)))
               if os.path.exists(path)]
     if not stores:

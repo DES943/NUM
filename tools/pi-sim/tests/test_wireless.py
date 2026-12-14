@@ -563,3 +563,12 @@ def test_bench_asks_the_pi_access_point(setup):
         stop.set()
         thread.join()
     assert "inconnu" in bench.wifi_line(None, None)
+
+
+def test_pi_store_label_names_the_virtual_pi():
+    """Point 29 : sur le Mac, l'identité de Pi est celle du Pi virtuel."""
+    from pisim.__main__ import pi_store_label
+    assert pi_store_label(is_pi=True) == "ce Pi"
+    assert pi_store_label(is_pi=False, system="Darwin") == "Pi virtuel de ce Mac"
+    assert pi_store_label(is_pi=False, system="Windows") == "Pi virtuel de ce PC"
+    assert pi_store_label(is_pi=False, system="Linux") == "Pi virtuel de cet ordinateur"
