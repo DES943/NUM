@@ -5,6 +5,7 @@ dans la boucle principale.
 """
 
 import select
+import time
 import socket
 
 DEFAULT_HOST = "127.0.0.1"
@@ -79,6 +80,14 @@ class TcpServerLink:
                 self._drop("le simulateur a fermé la liaison")
                 return
             self.session.feed(data)
+
+    def wait_input(self, timeout: float) -> None:
+        """Attendre des octets du simulateur (ou sa connexion), au plus timeout."""
+        sock = self._client if self._client is not None else self._server
+        try:
+            select.select([sock], [], [], max(0.0, timeout))
+        except (OSError, ValueError):
+            time.sleep(max(0.0, min(timeout, 0.002)))
 
     def close(self) -> None:
         self.close_client()

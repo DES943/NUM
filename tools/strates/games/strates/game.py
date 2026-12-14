@@ -1,4 +1,4 @@
 from strates import config, serve
 
-def play(link, session):
-    serve(link, session, config([]))
+def play(link, session, host=None):
+    serve(link, session, config([]), host=host)

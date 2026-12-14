@@ -4,16 +4,15 @@ Jeu de survie et de construction en 3D pour NUM sur NumWorks N0110 et Raspberry 
 
 **État du projet** — Le moteur, le simulateur et le firmware du slot A sont compilés. Le jeu et la coopération ont été testés sur Mac. Les 15 images/s sur la vraie calculatrice restent à mesurer. Aucun appareil n’a été flashé lors du développement.
 
-## Mise à jour depuis la première version
+## Installation et mise à jour
 
-Ferme la partie sur la calculatrice pour enregistrer le monde. Depuis la racine du dépôt NUM sur le Mac, exécute les commandes suivantes en adaptant le compte et le nom du Pi. Pour la coopération, mets à jour les deux Pi.
+Ferme la partie sur la calculatrice pour enregistrer le monde. Depuis la racine du dépôt NUM sur le Mac, la commande d'installation habituelle du Pi suffit ; pour la coopération, mets à jour les deux Pi.
 
 ```sh
-cd tools/strates
-./tools/install-ssh.sh utilisateur@num-xxxx.local
+./scripts/deploy-pi.sh utilisateur@num-xxxx.local
 ```
 
-Le mot de passe SSH ne s’affiche pas pendant la saisie. Valide avec Entrée. La copie et la compilation peuvent demander séparément le mot de passe. Attends **active** puis **Installation terminée**. Le dossier `saves/` du Pi reste en place.
+Elle copie le catalogue, le moteur et l'en-tête `apps/strates/wire.h`, puis `install-pi.sh` les installe dans `~/NUM-jeux`, compile `build/strates.so` (g++, make installés au besoin) et redémarre num-link. Le dossier `saves/` et les jeux ajoutés à la main dans `games/` restent en place ; les sauvegardes d'une ancienne installation `~/MINECRAFT-NUM` sont reprises une fois, et l'ancienne surcharge systemd `80-strates.conf` est retirée.
 
 Le firmware précédent de **Jeux du Pi** permet d’essayer cette version avec les touches **−** et **+**. Pour envoyer les parenthèses, la touche d’effacement et les touches supplémentaires au jeu, il faut la nouvelle image **builds/device/slotA/epsilon.A.bin** sur la N0110 avec bootloader Upsilon. Vérifie le modèle et sauvegarde les données avant toute mise à jour. Voir la section Firmware NumWorks.
 
@@ -90,22 +89,20 @@ Les 47 recettes de cette version se trouvent dans `src/craft.cpp` et dans le liv
 
 ## Catalogue
 
-L’entrée Jeux du Pi relit les dossiers `~/MINECRAFT-NUM/games/*`. Chaque jeu compatible fournit un fichier `game.json` avec un titre et `"api":1`, ainsi qu’un module local `game.py` dont la fonction `play(link, session)` prend la session NUM Link active. Le dossier `games/strates` fournit un exemple complet. Installer un tel dossier par SSH suffit à le faire apparaître. Accueil puis la réouverture de Jeux du Pi permet de changer de jeu.
+L’entrée Jeux du Pi relit les dossiers `~/NUM-jeux/games/*`. Chaque jeu compatible fournit un fichier `game.json` avec un titre et `"api":1`, ainsi qu’un module local `game.py` dont la fonction `play(link, session)` prend la session NUM Link active (ou `play(link, session, host=None)` : `host.service()` fait tourner la boucle de service de pi-sim, `host.wait(s)` attend les octets reçus). Le dossier `games/strates` fournit un exemple complet. Installer un tel dossier par SSH suffit à le faire apparaître. Accueil puis la réouverture de Jeux du Pi permet de changer de jeu.
 
 Les nouveaux mondes comprennent une Caldeira voûtée, des veines de braise, des coulées de lave, des sangliers, des chauves-souris, des créatures de magma et des chiens de cendre. Pour explorer cette génération en conservant une partie précédente, choisis Nouveau monde.
 
 ## Installer sur le Pi
 
-La base visée est Raspberry Pi OS Lite 64 bits, avec le service `num-link` déjà fonctionnel selon le guide de NUM. Le jeu se compile sur le Pi. N’y transfère ni environnement Python Mac ni bibliothèque compilée pour macOS.
+La base visée est Raspberry Pi OS Lite 64 bits, avec NUM installé par `scripts/deploy-pi.sh` (voir ci-dessus). Le jeu se compile sur le Pi ; n'y transfère ni environnement Python du Mac ni bibliothèque compilée pour macOS.
 
-Sur le Pi, vérifie que le compte qui exécute le service possède `~/NUM/tools/pi-sim/.venv/bin/python`, `g++`, `make` et `rsync`. Exécute ensuite la commande SSH du début de ce guide depuis le Mac. Elle copie le jeu et le fichier de protocole partagé `apps/strates/wire.h` dans `~/MINECRAFT-NUM` sur le Pi. Répète l’opération sur chaque Pi.
+Le service num-link sert lui-même Jeux du Pi : quand l'app ouvre une session « NUM Jeux » (ou « NUM Strates », nom de la version précédente), `library.Server.serve` passe la main au catalogue (`tools/pi-sim/pisim/games.py`, sur le modèle de Pong), qui cherche `$PISIM_JEUX`, puis `~/NUM-jeux`, puis `tools/strates` du dépôt. Pendant la partie, la boucle de service de pi-sim continue (trames MODULE, notifications, service Sans-fil du port 6) et le précalcul vidéo est suspendu. Le catalogue attend les octets de la calculatrice (ou l'image suivante) au lieu de tourner toutes les 2 ms. Aucune surcharge systemd.
 
-L’installateur ajoute uniquement le fichier systemd `/etc/systemd/system/num-link.service.d/80-strates.conf`, puis redémarre le service. Le programme appelle la bibliothèque existante de pi-sim et reconnaît la session « NUM Jeux » du catalogue et la session « NUM Strates » de la version précédente. Les autres applications gardent le traitement de NUM. Le précalcul vidéo est suspendu pendant la partie. Le retour au service initial se fait avec `tools/pi-service.sh remove`. Cette intégration systemd n’a pas été exécutée sur un Pi physique.
-
-Si le dossier NUM est ailleurs, exporte `NUM_ROOT` vers sa racine avant la compilation et l’installation. Pour un essai isolé, sans installer la surcharge, arrête temporairement le service propriétaire du câble et lance le jeu au premier plan sur le Pi.
+Pour un essai isolé, arrête temporairement le service propriétaire du câble et lance le jeu au premier plan sur le Pi.
 
 ```sh
-cd ~/MINECRAFT-NUM
+cd ~/NUM-jeux
 sudo systemctl stop num-link
 trap 'sudo systemctl start num-link' EXIT
 ~/NUM/tools/pi-sim/.venv/bin/python strates.py --link bulk --solo

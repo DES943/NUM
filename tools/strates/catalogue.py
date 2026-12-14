@@ -1,4 +1,5 @@
 """Catalogue local des jeux NUM Link installés par le propriétaire du Pi."""
+import inspect
 import json
 import runpy
 import struct
@@ -53,7 +54,39 @@ def screen(entries, selected, status, seq, mtu):
 REVERSE = bytes(int(f"{n:08b}"[::-1],2) for n in range(256))
 
 
-def serve_catalogue(link, session):
+class _BareHost:
+    """Hôte minimal hors de pi-sim library (strates.py main, tests)."""
+
+    def __init__(self, link, session):
+        self.link, self.session = link, session
+
+    def service(self):
+        self.link.poll()
+        self.session.tick()
+
+    def wait(self, timeout):
+        wait = getattr(self.link, "wait_input", None)
+        if callable(wait):
+            wait(max(0.0, min(timeout, 0.05)))
+        else:
+            time.sleep(min(max(0.0, timeout), 0.002))
+
+
+def _play(game, link, session, host):
+    """game.py api 1 : play(link, session) ; play(link, session, host=…) s'il le prend."""
+    play = runpy.run_path(str(game))["play"]
+    try:
+        takes_host = "host" in inspect.signature(play).parameters
+    except (TypeError, ValueError):
+        takes_host = False
+    return play(link, session, host=host) if takes_host else play(link, session)
+
+
+def serve_catalogue(link, session, host=None):
+    """Catalogue jusqu'à la déconnexion. host (pisim.games.GameHost) fait
+    tourner la boucle de service de pi-sim (MODULE, notifications, port 6)
+    et attend les octets de la calculatrice au lieu de tourner toutes les 2 ms."""
+    host = host or _BareHost(link, session)
     selected = seq = old = 0
     deadline = 0
     entries = installed()
@@ -61,8 +94,7 @@ def serve_catalogue(link, session):
     waiting_for_ack = True
     print(f"Jeux du Pi : catalogue de {len(entries)} jeu(x)", flush=True)
     while session.connected:
-        link.poll()
-        session.tick()
+        host.service()
         while (msg := session.receive_fast()) is not None:
             port,data = msg
             if port!=PORT or len(data)!=9 or data[0]!=75:
@@ -77,7 +109,7 @@ def serve_catalogue(link, session):
                 deadline=0
             if entries and pressed & 768:
                 try:
-                    runpy.run_path(str(entries[selected][1]))["play"](link,session)
+                    _play(entries[selected][1], link, session, host)
                     status=""
                     waiting_for_ack = True
                 except Exception as err:
@@ -91,4 +123,6 @@ def serve_catalogue(link, session):
                 session.send_fast(PORT,packet)
             seq=(seq+1)&65535
             deadline=time.monotonic()+.65
-        time.sleep(.002)
+        # Réveil sur les octets reçus, ou à la prochaine image du catalogue
+        # (la file USB pleine : réessayer bientôt)
+        host.wait(.005 if link.queued_frames>2 else deadline-time.monotonic())

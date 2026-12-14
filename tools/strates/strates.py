@@ -392,7 +392,7 @@ class Party:
                     self.game.close()
 
 
-def serve(link, session, opt):
+def serve(link, session, opt, host=None):
     party = Party(opt, session.mtu)
     session.set_fast_latest_only(PORT)
     worker = threading.Thread(target=party.loop, name="Strates")
@@ -404,8 +404,11 @@ def serve(link, session, opt):
     entering = True
     try:
         while session.connected and not party.finished.is_set():
-            link.poll()
-            session.tick()
+            if host is not None:
+                host.service()          # boucle de service de pi-sim (MODULE, port 6…)
+            else:
+                link.poll()
+                session.tick()
             now = time.monotonic()
             while (msg := session.receive_fast()) is not None:
                 port, data = msg

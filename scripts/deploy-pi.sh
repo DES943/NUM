@@ -3,8 +3,10 @@
 #
 #   ./scripts/deploy-pi.sh [UTILISATEUR@NOM.local] [options] [-- OPTIONS D'install-pi.sh]
 #
-# copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync), puis lance
-# sur le Pi pi/install-pi.sh : paquets, venv, module natif, udev, service,
+# copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync) et Jeux du
+# Pi (tools/strates + apps/strates/wire.h, dans jeux/), puis lance
+# sur le Pi pi/install-pi.sh : paquets, venv, module natif, Jeux du Pi
+# (~/NUM-jeux, moteur compilé), udev, service,
 # journal persistant, avahi en IPv4, nom unique NUM-xxxx, commandes num et
 # num-wifi, nettoyage de l'ancienne ~/pi-sim et résumé (selftest seulement
 # avec « -- --selftest » : quelques minutes de plus). Relancer
@@ -85,7 +87,7 @@ VERSION_DIR=$(mktemp -d /tmp/num-version.XXXXXX)
 trap 'rm -rf "$VERSION_DIR"' EXIT
 # Fichiers non commités qui partent quand même (modifiés, nouveaux non
 # ignorés) : signalés clairement, la version du Pi porte « +modifs »
-CHANGED=$(git -C "$ROOT" status --porcelain --untracked-files=all -- tools/pi-sim 2>/dev/null \
+CHANGED=$(git -C "$ROOT" status --porcelain --untracked-files=all -- tools/pi-sim tools/strates apps/strates/wire.h 2>/dev/null \
     | sed -E 's#^(..) tools/pi-sim/#\1 #')
 {
     hash=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "?")
@@ -98,6 +100,16 @@ if [ -n "$CHANGED" ]; then
         -e 's/^ D/supprimé/' -e 's/^A /ajouté /' -e 's/^/    /' >&2
     echo "  (commitez-les, ou continuez si c'est voulu)" >&2
 fi
+
+# Jeux du Pi : tools/strates (sans moteur compilé, sauvegardes ni outils du
+# Mac) et l'en-tête du protocole, préparés dans jeux/ (install-pi.sh les
+# installe dans ~/NUM-jeux et compile le moteur)
+mkdir "$VERSION_DIR/jeux"
+COPYFILE_DISABLE=1 tar -C "$ROOT/tools/strates" -cf - --no-xattrs \
+    --exclude ./build --exclude ./dist --exclude ./saves --exclude '__pycache__' --exclude '*.pyc' \
+    --exclude '*.log' --exclude '.DS_Store' --exclude '._*' --exclude ./Jouer.command . \
+    | tar -xf - -C "$VERSION_DIR/jeux"
+cp "$ROOT/apps/strates/wire.h" "$VERSION_DIR/jeux/wire.h"
 
 # Archive sans métadonnées macOS (COPYFILE_DISABLE : pas de fichiers ._*,
 # --no-xattrs : pas d'en-têtes que le tar du Pi signale)
@@ -114,9 +126,9 @@ pack() {
 # Manifeste (point 28) : la liste exacte des fichiers copiés. Sur le Pi, un
 # fichier de l'ancien manifeste absent du nouveau a été retiré du dépôt : il
 # est effacé (rien d'autre : vidéos, caches, venv ne sont dans aucun manifeste)
-pack | tar -tzf - | sed -e 's#^\./##' -e '/\/$/d' -e '/^\.$/d' -e '/^$/d' | LC_ALL=C sort \
+pack -C "$VERSION_DIR" jeux | tar -tzf - | sed -e 's#^\./##' -e '/\/$/d' -e '/^\.$/d' -e '/^$/d' | LC_ALL=C sort \
     > "$VERSION_DIR/.num-deploy-manifest"
-archive() { pack -C "$VERSION_DIR" VERSION .num-deploy-manifest; }
+archive() { pack -C "$VERSION_DIR" jeux VERSION .num-deploy-manifest; }
 
 # Sur le Pi, après la copie : fichiers retirés du dépôt (différence des
 # manifestes, et pi/retires.txt pour les Pi copiés avant le manifeste).

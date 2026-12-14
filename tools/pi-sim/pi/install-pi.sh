@@ -128,9 +128,9 @@ say "Paquets (apt)"
 # natif des tuiles ; libusb : liaison USB ; python3-venv : sans lui,
 # « python3 -m venv » laisse un .venv à moitié fait (pas de bin/python3) ;
 # python3-dev : en-têtes pour un paquet pip à compiler ; iw : appareils
-# connectés au réseau du Pi
+# connectés au réseau du Pi ; g++, make : moteur de Jeux du Pi (strates.so)
 PACKAGES="python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4
-    python3-usb libusb-1.0-0 gcc libc6-dev ffmpeg python3-zeroconf avahi-daemon avahi-utils bluez
+    python3-usb libusb-1.0-0 gcc g++ make libc6-dev ffmpeg python3-zeroconf avahi-daemon avahi-utils bluez
     rfkill iw usbutils sudo"
 MISSING=""
 for package in $PACKAGES; do
@@ -241,6 +241,43 @@ sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m compileall -q -j 0 "$DIR/.venv/
 
 say "Dossier de vidéos : $VIDEOS"
 sudo -u "$USER_NAME" mkdir -p "$VIDEOS"
+
+# Jeux du Pi (apps/strates) : catalogue et moteur copiés par deploy-pi.sh
+# dans jeux/, installés dans ~/NUM-jeux (le service les trouve là, pisim/games.py).
+# Les sauvegardes (saves/), le moteur compilé (build/) et les jeux ajoutés à
+# la main dans games/ restent. Le moteur est compilé ici (g++ -O3, ~1 min).
+GAMES="$HOME_DIR/NUM-jeux"
+if [ -f "$DIR/jeux/catalogue.py" ]; then
+    say "Jeux du Pi : $GAMES"
+    sudo -u "$USER_NAME" mkdir -p "$GAMES"
+    (cd "$DIR/jeux" && tar -cf - --exclude ./build --exclude ./saves .) | sudo -u "$USER_NAME" tar -xf - -C "$GAMES"
+    # Ancienne installation (~/MINECRAFT-NUM) : ses sauvegardes sont reprises
+    if [ -d "$HOME_DIR/MINECRAFT-NUM/saves" ] && [ ! -d "$GAMES/saves" ]; then
+        sudo -u "$USER_NAME" cp -a "$HOME_DIR/MINECRAFT-NUM/saves" "$GAMES/saves"
+        note "Jeux du Pi : sauvegardes reprises de ~/MINECRAFT-NUM (dossier ancien à effacer à la main)"
+    fi
+    sudo -u "$USER_NAME" mkdir -p "$GAMES/saves"
+    chmod 700 "$GAMES/saves"
+    if sudo -u "$USER_NAME" make -C "$GAMES" -j2 NUM_ROOT="$(cd "$DIR/../.." && pwd)" all >/dev/null \
+        && [ -s "$GAMES/build/strates.so" ]; then
+        if sudo -u "$USER_NAME" sh -c "cd '$GAMES' && '$DIR/.venv/bin/python3' -c 'import sys; sys.path.insert(0, \"$DIR\"); import native; from catalogue import installed; print(len(installed()), \"jeu(x)\")'"; then
+            :
+        else
+            note "attention : Jeux du Pi : le moteur ou le catalogue ne se charge pas"
+        fi
+    else
+        note "attention : Jeux du Pi : compilation du moteur (make -C $GAMES) en échec"
+    fi
+fi
+# Ancienne intégration de Strates (surcharge systemd qui remplaçait le
+# service) : le service la sert maintenant lui-même
+OLD_STRATES=/etc/systemd/system/num-link.service.d/80-strates.conf
+if [ -f "$OLD_STRATES" ]; then
+    rm -f "$OLD_STRATES"
+    rmdir /etc/systemd/system/num-link.service.d 2>/dev/null || true
+    systemctl daemon-reload
+    note "Jeux du Pi : ancienne surcharge 80-strates.conf retirée"
+fi
 
 say "Règle udev (calculatrice accessible sans root)"
 if ! cmp -s "$DIR/pi/99-num-link.rules" /etc/udev/rules.d/99-num-link.rules; then

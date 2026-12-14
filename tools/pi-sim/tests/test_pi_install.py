@@ -219,3 +219,26 @@ def test_deploy_removes_files_retired_from_the_repo(tmp_path):
     manifest = (pi / ".num-deploy-manifest").read_text().splitlines()
     assert "pisim/__main__.py" in manifest and "samples/test.gif" in manifest
     assert not (pi / ".num-deploy-manifest.old").exists()
+
+
+def test_deploy_ships_the_games_and_install_builds_them(tmp_path):
+    """Point 31 : Jeux du Pi part avec pi-sim (jeux/ : catalogue, moteur,
+    wire.h ; jamais build/ ni saves/), install-pi.sh l'installe dans
+    ~/NUM-jeux, compile strates.so (g++, make) et retire 80-strates.conf."""
+    import subprocess
+    root = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+    pi = tmp_path / "pi"
+    subprocess.run(["sh", os.path.join(root, "scripts", "deploy-pi.sh"), "--essai", str(pi)],
+                   capture_output=True, text=True, check=True)
+    jeux = pi / "jeux"
+    for name in ("catalogue.py", "strates.py", "native.py", "Makefile", "wire.h",
+                 "games/strates/game.json", "games/strates/game.py"):
+        assert (jeux / name).is_file(), name
+    assert not (jeux / "build").exists() and not (jeux / "saves").exists()
+    assert not (jeux / "num_service.py").exists()
+    manifest = (pi / ".num-deploy-manifest").read_text().splitlines()
+    assert "jeux/catalogue.py" in manifest and "jeux/wire.h" in manifest
+    script = open(os.path.join(os.path.dirname(__file__), "..", "pi", "install-pi.sh")).read()
+    assert 'GAMES="$HOME_DIR/NUM-jeux"' in script
+    assert " g++ make " in script
+    assert 'make -C "$GAMES"' in script and "80-strates.conf" in script

@@ -356,6 +356,7 @@ class BulkChannel:
         self._pending = deque()    # (données, trames) : en cours d'écriture, puis en attente
         self._wake = threading.Event()
         self.progress = threading.Event()   # un lot vient de partir (UsbHostLink.wait_space)
+        self.arrived = threading.Event()    # des octets viennent d'arriver (UsbHostLink.wait_input)
         self._stop = False
         self._zlp_ok = True
         self.error = None          # message, si la calculatrice a disparu
@@ -421,6 +422,7 @@ class BulkChannel:
                 self._stats.bytes_read += len(data)
                 with self._lock:
                     self._received.append(data)
+                self.arrived.set()
 
     def _write_loop(self) -> None:
         priority.set_thread("maximale")
@@ -594,6 +596,17 @@ class UsbHostLink:
             bulk.progress.clear()
         else:
             time.sleep(min(timeout, 0.0005))
+
+    def wait_input(self, timeout: float) -> None:
+        """Attendre des octets de la calculatrice (au plus timeout) sans
+        tourner à vide : en bulk, le fil de lecture réveille l'attente ; en
+        ep0 (v1), il faut interroger, donc une courte pause."""
+        bulk = self._bulk
+        if bulk is not None:
+            bulk.arrived.wait(max(0.0, timeout))
+            bulk.arrived.clear()
+        else:
+            time.sleep(max(0.0, min(timeout, 0.002)))
 
     # Boucle principale
 

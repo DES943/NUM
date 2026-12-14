@@ -521,7 +521,12 @@ class Server:
     def serve(self) -> bool:
         """Jusqu'à la déconnexion (True) ou Ctrl+C (False). Si c'est l'app
         Pong qui a ouvert la session (et qu'aucun pair sans fil ne la tient),
-        le module joue la raquette de droite : pas de commande à lancer."""
+        le module joue la raquette de droite : pas de commande à lancer.
+        Si c'est Jeux du Pi (« NUM Jeux »), le catalogue des jeux installés
+        prend la session, la boucle de service continue (pisim/games.py)."""
+        from . import games
+        if games.is_games_session(self.session):
+            return games.serve(self)
         opponent = self._pong_opponent()
         while self.session.connected:
             self._service()

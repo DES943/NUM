@@ -538,3 +538,21 @@ la racine en `noatime` ; il resterait `commit=60` dans `/etc/fstab`.
 en B, avec une carte préparée pour, si le module doit être débranché
 souvent sans arrêt. L'option A ne convient pas à ce module. B n'a pas
 d'effet mesurable sur le démarrage (l'overlay se monte en quelques ms).
+
+## 10. Jeux du Pi (branche feature/strates-integration)
+
+Installation : rien de plus que `./scripts/deploy-pi.sh` (section 2). Le catalogue et le moteur Strates partent dans `jeux/` avec pi-sim ; `install-pi.sh` les installe dans `~/NUM-jeux` (compte du service), installe `g++` et `make`, compile `build/strates.so` (environ une minute sur le Pi Zero 2 W) et retire l'ancienne surcharge `80-strates.conf` si elle existe. Le service num-link sert lui-même la session « NUM Jeux » (`pisim/games.py`, appelé par `library.Server.serve` comme Pong) : pas de service à remplacer, la boucle de service continue pendant la partie (MODULE, notifications, port 6 Sans-fil) et le précalcul vidéo est suspendu.
+
+Ressources attendues sur le Pi Zero 2 W (416 Mo de mémoire, 4 × Cortex-A53 à 1 GHz), estimées d'après le Mac (M-series) : à vérifier sur le Pi.
+
+| | Mac (mesuré) | Pi Zero 2 W (attendu) |
+|---|---:|---:|
+| Rendu + encodage d'une image (rotation) | 3,8–4,0 ms | 20–35 ms (≈ 6–8 × plus lent) |
+| Images envoyées | 20 i/s (plafond du moteur) | 15–20 i/s ; sous 15, le moteur réduit le rayon visible (33 → 16 blocs) |
+| Processeur, rendu + envoi | ≈ 10 % d'un cœur | 50–80 % d'un cœur (le rendu a son fil ; il reste 3 cœurs) |
+| Mémoire du jeu (monde 3 × 384 × 384 × 48 octets, maillages) | +65 Mo | +65–80 Mo |
+| Processus num-link pendant une partie | 90 Mo | 130–170 Mo (profil pi : sans conversion vidéo en cours) |
+| Débit vers la calculatrice | 780 ko/s en rotation | même flux ; plafond USB ≈ 970 ko/s utiles |
+
+Avec le swap zram rétabli (point 24, `free -m` : environ 400 Mo de swap), il reste de la marge ; sans lui, une vidéo en cache (64 Mo) plus une partie approchent de la limite. À mesurer pendant une partie d'une minute en rotation puis en jeu normal : `journalctl -fu num-link` (lignes « Strates | … i/s envoyees | … | calcul … ms | ecran … i/s »), `top -H -p $(systemctl show -p MainPID --value num-link)` (processeur par fil), `free -m` (mémoire disponible et swap), `vcgencmd measure_temp` et `vcgencmd get_throttled` (température, bridage : 0x0 attendu), et le compteur d'images affiché par la calculatrice.
+
