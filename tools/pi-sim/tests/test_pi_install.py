@@ -135,3 +135,42 @@ def test_selftest_only_on_request():
     deploy = open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts", "deploy-pi.sh"),
                   encoding="utf-8").read()
     assert "-- --selftest" in deploy
+
+
+def test_boot_timing_in_monotonic_time_with_both_references(tmp_path):
+    """Point 30 : critical-chain compte depuis le lancement de systemd,
+    *TimestampMonotonic et journalctl -o short-monotonic depuis le noyau ;
+    l'écart (10,56 s contre 5,6 s) est le temps du noyau. num demarrage
+    donne les deux, nommés, et le vrai temps jusqu'à « pi-sim prêt »."""
+    import subprocess
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stubs = {
+        "systemd-analyze": 'case "$1" in critical-chain) echo "num-link.service @5.620s";; '
+                           'blame) echo "3.1s NetworkManager.service";; '
+                           '*) echo "Startup finished in 4.960s (kernel) + 9.000s (userspace)";; esac',
+        "systemctl": r'''
+case "$*" in
+  *UserspaceTimestampMonotonic*) echo 4960000 ;;
+  *InactiveExitTimestampMonotonic*) echo 10580000 ;;
+  *"-p After"*) echo "systemd-udevd.service basic.target" ;;
+  *ActiveEnterTimestampMonotonic*systemd-udevd.service) echo 10560000 ;;
+  *ActiveEnterTimestampMonotonic*basic.target) echo 9800000 ;;
+  *) echo 0 ;;
+esac''',
+        "journalctl": 'cat <<"F"\n[   10.700000] num-pi pisim[512]: démarrage : lancement\n'
+                      '[   12.345678] num-pi pisim[512]: démarrage : liaison ouverte\nF',
+    }
+    for name, body in stubs.items():
+        path = bin_dir / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_dir}:/usr/bin:/bin")
+    out = subprocess.run(["sh", os.path.join(PI, "num.sh"), "demarrage"], env=env, capture_output=True,
+                         text=True, check=True).stdout
+    assert "  10.56    5.60   systemd-udevd.service" in out        # même instant, deux repères
+    assert "num-link lancé à 10.58 s depuis le noyau (5.62 s depuis systemd)" in out
+    assert "Noyau : 4.96 s" in out
+    assert "pi-sim prêt (USB ouvert) : 12.35 s depuis le noyau = 7.39 s depuis systemd" in out
+    assert "Vrai temps depuis la mise sous tension : 14.3 à 15.3 s" in out
+    assert "  12.34 s  liaison ouverte" in out

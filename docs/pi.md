@@ -137,6 +137,21 @@ l'interpréteur sur un Cortex-A53 à 1 GHz, avec la carte SD. Les modules de
 pi-sim sont déjà importés à la demande (40 ms sur Mac). Objectif : prêt
 avant 10 s, à remesurer.
 
+**Correction (point 30, 14 décembre).** Les deux chiffres ci-dessus ne
+sont pas dans le même repère. `systemd-analyze critical-chain` compte
+depuis le lancement de systemd (« @5.55s ») ; `num demarrage` comptait
+depuis le début du noyau (`*TimestampMonotonic`, `journalctl -o
+short-monotonic`). L'écart, ~5 s, est le temps du noyau (première ligne
+de `systemd-analyze` : « … (kernel) »), pas un saut d'horloge : tout était
+déjà en temps monotone, que l'heure du Pi (sans RTC, réglée par NTP plus
+tard) ne touche pas. num-link n'attendait donc rien : lancé à 10,4 s
+depuis le noyau = ~5,4 s depuis systemd, juste après `systemd-udevd`. Avec
+ces chiffres, pi-sim prêt à 13,2 s depuis le noyau = ~8,2 s depuis systemd,
+soit **~15 à 16 s depuis la mise sous tension** (2 à 3 s de micrologiciel).
+Le noyau (~5 s) est maintenant le plus gros poste après pi-sim lui-même.
+`num demarrage` affiche désormais les deux repères, nommés, côte à côte,
+et ce vrai temps total.
+
 Mesuré le 13 décembre : 44,6 s au total et pi-sim prêt à 28,9 s ; après
 `--demarrage-rapide`, 39,2 s, num-link lancé à 8,8 s mais USB ouvert à
 24,5 s (~16 s dans pi-sim, en partie à cause de NetworkManager, 20,9 s de
@@ -194,9 +209,12 @@ Elle affiche `systemd-analyze`, les 12 services les plus lents, la chaîne
 critique de `num-link`, le moment où systemd a lancé num-link, ses
 dépendances avec l'instant où chacune est devenue active (la dernière prête
 avant lui est nommée), chaque
-étape « démarrage : » de pi-sim, puis le moment où pi-sim a ouvert l'USB,
-en secondes depuis le démarrage du noyau. Ajouter les 2 à 3 s du
-micrologiciel ; à noter dans `docs/performances.md`.
+étape « démarrage : » de pi-sim, puis le moment où pi-sim a ouvert l'USB.
+Tout est en temps monotone, avec deux repères nommés : « noyau » (depuis
+le début du noyau) et « systemd » (depuis le lancement de systemd, celui de
+la chaîne critique) ; l'écart est le temps du noyau. La dernière ligne
+donne le vrai temps depuis la mise sous tension (2 à 3 s de micrologiciel
+ajoutées) ; à noter dans `docs/performances.md`.
 
 ## 5. À vérifier sur le vrai Pi
 

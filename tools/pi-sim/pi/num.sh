@@ -93,33 +93,45 @@ Réglages et mise à jour
 EOF
 }
 
+# Temps de démarrage, tout en temps monotone (point 30) : le Pi n'a pas
+# d'horloge RTC, son heure saute quand NTP la règle, mais le temps monotone
+# ne bouge pas. Deux repères, toujours nommés : « noyau » = depuis le début
+# du noyau (journalctl -o short-monotonic, *TimestampMonotonic de systemd) ;
+# « systemd » = depuis le lancement de systemd, celui de systemd-analyze
+# critical-chain (« @5.6s »). L'écart entre les deux est le temps du noyau :
+# c'est lui qui donnait 10,56 s ici contre 5,6 s dans critical-chain.
 demarrage() {
     systemd-analyze 2>/dev/null || echo "systemd-analyze indisponible"
     echo
     echo "Les plus lents :"
     systemd-analyze blame --no-pager 2>/dev/null | head -12
     echo
+    echo "Chaîne critique (@ = secondes depuis le lancement de systemd, après le noyau) :"
     systemd-analyze critical-chain num-link.service --no-pager 2>/dev/null | head -15
-    # pi-sim prêt (USB ouvert), en secondes depuis le noyau ; les anciennes
-    # versions n'écrivent pas « démarrage : liaison ouverte »
-    journal=$(journalctl -b -u num-link -o short-monotonic --no-pager 2>/dev/null)
+    # Lancement de systemd, en µs depuis le début du noyau
+    userspace=$(systemctl show -p UserspaceTimestampMonotonic --value 2>/dev/null || echo 0)
+    case "$userspace" in ''|*[!0-9]*) userspace=0 ;; esac
+    # pi-sim prêt (USB ouvert) : première ligne qui le dit, en secondes
+    # depuis le noyau ; les anciennes versions n'écrivent pas « démarrage : »
+    journal=$(journalctl -b -u num-link -o short-monotonic --no-pager 2>/dev/null || true)
     ready=$(printf '%s\n' "$journal" \
         | grep -m1 -E 'démarrage : liaison ouverte|cherche la calculatrice|écoute sur' \
-        | sed -E 's/^\[ *([0-9]+)\.([0-9]).*/\1,\2/')
-    started=$(printf '%s\n' "$journal" | grep -m1 -E 'Start(ing|ed) ' \
-        | sed -E 's/^\[ *([0-9]+)\.([0-9]).*/\1,\2/')
+        | sed -E 's/^\[ *([0-9]+\.[0-9]+)\].*/\1/' || true)
     echo
-    [ -n "$started" ] && echo "num-link lancé par systemd : $started s après le noyau"
-    echo "Étapes de pi-sim :"
-    printf '%s\n' "$journal" | grep -E 'démarrage : ' | sed -E 's/^\[ *([0-9]+\.[0-9]).*démarrage : /  \1 s  /' \
+    echo "Étapes de pi-sim (s depuis le noyau) :"
+    printf '%s\n' "$journal" | grep -E 'démarrage : ' \
+        | sed -E 's/^\[ *([0-9]+\.[0-9]{2})[0-9]*\].*démarrage : /  \1 s  /' \
         || echo "  (pas de ligne « démarrage : » : pi-sim antérieur)"
-    if [ -n "$ready" ]; then
-        echo "pi-sim prêt (USB ouvert) : $ready s après le démarrage du noyau, objectif moins de 10 s"
-        echo "(ajouter 2 à 3 s de micrologiciel avant le noyau)"
-    else
-        echo "pi-sim pas encore prêt depuis ce démarrage (num journal)"
-    fi
-    attente
+    attente "$userspace"
+    echo
+    awk -v u="$userspace" -v r="$ready" 'BEGIN {
+        k = u / 1e6
+        if (u > 0) printf "Noyau : %.2f s (systemd lancé à %.2f s)\n", k, k
+        if (r == "") { print "pi-sim pas encore prêt depuis ce démarrage (num journal)"; exit }
+        printf "pi-sim prêt (USB ouvert) : %.2f s depuis le noyau", r
+        if (u > 0) printf " = %.2f s depuis systemd", r - k
+        printf "\nVrai temps depuis la mise sous tension : %.1f à %.1f s (2 à 3 s de micrologiciel avant le noyau) ; objectif moins de 10 s\n", r + 2, r + 3
+    }'
     echo "Accélérer : sudo sh $DIR/pi/install-pi.sh --demarrage-rapide"
 }
 
@@ -127,11 +139,14 @@ demarrage() {
 # avec l'instant où elle est devenue active ; la plus tardive avant le
 # lancement de num-link est celle qui l'a retenu. Sinon, rien ne le
 # retenait : systemd l'a lancé dès qu'il a pu (CPU pris par d'autres).
+# Les deux colonnes : depuis le noyau, depuis systemd (critical-chain).
 attente() {
+    userspace=${1:-0}
     start=$(systemctl show -p InactiveExitTimestampMonotonic --value num-link 2>/dev/null || echo 0)
     [ -n "$start" ] && [ "$start" -gt 0 ] 2>/dev/null || { echo "num-link : instant de lancement inconnu"; return; }
     echo
-    echo "Dépendances de num-link (s après le noyau ; * = devenue active après lui) :"
+    echo "Dépendances de num-link (* = devenue active après lui) :"
+    echo "   noyau  systemd"
     lines=""
     for unit in $(systemctl show -p After -p Requires -p Wants --value num-link 2>/dev/null \
                   | tr ' ' '\n' | grep -E '\.(service|socket|target|mount)$' | sort -u); do
@@ -140,10 +155,10 @@ attente() {
         lines="$lines$t $unit
 "
     done
-    printf '%s' "$lines" | sort -n | awk -v s="$start" '
-        { mark = ($1 > s) ? "*" : " "; printf "  %6.2f s %s %s\n", $1 / 1e6, mark, $2
+    printf '%s' "$lines" | sort -n | awk -v s="$start" -v u="$userspace" '
+        { mark = ($1 > s) ? "*" : " "; printf "  %6.2f  %6.2f %s %s\n", $1 / 1e6, ($1 - u) / 1e6, mark, $2
           if ($1 <= s) { last = $2; lt = $1 } }
-        END { printf "num-link lancé à %.2f s\n", s / 1e6
+        END { printf "num-link lancé à %.2f s depuis le noyau (%.2f s depuis systemd)\n", s / 1e6, (s - u) / 1e6
               if (last != "") {
                   printf "Dernière dépendance prête : %s ; num-link lancé %.2f s après\n", last, (s - lt) / 1e6
                   if (s - lt > 500000) print "(plus de 0,5 s d’écart : rien ne le retenait, le CPU était pris ; voir « Les plus lents »)"
@@ -325,8 +340,9 @@ case "$command" in
     maj|update) cat <<EOF
 Mise à jour depuis le Mac, dans le dossier NUM :
   ./scripts/deploy-pi.sh $(id -un)@$(hostname).local
-(copie les fichiers modifiés, réinstalle si besoin, redémarre le service,
-puis lance le selftest et affiche un résumé). Rien à faire sur le Pi.
+(copie les fichiers modifiés, réinstalle si besoin, redémarre le service
+et affiche un résumé ; « -- --selftest » ajoute la vérification complète).
+Rien à faire sur le Pi.
 EOF
         ;;
     version) echo "pi-sim : $(cat "$DIR/VERSION" 2>/dev/null || echo inconnue)"; "$PY" --version ;;
