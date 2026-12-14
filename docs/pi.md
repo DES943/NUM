@@ -206,6 +206,24 @@ Ce qui est fait :
 
 Ni Bluetooth ni avahi ne sont coupés : le sans-fil s'en sert.
 
+**Ce qui reste gagnable (point 27, 15 décembre 2026).** Mesuré : noyau
+5,64 s, num-link lancé à 11,25 s depuis le noyau (5,61 s depuis systemd),
+pi-sim prêt à 14,11 s, soit 16 à 17 s depuis la mise sous tension.
+
+| Étape | Durée | Gagnable | Fait ? |
+|---|---|---|---|
+| Firmware (mise sous tension → noyau) | ~2,5 s | 0,2 à 0,5 s : ne plus chercher caméra ni écran | **fait** (`camera_auto_detect=0`, `display_auto_detect=0`, sous `[all]`) ; son HDMI coupé (`dtparam=audio=off`, le son passe par le Bluetooth) |
+| Noyau | 5,64 s | 1 à 2 s sans initramfs (`auto_initramfs=0`) | **non** : si la racine a besoin d'un module de l'initramfs, le Pi ne démarre plus (réparable seulement en retirant la ligne de `config.txt` depuis un ordinateur) |
+| Noyau, au démarrage | — | 0,5 à 1,5 s avec `initial_turbo=30` (processeur à fond pendant le boot) | **non** : plus de courant au démarrage ; alimenté par la calculatrice ou une petite batterie, risque de chute de tension |
+| systemd → num-link | 5,61 s | peu : la chaîne s'arrête à `systemd-udevd` (journal, remontage de la racine, udev) | rien de sûr à couper de plus |
+| pi-sim, lancement → USB ouvert | 2,86 s | ~0,5 s en ouvrant l'USB avant de monter le relais sans fil | **non** pour l'instant : demande de réordonner `_open` (le relais enveloppe la liaison) ; à faire seulement après une mesure ligne à ligne sur le Pi (`démarrage : début` donne déjà le temps de Python et des imports) |
+
+Fait aussi : sur un Mac (Pi virtuel), l'annonce mDNS par zeroconf (1,6 s de
+sondage) se fait dans un fil et ne retarde plus la liaison ; sur le Pi,
+c'est avahi (immédiat). Franchement : sans toucher à l'initramfs ni à la
+fréquence, il reste au mieux une seconde à gagner ; avec, 2 à 3 s, au prix
+d'un Pi qui peut ne plus démarrer.
+
 Mesurer, après un redémarrage :
 
 ```sh

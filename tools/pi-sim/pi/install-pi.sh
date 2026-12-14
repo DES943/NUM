@@ -432,14 +432,18 @@ if [ "$FAST_BOOT" = 1 ]; then
     FAST_TEXT="oui"
     CONFIG=/boot/firmware/config.txt
     [ -f "$CONFIG" ] || CONFIG=/boot/config.txt
-    for line in disable_splash=1 boot_delay=0; do
+    # Point 27 : ni caméra ni écran sur le module, le firmware ne les
+    # cherche plus ; son HDMI coupé (le son passe par le Bluetooth)
+    for line in disable_splash=1 boot_delay=0 camera_auto_detect=0 display_auto_detect=0; do
         key=${line%%=*}
         if grep -q "^$key=" "$CONFIG"; then
             sed -i "s/^$key=.*/$line/" "$CONFIG"
         else
-            echo "$line" >> "$CONFIG"
+            # [all] : la fin du fichier peut être une section [pi4], [cm5]…
+            printf '[all]\n%s\n' "$line" >> "$CONFIG"
         fi
     done
+    sed -i 's/^dtparam=audio=on$/dtparam=audio=off/' "$CONFIG"
     # Le service n'a pas besoin du réseau : on ne l'attend pas au boot
     systemctl disable --now NetworkManager-wait-online.service 2>/dev/null || true
     systemctl disable --now systemd-networkd-wait-online.service 2>/dev/null || true

@@ -107,6 +107,14 @@ def test_demarrage_rapide_garde():
     assert "systemctl unmask rpi-resize-swap-file.service" in script
 
 
+def test_demarrage_rapide_firmware():
+    """Point 27 : réglages du firmware sans risque, ajoutés sous [all]."""
+    script = _read("install-pi.sh")
+    assert "camera_auto_detect=0 display_auto_detect=0" in script
+    assert "printf '[all]\\n%s\\n'" in script
+    assert "dtparam=audio=off" in script and "initial_turbo" not in script
+
+
 def test_swap_de_secours():
     script = _read("install-pi.sh")
     assert "/usr/local/sbin/num-swap" in script and "systemctl enable num-swap.service" in script

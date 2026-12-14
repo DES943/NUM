@@ -251,13 +251,22 @@ class Advertiser:
                                      properties={"id": self.ident.hex(), "v": "1"}, addresses=addresses,
                                      server=f"{self.name.lower()}.local.")
             self._zeroconf = Zeroconf()
-            self._zeroconf.register_service(self._info, allow_name_change=True)
             self.how = "zeroconf"
-            return True
         except Exception as error:
             self.log(f"mDNS : annonce impossible ({error}) ; le Mac devra donner l'adresse (--pi)")
             self.stop()
             return False
+
+        def register(zeroconf=self._zeroconf, info=self._info):
+            # Point 27 : zeroconf sonde le réseau ~1,6 s avant d'annoncer ;
+            # dans un fil, l'USB (ou le simulateur) n'attend plus
+            try:
+                zeroconf.register_service(info, allow_name_change=True)
+            except Exception as error:
+                if self._zeroconf is zeroconf:
+                    self.log(f"mDNS : annonce impossible ({error}) ; le Mac devra donner l'adresse (--pi)")
+        threading.Thread(target=register, daemon=True, name="mDNS : annonce").start()
+        return True
 
     def check(self) -> None:
         """avahi-publish arrêté (avahi-daemon pas encore prêt au démarrage,
