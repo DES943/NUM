@@ -58,6 +58,7 @@ private:
   Link::Session * m_session;
   Receiver m_rx;
   bool m_streaming;                // des tuiles arrivent : l'écran d'attente s'efface
+  bool m_quit;                     // le catalogue a rendu la main (paquet Quit)
   uint64_t m_sent, m_lastPacket, m_window;
   uint32_t m_old;
   unsigned m_images, m_fps;

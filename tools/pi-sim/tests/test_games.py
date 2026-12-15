@@ -180,3 +180,47 @@ def test_catalogue_starts_a_game_with_the_service_host(tmp_path, monkeypatch):
     finally:
         del builtins.essai_host
         sys.modules.pop("catalogue", None)
+
+
+def _catalogue_with_game(tmp_path, monkeypatch, game_body):
+    import shutil
+    root = games.games_dir()
+    if root is None:
+        pytest.skip("tools/strates absent")
+    pytest.importorskip("PIL")
+    jeux = tmp_path / "NUM-jeux"
+    (jeux / "games" / "essai").mkdir(parents=True)
+    shutil.copy(root / "catalogue.py", jeux / "catalogue.py")
+    (jeux / "games" / "essai" / "game.json").write_text('{"title": "Essai", "api": 1}')
+    (jeux / "games" / "essai" / "game.py").write_text(game_body)
+    monkeypatch.setenv("PISIM_JEUX", str(jeux))
+
+
+def test_back_on_the_catalogue_hands_back_to_the_calculator(tmp_path, monkeypatch):
+    """Retour sur le catalogue : paquet Q (la calculatrice revient au menu du Labo)."""
+    import sys
+    _catalogue_with_game(tmp_path, monkeypatch, "def play(link, session, host=None):\n    pass\n")
+    back = struct.pack("<cIHBB", b"K", 65536, 0, 0, 30)
+    session = FakeSession("NUM Jeux", turns=6, keys=[(23, back)])
+    server, _ = _server(FakeLink(), session, tmp_path)
+    try:
+        assert server.serve() is True
+        assert (23, b"Q") in session.sent
+    finally:
+        sys.modules.pop("catalogue", None)
+
+
+def test_back_still_held_after_a_game_does_not_leave_the_catalogue(tmp_path, monkeypatch):
+    """Retour quitte le jeu ; encore enfoncé au retour au catalogue, il ne
+    doit pas aussi quitter le catalogue."""
+    import sys
+    _catalogue_with_game(tmp_path, monkeypatch, "def play(link, session, host=None):\n    pass\n")
+    ok = struct.pack("<cIHBB", b"K", 256, 0, 0, 30)
+    held = struct.pack("<cIHBB", b"K", 65536, 0, 0, 30)
+    session = FakeSession("NUM Jeux", turns=6, keys=[(23, ok), (23, held)])
+    server, _ = _server(FakeLink(), session, tmp_path)
+    try:
+        assert server.serve() is True
+        assert (23, b"Q") not in session.sent
+    finally:
+        sys.modules.pop("catalogue", None)

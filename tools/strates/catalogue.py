@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 GAMES = Path(__file__).resolve().parent / "games"
 PORT = 23
+BACK = 65536          # touche Retour dans le masque K
+QUIT = b"Q"           # rend la main à la calculatrice (apps/strates/wire.h)
 
 
 def installed():
@@ -92,6 +94,7 @@ def serve_catalogue(link, session, host=None):
     entries = installed()
     status = ""
     waiting_for_ack = True
+    quitting = False
     print(f"Jeux du Pi : catalogue de {len(entries)} jeu(x)", flush=True)
     while session.connected:
         host.service()
@@ -104,6 +107,12 @@ def serve_catalogue(link, session, host=None):
                 print(f"Jeux du Pi : catalogue affiché, image {ack} confirmée", flush=True)
                 waiting_for_ack = False
             pressed,old = keys & ~old,keys
+            if pressed & BACK:
+                # Retour sur le catalogue : la calculatrice revient au menu du Labo
+                print("Jeux du Pi : retour au menu de la calculatrice", flush=True)
+                quitting = True
+                deadline = 0
+                continue
             if entries and pressed & 192:
                 selected=(selected+(1 if pressed & 128 else -1))%len(entries)
                 deadline=0
@@ -111,12 +120,18 @@ def serve_catalogue(link, session, host=None):
                 try:
                     _play(entries[selected][1], link, session, host)
                     status=""
+                    # Touches encore enfoncées en sortant du jeu (Retour) :
+                    # attendre qu'elles soient relâchées
+                    old = 0xFFFFFFFF
                     waiting_for_ack = True
                 except Exception as err:
                     print("Jeu interrompu",repr(err),flush=True)
                     status="Erreur de lancement"
                 deadline=0
-        if time.monotonic()>=deadline and session.connected and link.queued_frames<=2:
+        if quitting and time.monotonic()>=deadline and session.connected:
+            session.send_fast(PORT, QUIT)
+            deadline=time.monotonic()+.2
+        elif time.monotonic()>=deadline and session.connected and link.queued_frames<=2:
             entries=installed()
             selected=min(selected,max(0,len(entries)-1))
             for packet in screen(entries,selected,status,seq,session.mtu):

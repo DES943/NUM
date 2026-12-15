@@ -5,6 +5,8 @@
 namespace Strates {
 constexpr int Port = 23, TileW = 32, TileH = 16, Tiles = 150, Pixels = TileW * TileH;
 constexpr int Header = 5; // 'S', image LE16, fragment, nombre de fragments
+// 'Q' (un octet) : le catalogue rend la main (Retour sur le catalogue)
+constexpr uint8_t Quit = 'Q';
 enum KeyBits : uint32_t {
   Forward = 1,
   Reverse = 2,

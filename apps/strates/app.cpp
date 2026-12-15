@@ -1,6 +1,7 @@
 #include "app.h"
 #include "apps/i18n.h"
 #include <apps/apps_container.h>
+#include <apps/labo/session.h>
 #include <apps/num_status_view.h>
 #include <apps/shared/link/notifications.h>
 #include <ion/display.h>
@@ -81,6 +82,7 @@ Controller::Controller(Responder * parent, Link::Session * s) :
   m_frame(&m_screen, &m_waiting),
   m_session(s),
   m_streaming(false),
+  m_quit(false),
   m_sent(0), m_lastPacket(0), m_window(0),
   m_old(0),
   m_images(0), m_fps(0)
@@ -114,10 +116,23 @@ bool Controller::handleEvent(Ion::Events::Event e) {
     return false;     // Retour sans jeu : menu du Labo
   }
   update();
+  if (m_quit) {
+    // Retour sur le catalogue : menu du Labo, comme Retour dans les autres apps
+    m_quit = false;
+    AppsContainer * container = AppsContainer::sharedAppsContainer();
+    ::App::Snapshot * labo = container->laboAppSnapshot();
+    Labo::RequestMenuOnNextOpen();
+    container->switchTo(labo != nullptr ? labo : container->appSnapshotAtIndex(0));
+    return true;
+  }
   return e == Ion::Events::LinkData || e.isKeyboardEvent();
 }
 
 void Controller::fastReceived(uint8_t, const uint8_t * data, size_t size) {
+  if (size == 1 && data[0] == Quit) {
+    m_quit = true;
+    return;
+  }
   m_lastPacket = Ion::Timing::millis();
   m_streaming = true;
   KDCoordinate top = m_screen.gameTop();

@@ -236,7 +236,7 @@ class Party:
             if mode == "settings":
                 self.goto(*self.previous)
             elif mode == "pause":
-                self.goto("play")
+                self.leave()        # Retour sur la pause : sauvegarder et quitter
             elif mode == "menu":
                 self.finished.set()
             elif (mode == "create" and self.hosting) or mode == "invalid":
