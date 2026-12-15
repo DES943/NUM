@@ -11,6 +11,10 @@ PORT = 47529
 SERVICE = "_strates._tcp.local."
 DIGITS = (1024, 8192, 16384, 32768, 4, 2, 8, 131072, 1, 262144)
 SIZE, DATA, KEYS = 32, 33, 34
+# Coupure courte (faux contact, Wi-Fi qui décroche) : la partie continue et
+# la liaison se refait toute seule ; abandon seulement après RECONNECT_S.
+RECONNECT_S = 60
+RETRY_S = (0.5, 1, 2, 3, 5)
 
 
 def send_state(channel, data):
@@ -67,6 +71,9 @@ class Network(threading.Thread):
         self.pipe = self.server = self.zc = None
         self.guard = secure.PairingGuard()
         self.states = self.bytes = 0
+        self.reconnecting = False       # liaison perdue, reconnexion en cours
+        self.reconnects = 0
+        self.dest = None
 
     def stop(self):
         self.stop_event.set()
@@ -140,7 +147,11 @@ class Network(threading.Thread):
                 raise ConnectionAbortedError()
         else:
             dest = (self.address, self.port) if self.address else self.discover()
+            self.dest = dest
             sock = socket.create_connection(dest, timeout=5)
+        return self.secure(sock, pair=True)
+
+    def secure(self, sock, pair):
         self.pipe = secure.SocketPipe(sock)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.settimeout(30)
@@ -148,43 +159,98 @@ class Network(threading.Thread):
             ch = secure.server_handshake(self.pipe, self.store, self.guard, show_code=self.show)
         else:
             # New short code for every new room. No unattended joining.
-            ch = secure.client_handshake(self.pipe, self.store, pair_code=self.enter)
+            # Reconnexion : clé déjà appairée, pas de nouveau code.
+            ch = secure.client_handshake(self.pipe, self.store, pair_code=self.enter if pair else None)
         self.status, self.code = "Synchronisation du monde", ""
         sock.settimeout(12)
         return ch
+
+    def reconnect(self):
+        """Refait la liaison après une coupure, sans quitter la partie.
+        Hôte : réécoute sur le même port ; invité : se reconnecte à la même
+        adresse (ou la recherche à nouveau). Échec après RECONNECT_S."""
+        if self.pipe:
+            self.pipe.close()
+            self.pipe = None
+        deadline = time.monotonic() + RECONNECT_S
+        attempt = 0
+        while not self.stop_event.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("Liaison perdue depuis 60 s")
+            self.status = f"Reconnexion... {int(left)} s"
+            try:
+                if self.host:
+                    self.server.settimeout(min(1.0, left))
+                    try:
+                        sock, _ = self.server.accept()
+                    except socket.timeout:
+                        continue
+                else:
+                    dest = self.dest or (self.address, self.port)
+                    sock = socket.create_connection(dest, timeout=min(3.0, left))
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.settimeout(min(12.0, max(1.0, left)))
+                return self.secure(sock, pair=False)
+            except Exception as err:
+                print("Strates : reconnexion", attempt + 1, "échouée :", err, flush=True)
+                if self.pipe:
+                    self.pipe.close()
+                    self.pipe = None
+                self.stop_event.wait(RETRY_S[min(attempt, len(RETRY_S) - 1)])
+                attempt += 1
+        raise ConnectionAbortedError()
 
     def run(self):
         try:
             channel = self.connect()
             first = True
             while not self.stop_event.is_set():
-                start = time.monotonic()
-                if self.host:
-                    kind, data = channel.receive()
-                    if kind != KEYS or len(data)!=8:
-                        raise ValueError("Commandes invalides")
-                    self.remote.update(*struct.unpack("<II", data))
-                    world = self.game.snapshot(first)
-                    send_state(channel, world)
-                else:
-                    channel.send(KEYS, struct.pack("<II", *self.local.take()))
-                    world = recv_state(channel)
-                    self.game.restore(world, first)
-                self.states += 1
-                self.bytes += len(world)
-                if first:
-                    self.pipe.settimeout(4)
-                    self.connected = True
-                    self.ready.set()
-                    first = False
-                if not self.host:
-                    self.stop_event.wait(max(0, 1/30-(time.monotonic()-start)))
+                try:
+                    channel = self.exchange(channel, first)
+                    return
+                except (OSError, ValueError, EOFError, secure.SecureError) as err:
+                    if self.stop_event.is_set() or not self.ready.is_set():
+                        raise
+                    print("Strates : liaison coupée,", err or type(err).__name__, flush=True)
+                    self.connected = False
+                    self.reconnecting = True
+                    channel = self.reconnect()
+                    self.reconnects += 1
+                    self.reconnecting = False
+                    first = True            # état complet à la reprise
         except Exception as err:
             # Keep the error visible in the lobby even for platform-specific mDNS errors.
             if not self.stop_event.is_set():
                 self.error = str(err) or "Liaison interrompue"
         finally:
-            self.connected = False
+            self.connected = self.reconnecting = False
             self.stop()
             if self.zc:
                 self.zc.close()
+
+    def exchange(self, channel, first):
+        """Échange jusqu'à l'arrêt ; une coupure lève une exception."""
+        while not self.stop_event.is_set():
+            start = time.monotonic()
+            if self.host:
+                kind, data = channel.receive()
+                if kind != KEYS or len(data)!=8:
+                    raise ValueError("Commandes invalides")
+                self.remote.update(*struct.unpack("<II", data))
+                world = self.game.snapshot(first)
+                send_state(channel, world)
+            else:
+                channel.send(KEYS, struct.pack("<II", *self.local.take()))
+                world = recv_state(channel)
+                self.game.restore(world, first)
+            self.states += 1
+            self.bytes += len(world)
+            if first:
+                self.pipe.settimeout(4)
+                self.connected = True
+                self.ready.set()
+                first = False
+            if not self.host:
+                self.stop_event.wait(max(0, 1/30-(time.monotonic()-start)))
+        return channel

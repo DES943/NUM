@@ -14,6 +14,7 @@ struct Status {
   int piRate;            // messages du Pi reçus par seconde
   uint32_t lost;         // trames du canal 3 perdues (trous de numérotation)
   bool guest;            // invité : la calculatrice d'en face mène la partie, on joue à droite
+  bool reconnecting;     // l'adversaire se tait depuis 1 s : sa raquette est figée
 };
 
 /* Terrain sous une barre d'infos. Seuls les rectangles qui bougent sont

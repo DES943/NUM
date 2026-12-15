@@ -18,6 +18,10 @@ for name, restype, args in [
 ]:
     f = getattr(lib, "strates_" + name)
     f.restype, f.argtypes = restype, args
+# Ajouté pour la reconnexion : absent d'un strates.so plus ancien
+HAS_SAY = hasattr(lib, "strates_say")
+if HAS_SAY:
+    lib.strates_say.restype, lib.strates_say.argtypes = None, [P, I, S, I]
 
 
 class Engine:
@@ -40,6 +44,12 @@ class Engine:
     def labels(self, names):
         with self.lock:
             lib.strates_labels(self.ptr, "|".join(names).encode("ascii"))
+
+    def say(self, view, message, ticks=45):
+        """Ligne de message du joueur view (0 hôte, 1 invité), ~ticks/30 s."""
+        if HAS_SAY:
+            with self.lock:
+                lib.strates_say(self.ptr, view, message.encode("ascii", "replace"), ticks)
 
     def rules(self, difficulty):
         with self.lock:

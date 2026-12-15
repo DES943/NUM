@@ -322,7 +322,8 @@ class Party:
         if self.page == "game":
             self.screen.draw(self.world)
         elif self.page == "remote":
-            self.screen.draw(data=self.guest.state)
+            note = "Reconnexion..." if self.guest.reconnecting else None
+            self.screen.draw(data=self.guest.state, note=note)
         else:
             self.screen.title(*self.menu())
         return self.screen.encode(seq, self.mtu, full)
@@ -372,10 +373,17 @@ class Party:
 def play(link, session, library=None, host=None):
     """host (pisim.games.GameHost, comme pour Strates) fait tourner la boucle
     de service de pi-sim et réveille la boucle sur les octets reçus."""
-    party = Party(session.mtu, library)
+    from garde import KEEPER
+    kept = KEEPER.take("veillees")
+    if kept is not None:
+        party, worker = kept             # faux contact : même partie, image complète
+        party.mtu = session.mtu
+        party.refresh.set()
+    else:
+        party = Party(session.mtu, library)
+        worker = threading.Thread(target=party.loop, name="Veillées")
+        worker.start()
     session.set_fast_latest_only(PORT)
-    worker = threading.Thread(target=party.loop, name="Veillées")
-    worker.start()
     entering = True
     start = time.monotonic()
     last_full = 0
@@ -429,7 +437,12 @@ def play(link, session, library=None, host=None):
             else:
                 time.sleep(0.0008)
     finally:
-        party.end.set()
-        worker.join()
+        if (not session.connected and not party.end.is_set()
+                and party.page in ("game", "remote", "invite")):
+            # Calculatrice décrochée en pleine partie : gardée KEEP_S secondes
+            KEEPER.keep("veillees", party, worker, party.end.set)
+        else:
+            party.end.set()
+            worker.join()
     if party.error:
         raise party.error

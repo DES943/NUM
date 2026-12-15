@@ -17,6 +17,10 @@ PORT = 47538
 HELLO, INPUT, STATE, BYE = 60, 61, 62, 63
 VERSION = b"VEI2"
 LIMIT = 64
+# Coupure courte : l'invité garde sa place (figé) et se reconnecte seul avec
+# le même code ; il ne quitte le monde qu'après RECONNECT_S sans liaison.
+RECONNECT_S = 60
+RETRY_S = (0.5, 1, 2, 3, 5)
 DIGITS = (1024, 8192, 16384, 32768, 4, 2, 8, 131072, 1, 262144)
 
 
@@ -38,6 +42,7 @@ class Identity:
 class Invitation(secure.PairingGuard):
     def __init__(self):
         super().__init__()
+        self.rejoin = False             # un invité coupé peut revenir (même code)
         self.renew()
 
     def renew(self):
@@ -45,7 +50,7 @@ class Invitation(secure.PairingGuard):
         self.expires = time.monotonic() + 300
 
     def new_code(self):
-        if time.monotonic() > self.expires:
+        if time.monotonic() > self.expires and not self.rejoin:
             raise TimeoutError("Invitation terminée")
         return self.code
 
@@ -57,6 +62,7 @@ class Peer:
         self.ready = threading.Event()
         self.joined = self.done = self.bye = False
         self.data = None
+        self.identity = bytes(8)
 
 
 class Host(threading.Thread):
@@ -72,6 +78,7 @@ class Host(threading.Thread):
         self.error = ""
         self.sock = None
         self.last = 0
+        self.away = {}                  # identité -> [place, depuis] (liaison coupée)
 
     def stop(self):
         self.stop_flag.set()
@@ -114,14 +121,15 @@ class Host(threading.Thread):
                     except socket.timeout:
                         continue
                     with self.lock:
+                        kept = {place for place, _ in self.away.values()}
                         i = next(
-                            (x for x in range(1, LIMIT) if x not in self.peers), None
+                            (x for x in range(1, LIMIT) if x not in self.peers and x not in kept), None
                         )
                         if (
                             not i
                             or self.stop_flag.is_set()
                             or self.invite.locked
-                            or time.monotonic() > self.invite.expires
+                            or (time.monotonic() > self.invite.expires and not self.away)
                         ):
                             client.close()
                             continue
@@ -150,6 +158,7 @@ class Host(threading.Thread):
                 or data[5] > 7
             ):
                 return
+            p.identity = bytes(data[6:])
             self.connections.put((p, data[4], data[5], data[6:]))
             if not p.ready.wait(4):
                 return
@@ -169,24 +178,46 @@ class Host(threading.Thread):
             p.done = True
 
     def tick(self, world, keys):
+        now = time.monotonic()
         while not self.connections.empty():
             peer, job, color, identity = self.connections.get()
-            if not peer.done:
+            if peer.done:
+                continue
+            back = self.away.pop(bytes(identity), None)
+            if back is not None:
+                # Retour après une coupure : même place, état complet renvoyé
+                with self.lock:
+                    self.peers.pop(peer.i, None)
+                    peer.i = back[0]
+                    self.peers[peer.i] = peer
+                print(f"Veillées : invité {peer.i} reconnecté", flush=True)
+            else:
                 world.join(peer.i, job, color, identity)
-                peer.joined = True
+            peer.joined = True
         with self.lock:
             peers = list(self.peers.values())
             for p in peers:
                 if p.done:
-                    if p.joined:
+                    if p.joined and not p.bye and not self.stop_flag.is_set():
+                        # Coupure : la place est gardée, le personnage figé
+                        self.away[p.identity] = [p.i, now]
+                        lib.v_key(world.ptr, p.i, 0, 0)
+                        print(f"Veillées : invité {p.i} coupé, place gardée {RECONNECT_S} s", flush=True)
+                    elif p.joined:
                         world.leave(p.i)
                     p.joined = False
-                    self.peers.pop(p.i, None)
+                    if self.peers.get(p.i) is p:
+                        self.peers.pop(p.i, None)
+        for identity, (place, since) in list(self.away.items()):
+            if now - since > RECONNECT_S:
+                world.leave(place)
+                del self.away[identity]
+                print(f"Veillées : invité {place} parti (liaison perdue)", flush=True)
+        self.invite.rejoin = bool(self.away)
         active = [p for p in peers if p.joined]
         for p in active:
             lib.v_key(world.ptr, p.i, *p.keys.take())
         result = world.step(keys, True)
-        now = time.monotonic()
         publish = now - self.last >= 0.046
         if publish:
             self.last = now
@@ -244,6 +275,8 @@ class Guest(threading.Thread):
         self.prompt = self.bye = False
         self.state = None
         self.frames = 0
+        self.reconnecting = False       # liaison coupée : image figée, reconnexion
+        self.reconnects = 0
 
     def stop(self):
         self.stop_flag.set()
@@ -264,31 +297,68 @@ class Guest(threading.Thread):
             address = self.addr or discover(self.stop_flag)
             if self.stop_flag.is_set():
                 return
-            sock = socket.create_connection(address, timeout=4)
-            self.pipe = secure.SocketPipe(sock)
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            sock.settimeout(30)
-            ch = secure.client_handshake(self.pipe, Identity(), pair_code=self.enter)
-            sock.settimeout(5)
-            ch.send(HELLO, VERSION + bytes((self.job, self.color)) + self.identity)
+            deadline = None
+            attempt = 0
             while not self.stop_flag.is_set():
-                start = time.monotonic()
-                ch.send(INPUT, struct.pack("<II", *self.keys.take()))
-                kind, data = ch.receive()
-                if kind == BYE:
-                    self.bye = True
-                    break
-                if kind != STATE:
-                    raise ValueError("État manquant")
-                z = zlib.decompressobj()
-                raw = z.decompress(data, 16384)
-                if not z.eof or z.unused_data:
-                    raise ValueError("État invalide")
-                self.state = raw
-                self.frames += 1
-                self.stop_flag.wait(max(0, 0.05 - time.monotonic() + start))
+                try:
+                    ch = self.open(address, first=self.state is None)
+                    if deadline is not None:
+                        self.reconnects += 1
+                        print("Veillées : reconnecté à l'hôte", flush=True)
+                    deadline, attempt = None, 0
+                    self.reconnecting = False
+                    self.exchange(ch)
+                    return
+                except Exception as err:
+                    if self.stop_flag.is_set():
+                        return
+                    if self.state is None:
+                        raise               # jamais entré : erreur visible tout de suite
+                    now = time.monotonic()
+                    if deadline is None:
+                        deadline = now + RECONNECT_S
+                        self.reconnecting = True
+                        print("Veillées : liaison coupée,", err or type(err).__name__, flush=True)
+                    if now > deadline:
+                        raise TimeoutError("Liaison perdue depuis 60 s")
+                    if self.pipe:
+                        self.pipe.close()
+                        self.pipe = None
+                    self.stop_flag.wait(RETRY_S[min(attempt, len(RETRY_S) - 1)])
+                    attempt += 1
         except Exception as err:
             if not self.stop_flag.is_set():
                 self.error = str(err) or "Session terminée"
         finally:
+            self.reconnecting = False
             self.stop()
+
+    def open(self, address, first):
+        sock = socket.create_connection(address, timeout=4)
+        self.pipe = secure.SocketPipe(sock)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(30 if first else 8)
+        # Reconnexion : le code déjà tapé, sans le redemander
+        code = self.enter if first else (lambda: int(self.code))
+        ch = secure.client_handshake(self.pipe, Identity(), pair_code=code)
+        sock.settimeout(5)
+        ch.send(HELLO, VERSION + bytes((self.job, self.color)) + self.identity)
+        return ch
+
+    def exchange(self, ch):
+        while not self.stop_flag.is_set():
+            start = time.monotonic()
+            ch.send(INPUT, struct.pack("<II", *self.keys.take()))
+            kind, data = ch.receive()
+            if kind == BYE:
+                self.bye = True
+                break
+            if kind != STATE:
+                raise ValueError("État manquant")
+            z = zlib.decompressobj()
+            raw = z.decompress(data, 16384)
+            if not z.eof or z.unused_data:
+                raise ValueError("État invalide")
+            self.state = raw
+            self.frames += 1
+            self.stop_flag.wait(max(0, 0.05 - time.monotonic() + start))

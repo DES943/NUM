@@ -169,3 +169,14 @@ def test_datagrams_are_authenticated_and_never_replayed():
     # Les deux sens n'ont pas les mêmes clés
     back, _ = _datagrams(b"s" * 32, b"k" * 32, b"t" * 32, False)
     assert receive.open(back.seal(b"\x03retour")) is None
+
+
+def test_generic_store_name_is_not_self(tmp_path):
+    """Strates nomme son carnet « Strates » sur chaque Pi : le joueur d'en face
+    porte le même nom et doit rester appairable (seul NUM-xxxx compare le nom)."""
+    one = secure.PairStore(str(tmp_path / "one.json"), "Strates")
+    other = secure.PairStore(str(tmp_path / "two.json"), "Strates")
+    assert not one.is_self(other.ident, "Strates")
+    one.remember(other.ident, "Strates", b"k" * 32)
+    assert one.key_for(other.ident) == b"k" * 32
+    assert one.drop_self() == []

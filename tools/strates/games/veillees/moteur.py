@@ -38,6 +38,10 @@ for name, ret, args in [
     f = getattr(lib, "v_" + name)
     f.restype = ret
     f.argtypes = args
+# Ajouté pour la reconnexion : absent d'un veillees.so plus ancien
+HAS_SCREEN_NOTE = hasattr(lib, "v_screen_note")
+if HAS_SCREEN_NOTE:
+    lib.v_screen_note.restype, lib.v_screen_note.argtypes = None, [P, S]
 
 
 class Keys:
@@ -74,9 +78,11 @@ class Display:
     def title(self, page, cursor, rows):
         lib.v_title(self.ptr, page, cursor, "\n".join(rows).encode())
 
-    def draw(self, game=None, data=None):
+    def draw(self, game=None, data=None, note=None):
         if data is not None and not lib.v_receive(self.ptr, data, len(data)):
             raise ValueError("État réseau invalide")
+        if note and HAS_SCREEN_NOTE:
+            lib.v_screen_note(self.ptr, note.encode())
         lib.v_draw(self.ptr, game.ptr if game else None)
 
     def encode(self, seq, mtu, full):

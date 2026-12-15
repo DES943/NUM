@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import select
 import socket
@@ -75,6 +76,9 @@ P = int(
 G = 2
 DH_SIZE = 256
 
+
+# Nom de module unique (/etc/num-link/nom, --nom-module) : NUM-5B12…
+_MODULE_NAME = re.compile(r"NUM-\S+")
 
 class SecureError(Exception):
     """Poignée de main ratée, code faux, enregistrement altéré, pair refusé."""
@@ -545,7 +549,9 @@ class PairStore:
         """Cet identifiant ou ce nom de module est-il celui de cette machine ?"""
         if ident is not None and bytes(ident) == self.ident:
             return True
-        return bool(name) and name == self.name
+        # Par le nom seulement pour un nom de module unique (NUM-xxxx) : un nom
+        # générique (« Strates » sur chaque Pi) désigne aussi les autres
+        return bool(name) and name == self.name and _MODULE_NAME.fullmatch(name) is not None
 
     def drop_self(self) -> list:
         """Retire les fiches d'appairage qui pointent vers soi -> [nom]."""

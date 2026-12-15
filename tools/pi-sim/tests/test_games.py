@@ -224,3 +224,34 @@ def test_back_still_held_after_a_game_does_not_leave_the_catalogue(tmp_path, mon
         assert (23, b"Q") not in session.sent
     finally:
         sys.modules.pop("catalogue", None)
+
+
+def test_catalogue_reopens_a_kept_game(tmp_path, monkeypatch):
+    """Faux contact en pleine partie : à la reconnexion, le catalogue rouvre
+    directement la partie gardée (garde.KEEPER)."""
+    import sys
+    import threading
+    _catalogue_with_game(tmp_path, monkeypatch,
+                         "import builtins\n"
+                         "def play(link, session, host=None):\n"
+                         "    builtins.essai_repris = True\n")
+    root = games.games_dir()
+    sys.path.insert(0, str(root))
+    import garde
+    stop = threading.Event()
+    worker = threading.Thread(target=stop.wait)
+    worker.start()
+    garde.KEEPER.keep("essai", object(), worker, stop.set)
+    session = FakeSession("NUM Jeux", turns=3)
+    server, _ = _server(FakeLink(), session, tmp_path)
+    import builtins
+    builtins.essai_repris = False
+    try:
+        assert server.serve() is True
+        assert builtins.essai_repris
+    finally:
+        garde.KEEPER.take("essai")
+        stop.set()
+        worker.join()
+        del builtins.essai_repris
+        sys.modules.pop("catalogue", None)

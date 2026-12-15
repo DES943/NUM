@@ -303,6 +303,11 @@ class Party:
 
     def update(self, mask, press):
         net = self.network
+        if net and net.reconnecting and self.game and time.monotonic() >= getattr(self, "said", 0):
+            # Coupure courte : la partie continue, l'autre joueur est figé
+            text = "Hote : reconnexion..." if self.guest else "Joueur 2 : reconnexion..."
+            self.game.say(int(self.guest), text, 45)
+            self.said = time.monotonic() + 1
         if net and net.error and self.mode != "error":
             print("Wi-Fi", net.error, flush=True)
             self.mode = "error"
@@ -394,10 +399,17 @@ class Party:
 
 
 def serve(link, session, opt, host=None):
-    party = Party(opt, session.mtu)
+    from garde import KEEPER
+    kept = KEEPER.take("strates")
+    if kept is not None:
+        party, worker = kept             # faux contact : même partie, image complète
+        party.mtu = session.mtu
+        party.refresh.set()
+    else:
+        party = Party(opt, session.mtu)
+        worker = threading.Thread(target=party.loop, name="Strates")
+        worker.start()
     session.set_fast_latest_only(PORT)
-    worker = threading.Thread(target=party.loop, name="Strates")
-    worker.start()
     start = last_key = time.monotonic()
     size = frames = 0
     received = []
@@ -445,8 +457,13 @@ def serve(link, session, opt, host=None):
                 received.clear()
             time.sleep(.0007)
     finally:
-        party.finished.set()
-        worker.join()
+        if (not session.connected and not party.finished.is_set()
+                and (party.mode in ("play", "pause") or party.network)):
+            # Calculatrice décrochée en pleine partie : gardée KEEP_S secondes
+            KEEPER.keep("strates", party, worker, party.finished.set)
+        else:
+            party.finished.set()
+            worker.join()
     if party.error:
         raise party.error
 

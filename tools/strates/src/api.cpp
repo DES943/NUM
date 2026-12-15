@@ -28,6 +28,10 @@ void strates_labels(Engine* e, const char* data) {
     labels.erase(0, split + 1);
   }
 }
+// Message court en jeu pour un joueur (liaison coupée, reconnexion…)
+void strates_say(Engine* e, int view, const char* message, int ticks) {
+  e->g.s.p[!!view].say(string(message), clamp(ticks, 1, 600));
+}
 void strates_close(Engine* e) {
   delete e;
 }

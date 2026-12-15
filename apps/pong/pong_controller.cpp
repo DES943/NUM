@@ -11,7 +11,7 @@ PongController::PongController(Responder * parentResponder, Link::Session * sess
   ViewController(parentResponder),
   Timer(1),                    // 300 ms : filet de sécurité, LinkData suffit
   m_game(),
-  m_status{false, 0, -1, 0, 0, false},
+  m_status{false, 0, -1, 0, 0, false, false},
   m_view(&m_game, &m_status),
   m_waiting(NumIcons::Icon::Game),
   m_frame(&m_view, &m_waiting),
@@ -30,7 +30,9 @@ PongController::PongController(Responder * parentResponder, Link::Session * sess
   m_rttNext(0),
   m_lastHostTime(0),
   m_lastHostTimeAt(0),
-  m_lastHostState(0)
+  m_lastHostState(0),
+  m_lostAt(0),
+  m_lastHeard(0)
 {
   // Seule la dernière position compte, dans les deux sens (§5.4)
   m_session->setFastLatestOnly(k_port, true);
@@ -89,6 +91,7 @@ void PongController::receive(uint64_t now) {
       continue;
     }
     m_piMessagesSince++;
+    m_lastHeard = now;
     m_lastPiTime = get32(message + 3);
     m_rightTrack.add(m_lastPiTime, get16(message + 1), now);
     m_lastPiTimeAt = now;
@@ -112,6 +115,7 @@ void PongController::receiveState(const uint8_t * message, uint64_t now) {
     m_view.reloadAll();
   }
   m_piMessagesSince++;
+  m_lastHeard = now;
   m_lastHostState = now;
   m_lastHostTime = get32(message + 3);
   m_lastHostTimeAt = now;
@@ -178,14 +182,28 @@ void PongController::frame() {
     m_lastHostTime = 0;
     statusChanged = true;
   }
+  if (!connected && m_status.connected) {
+    m_lostAt = now;
+  }
   if (connected && !m_status.connected) {
-    m_game.reset();            // un nouvel adversaire : nouvelle partie
+    /* Faux contact, gel ou coupure courte : on reprend la même partie.
+     * Après une longue coupure (ou à la première connexion) : nouvelle partie */
+    if (m_lostAt == 0 || now - m_lostAt > k_resumeMs) {
+      m_game.reset();
+    }
+    m_lostAt = 0;
+    m_lastHeard = now;
     m_rightTrack.reset(m_game.rightPaddle());
     m_rttCount = m_rttNext = 0;
     m_lastPiTime = 0;
   }
   m_status.connected = connected;
   receive(now);
+  bool reconnecting = connected && now - m_lastHeard > k_silentMs;
+  if (reconnecting != m_status.reconnecting) {
+    m_status.reconnecting = reconnecting;
+    statusChanged = true;
+  }
   int elapsed = static_cast<int>(now - m_lastFrame);
   m_lastFrame = now;
   int ticks = 0;

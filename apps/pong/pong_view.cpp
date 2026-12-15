@@ -68,6 +68,10 @@ void PongView::statusText(char * buffer, int size) const {
     appendText(p, end, "Connexion au module...");   // caché par l'écran d'attente
     return;
   }
+  if (m_status->reconnecting) {
+    appendText(p, end, "Adversaire : reconnexion...");
+    return;
+  }
   if (m_status->guest) {
     p = appendText(p, end, "Invite\xcc\x81" "e (droite)  ");   // NFKD : Invitée
   }

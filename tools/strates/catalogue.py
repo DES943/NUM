@@ -84,6 +84,16 @@ def _play(game, link, session, host):
     return play(link, session, host=host) if takes_host else play(link, session)
 
 
+def _pending_game(entries):
+    """game.py d'une partie gardée (garde.KEEPER) encore à reprendre."""
+    try:
+        from garde import KEEPER
+    except ImportError:
+        return None
+    name = KEEPER.pending()
+    return next((path for _, path in entries if path.parent.name == name), None)
+
+
 def serve_catalogue(link, session, host=None):
     """Catalogue jusqu'à la déconnexion. host (pisim.games.GameHost) fait
     tourner la boucle de service de pi-sim (MODULE, notifications, port 6)
@@ -96,6 +106,15 @@ def serve_catalogue(link, session, host=None):
     waiting_for_ack = True
     quitting = False
     print(f"Jeux du Pi : catalogue de {len(entries)} jeu(x)", flush=True)
+    resume = _pending_game(entries)
+    if resume is not None and session.connected:
+        # Partie gardée après un faux contact : rouverte directement
+        try:
+            _play(resume, link, session, host)
+        except Exception as err:
+            print("Jeu interrompu", repr(err), flush=True)
+            status = "Erreur de lancement"
+        old = 0xFFFFFFFF
     while session.connected:
         host.service()
         while (msg := session.receive_fast()) is not None:

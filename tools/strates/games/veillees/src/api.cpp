@@ -119,6 +119,10 @@ int v_receive(Screen* s, const void* buf, int size) {
   s->view = v;
   return 1;
 }
+// Message local sur l'image reçue d'un autre Pi (liaison coupée, reconnexion)
+void v_screen_note(Screen* s, const char* text) {
+  s->view.hero.note(text, 30);
+}
 void v_draw(Screen* s, VGame* g) {
   if (g) g->view(0, s->view);
   s->art.scene(s->view);

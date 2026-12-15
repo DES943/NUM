@@ -165,6 +165,54 @@ class TestVeillees(unittest.TestCase):
             w.close()
         self.assertFalse(self.library.file(1).exists())
 
+    def test_short_cut_keeps_the_guest(self):
+        """Coupure de la liaison : l'invité garde sa place, se reconnecte seul
+        avec le même code (sans le redemander) et la partie continue."""
+        import socket
+        import threading
+        from games.veillees.serveur import serve
+
+        root = self.library.path / "serveur"
+        host = Host("127.0.0.1", 0, False)
+        stop = threading.Event()
+        worker = threading.Thread(target=serve, args=(root, 1, stop, host))
+        worker.start()
+        try:
+            self.assertTrue(host.ready.wait(3))
+            g = Guest(0, 2, ("127.0.0.1", host.port))
+            g.start()
+            try:
+                g.code = f"{host.invite.code:04d}"
+                end = time.monotonic() + 6
+                while g.frames < 3 and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertGreaterEqual(g.frames, 3)
+                place = next(iter(host.peers))
+                g.pipe.sock.shutdown(socket.SHUT_RDWR)      # faux contact
+                end = time.monotonic() + 10
+                while not host.away and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertTrue(host.away)                   # place gardée
+                end = time.monotonic() + 15
+                while g.reconnects < 1 and time.monotonic() < end:
+                    time.sleep(0.05)
+                self.assertEqual(g.reconnects, 1, g.error)
+                self.assertFalse(g.prompt)                    # code non redemandé
+                frames = g.frames
+                end = time.monotonic() + 4
+                while g.frames < frames + 3 and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertGreaterEqual(g.frames, frames + 3)
+                self.assertEqual(g.error, "")
+                self.assertFalse(host.away)
+                self.assertIn(place, host.peers)
+            finally:
+                g.stop()
+                g.join(3)
+        finally:
+            stop.set()
+            worker.join(4)
+
     def test_keys(self):
         k = Keys()
         k.put(512)

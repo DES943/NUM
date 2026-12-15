@@ -60,6 +60,11 @@ private:
   uint32_t m_lastHostTime;     // invité : heure de l'hôte, renvoyée en écho
   uint64_t m_lastHostTimeAt;
   uint64_t m_lastHostState;    // invité : dernier ÉTAT reçu (redevient hôte après 3 s)
+  uint64_t m_lostAt;           // liaison perdue à cet instant (0 : jamais ou revenue)
+  uint64_t m_lastHeard;        // dernier message de l'adversaire (ÉTAT ou RAQUETTE)
+  /* Coupure plus courte : la partie (score compris) reprend telle quelle */
+  static constexpr uint64_t k_resumeMs = 60000;
+  static constexpr uint64_t k_silentMs = 1000;
 };
 
 }

@@ -55,6 +55,35 @@ class TestPair(unittest.TestCase):
                 a.stop();b.stop();a.join(5);b.join(5)
                 host.close();guest.close()
 
+    def test_short_cut_reconnects_without_leaving(self):
+        """Coupure de la liaison en pleine partie : pas d'erreur, reconnexion
+        automatique avec la clé appairée, puis état complet resynchronisé."""
+        with tempfile.TemporaryDirectory() as tmp:
+            host, guest = Engine(71203), Engine(4502)
+            host.freeplay()
+            a=Network(host,True,Path(tmp)/"one",bind="127.0.0.1",port=0,advertise=False)
+            a.start()
+            self.assertTrue(a.listening.wait(3))
+            b=Network(guest,False,Path(tmp)/"two","127.0.0.1",port=a.port)
+            b.start()
+            try:
+                self.assertTrue(until(lambda: a.code and b.prompt))
+                b.code=a.code
+                self.assertTrue(b.ready.wait(6),f"{a.error} / {b.error}")
+                # Faux contact : la socket de l'invité tombe
+                b.pipe.sock.shutdown(2) if hasattr(b.pipe, "sock") else b.pipe.close()
+                self.assertTrue(until(lambda: b.reconnecting or b.reconnects, 6))
+                self.assertTrue(until(lambda: b.reconnects >= 1 and b.connected, 15), f"{a.error} / {b.error}")
+                self.assertIsNone(a.error)
+                self.assertIsNone(b.error)
+                for _ in range(5):
+                    host.step(1,0,True)
+                target=host.snapshot()
+                self.assertTrue(until(lambda:guest.snapshot()==target))
+            finally:
+                a.stop();b.stop();a.join(5);b.join(5)
+                host.close();guest.close()
+
     def test_keys(self):
         keys=Keys();keys.update(2);keys.update(0)
         self.assertEqual(keys.take(),(0,2))
