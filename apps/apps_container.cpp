@@ -139,6 +139,10 @@ void AppsContainer::suspend(bool checkIfOnOffKeyReleased) {
     if (s_activeApp != nullptr
         && s_activeApp->snapshot()->descriptor()->homeVisibility() != App::Descriptor::HomeVisibility::Always) {
       switchTo(appSnapshotAtIndex(0));
+    } else if (s_activeApp != nullptr && s_activeApp->snapshot() == appSnapshotAtIndex(0)) {
+      /* L'Accueil reste affiché : sans recalcul, sa grille gardait l'icône du
+       * Labo (visible mais inerte, puis disparue au défilement) */
+      static_cast<Home::App *>(s_activeApp)->reloadGrid();
     }
   }
   resetShiftAlphaStatus();

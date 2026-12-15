@@ -39,6 +39,23 @@ const uint16_t * Bitmap(Icon icon) {
   return k_bitmaps[index];
 }
 
+int InkShift(const uint16_t * bitmap) {
+  /* Beaucoup de dessins laissent des lignes vides en bas : sans décalage,
+   * l'icône paraît collée en haut de sa ligne. On centre l'encre. */
+  int first = 0;
+  while (first < k_size && bitmap[first] == 0) {
+    first++;
+  }
+  if (first == k_size) {
+    return 0;
+  }
+  int last = k_size - 1;
+  while (bitmap[last] == 0) {
+    last--;
+  }
+  return ((k_size - 1 - last) - first) / 2;
+}
+
 KDCoordinate Draw(KDContext * ctx, Icon icon, KDPoint origin, int scale, KDColor color, KDColor background) {
   const uint16_t * bitmap = Bitmap(icon);
   if (bitmap == nullptr) {
@@ -54,8 +71,10 @@ KDCoordinate Draw(KDContext * ctx, Icon icon, KDPoint origin, int scale, KDColor
   KDCoordinate side = k_size * scale;
   KDColor pixels[k_size * k_maxScale * k_maxScale];
   KDColor working[k_size * k_maxScale * k_maxScale];
+  int shift = InkShift(bitmap);
   for (int row = 0; row < k_size; row++) {
-    uint16_t bits = bitmap[row];
+    int source = row - shift;
+    uint16_t bits = source >= 0 && source < k_size ? bitmap[source] : 0;
     for (int dy = 0; dy < scale; dy++) {
       for (int column = 0; column < k_size; column++) {
         KDColor c = (bits & (1 << (k_size - 1 - column))) ? color : background;

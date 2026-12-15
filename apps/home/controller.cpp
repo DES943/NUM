@@ -195,6 +195,14 @@ void Controller::didBecomeFirstResponder() {
   Container::activeApp()->setFirstResponder(m_view.selectableTableView());
 }
 
+void Controller::reloadGrid() {
+  int position = selectionDataSource()->selectedRow()*k_numberOfColumns+selectionDataSource()->selectedColumn();
+  int clamped = position < 0 ? 0 : grid().clampedPosition(position);
+  selectionDataSource()->selectCellAtLocation(clamped % k_numberOfColumns, clamped / k_numberOfColumns);
+  m_view.selectableTableView()->reloadData();
+  m_view.reloadBottomRow(this, numberOfIcons(), k_numberOfColumns);
+}
+
 void Controller::viewWillAppear() {
   KDIonContext::sharedContext()->zoomInhibit = true;
   KDIonContext::sharedContext()->updatePostProcessingEffects();

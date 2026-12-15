@@ -20,6 +20,7 @@ public:
     Descriptor * descriptor() override;
   };
   void redraw();
+  void reloadGrid() { m_controller.reloadGrid(); }
   virtual void didBecomeActive(Window * window);
   static App * app() {
     return static_cast<App *>(Container::activeApp());

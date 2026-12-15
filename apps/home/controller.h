@@ -18,6 +18,9 @@ public:
   void didBecomeFirstResponder() override;
   void viewWillAppear() override;
   void viewDidDisappear() override;
+  /* NUM : la grille a changé sans quitter l'Accueil (Labo masqué à
+   * l'extinction) : sélection ramenée sur une icône existante, tout redessiné */
+  void reloadGrid();
 
   int numberOfRows() const override;
   int numberOfColumns() const override;

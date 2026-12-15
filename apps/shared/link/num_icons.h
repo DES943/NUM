@@ -25,6 +25,8 @@ constexpr KDColor k_card = KDColor::RGB24(0xFDF1E2);
 
 // Bitmap d'une icône (14 lignes, bit 13 = colonne de gauche) ; nullptr pour None
 const uint16_t * Bitmap(Icon icon);
+// Décalage vertical (lignes) qui centre l'encre du dessin dans k_size
+int InkShift(const uint16_t * bitmap);
 
 /* Dessine l'icône à (x, y), en scale x scale pixels par point, couleur sur
  * fond. Rend la largeur occupée (0 pour None). */
