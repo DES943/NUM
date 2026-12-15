@@ -68,6 +68,8 @@ POSITION_PERIOD = 1.0           # POSITION toutes les secondes pendant la lectur
 PALETTE = 0x12                  # Pi -> calculatrice, canal 2, port 17 : couleurs de la palette
 PREPARATION = 0xA4              # Pi -> calculatrice, port 18 : conversion en cours, la lecture attend
 USAGE = 0xA5                    # Pi -> calculatrice, port 18 : charge de pi-sim (CONSO)
+SOUND = 0xA7                    # Pi -> calculatrice, port 18 : SON + état u8 + texte (« sans son » et pourquoi)
+SOUND_OFF, SOUND_ON, SOUND_WAIT = 0, 1, 2
 PREPARE_BUFFER = 3.0            # s converties d'avance avant de lire (convert.BUFFER_SECONDS)
 PREPARATION_PERIOD = 0.25       # s entre deux PRÉPARATION
 USAGE_PERIOD = 0.5              # s entre deux CONSO
@@ -1392,6 +1394,21 @@ def end_message(images: int, tiles: int, milliseconds: int, skipped: int = 0) ->
             + milliseconds.to_bytes(4, "little") + skipped.to_bytes(4, "little"))
 
 
+def sound_message(state: int, text: str = "") -> bytes:
+    """SON : état du son de la lecture (0 sans son, 1 son sur le casque,
+    2 en attente du casque) et une raison courte (≤ 40 octets, NFKD : la
+    calculatrice l'affiche en petite police)."""
+    import unicodedata
+    raw = unicodedata.normalize("NFKD", text).encode("utf-8")[:40]
+    while raw:
+        try:
+            raw.decode("utf-8")
+            break
+        except UnicodeDecodeError:
+            raw = raw[:-1]
+    return bytes([SOUND, state & 0xFF]) + raw
+
+
 def preparation_message(percent: int, ahead_s: float) -> bytes:
     ahead = 0xFFFF if ahead_s == math.inf else min(0xFFFF, int(ahead_s * 10))
     return bytes([PREPARATION, max(0, min(100, int(percent)))]) + ahead.to_bytes(2, "little")
@@ -1485,6 +1502,7 @@ class Streamer:
         self.audio = None               # audio.AudioPlayer : son sur le casque Bluetooth, ou None
         self.on_volume = None           # fonction(volume, muet) : volume du casque (AVRCP)
         self.volume = None              # volume du casque au départ (%) : annoncé à la calculatrice
+        self.sound_note = None          # (état, texte) SON à annoncer au départ (pas de piste, à refaire…)
         self._frame_bytes = 2048.0      # taille moyenne d'une trame (retard de la file USB)
         self._link_rate = 600_000.0     # débit de la liaison (octets/s), moyenne glissante
 
@@ -1760,6 +1778,9 @@ class Streamer:
             if self.volume is not None:
                 # Volume gardé pour ce casque : la calculatrice l'affiche (Alpha + / Alpha −)
                 self.session.send_normal(PORT_CATALOG, bytes([VOLUME, max(0, min(100, self.volume)), 0]))
+        if self.sound_note is not None:
+            self.session.send_normal(PORT_CATALOG, sound_message(*self.sound_note))
+        sound_state = None
         from .meter import ProcessMeter
         from . import priority
         priority.set_thread("haute")    # l'envoi passe avant la conversion (Windows)
@@ -1843,6 +1864,11 @@ class Streamer:
                     heard = self.audio.video_position(time.monotonic()) if playing else None
                     if heard is not None:
                         media_base, media_start = heard, now
+                    if self.audio.state != sound_state and self.audio.state != "attente":
+                        sound_state = self.audio.state
+                        state = SOUND_ON if sound_state == "actif" else SOUND_OFF
+                        self.session.send_normal(PORT_CATALOG, sound_message(
+                            state, "" if state == SOUND_ON else "casque muet"))
                 if now - last_usage >= USAGE_PERIOD:
                     self._send_usage(source, media_time(now))
                     last_usage = now
@@ -2021,6 +2047,7 @@ class Streamer:
             "usage": self.usage_summary(), "stages": stage_report(stages),
             "audio": None if self.audio is None or not self.audio.active else
             {"starts": self.audio.starts, "shift_ms": round(self.audio.sync.shift * 1000),
+             "opens": getattr(self.audio.speaker, "opens", 0), "state": self.audio.state,
              "delays_ms": list(self.audio.delays[:1] + self.audio.delays[-1:])},
             "usb_host": usb_host_report(link_stats.since(usb_mark), sent_seconds, self.images)
             if usb_mark is not None else None,
@@ -2082,7 +2109,12 @@ def print_result(result: dict, log) -> None:
     a = result.get("audio")
     if a:
         delays = a.get("delays_ms") or []
-        text = f"         son : horloge maître, lancé {a['starts']} fois (départ, reprise, avance)"
+        if a.get("state") == "sans son":
+            text = (f"         son : SANS SON (rien n'est sorti du casque), vidéo sur l'horloge système ; "
+                    f"sortie ouverte {a.get('opens', 0)} fois")
+        else:
+            text = (f"         son : horloge maître, source lancée {a['starts']} fois (départ, reprise, avance) ; "
+                    f"sortie Bluetooth ouverte {a.get('opens', 0)} fois")
         if delays:
             text += f" ; retard du son {delays[0]} ms au début, {delays[-1]} ms à la fin (tampons + casque)"
         text += f" ; avance sur l'image {a.get('shift_ms', 0)} ms (retard de l'image - réglage)"

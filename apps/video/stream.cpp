@@ -733,6 +733,14 @@ bool ParseVolume(const uint8_t * payload, size_t length, uint8_t * volume) {
   return true;
 }
 
+bool ParseSound(const uint8_t * payload, size_t length, uint8_t * state) {
+  if (length < 2 || payload[0] != k_sound) {
+    return false;
+  }
+  *state = payload[1];
+  return true;
+}
+
 size_t EncodeSpeed(uint16_t percent, uint8_t * out) {
   out[0] = k_speed;
   put16(out + 1, percent);

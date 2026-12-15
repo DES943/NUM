@@ -85,19 +85,19 @@ def test_store_and_simulated_headsets(tmp_path):
     assert audio.AudioStore(store.path).last == ""
 
 
-def test_sync_follows_pause_seek_and_speed():
+def test_sync_restarts_only_on_jumps_and_resume():
     sync = audio.AudioSync(shift=0.2)
     assert sync.update(0.0, 10.0, True) == ("start", 9.8)   # le son part en avance de l'image
     assert sync.update(1.0, 11.0, True) is None             # suit la vidéo
-    assert sync.update(2.0, 12.1, True) is None             # écart de 0,1 s : toléré
+    assert sync.update(2.0, 12.3, True) is None             # dérive de 0,3 s : jamais de relance
+    assert sync.update(2.5, 12.3, True) is None             # vidéo qui attend le son : pas de relance
     assert sync.update(3.0, 18.0, True) == ("start", 17.8)  # avance rapide : relancé
     assert sync.update(4.0, 19.0, False) == ("stop",)       # pause (ou 2x)
     assert sync.update(5.0, 19.0, False) is None
     assert sync.update(6.0, 19.0, True) == ("start", 18.8)  # reprise
     assert sync.update(7.0, 2.0, True) == ("start", 1.8)    # recul
-    # Référence donnée par le son : la vidéo qui la suit ne relance rien
-    assert sync.update(9.0, 5.0, True, reference=5.02) is None
-    assert sync.update(9.1, 9.0, True, reference=5.1) == ("start", 8.8)
+    sync.restart()
+    assert sync.update(7.1, 2.25, True) == ("start", 2.05)  # demandé (sortie ouverte après coup)
 
 
 def test_clock_counts_buffers_and_headset():
@@ -117,68 +117,140 @@ def test_clock_counts_buffers_and_headset():
     assert abs(clock.heard(3.0) - (10.0 + (2 * 48000 - 13440) / 48000)) < 1e-9
 
 
-class FakeFeed:
-    def __init__(self, position, gain):
-        self.position, self.gain, self.stopped = position, gain, False
-        self.clock = audio.AudioClock(headset_delay_s=0.15)
-        self.written, self.ended = 0, False
+class FakeSpeaker:
+    def __init__(self):
+        self.plays, self.pauses, self.closed = [], 0, False
+        self.gain, self.ready, self.ended, self.written, self.opens = 1.0, True, False, 0, 1
+        self.clock = None
 
-    def stop(self):
-        self.stopped = True
+    def play(self, reader, clock):
+        self.plays.append((reader, clock))
+        self.clock = clock
 
-    def poll(self):
-        return None
+    def pause(self):
+        self.pauses += 1
+
+    def close(self):
+        self.closed = True
 
     def pids(self):
         return [11, 12]
 
 
-def test_player_is_the_master_clock():
-    feeds = []
-    player = audio.AudioPlayer("film.mp4", 150, 0, 60, spawn=lambda p, g: feeds.append(FakeFeed(p, g)) or feeds[-1],
-                               log=lambda m: None, display_lag=lambda: 0.05)
+def make_player(**kw):
+    speakers = []
+
+    def speaker():
+        speakers.append(FakeSpeaker())
+        return speakers[-1]
+    player = audio.AudioPlayer("film.mp4", kw.pop("delay", 150), 0, 60, speaker=speaker, reader=lambda p: p,
+                               log=lambda m: None, **kw)
+    return player, speakers
+
+
+def test_player_is_the_master_clock_and_opens_once():
+    player, speakers = make_player(display_lag=lambda: 0.05)
     player.follow(0.0, 10.0, True)
-    feed = feeds[0]
-    assert abs(feed.position - 9.95) < 1e-9 and feed.clock.origin == feed.position
+    speaker = speakers[0]
+    position, clock = speaker.plays[0]
+    assert abs(position - 9.95) < 1e-9 and clock.origin == position
     # Rien n'est encore sorti du casque : la vidéo attend sur sa position
     assert abs(player.video_position(0.1) - 10.0) < 1e-9
-    feed.clock.note(0.5, 48000, 3840)           # 0,92 s jouées
-    heard = feed.position + (48000 - 3840) / 48000 - 0.15
-    assert abs(player.video_position(0.5) - (heard + 0.05)) < 1e-9
+    clock.note(0.5, 48000, 3840)                # 0,92 s jouées
+    heard = position + (48000 - 3840) / 48000 - 0.15
+    assert abs(player.video_position(0.5) - (heard + 0.05)) < 1e-9 and player.state == "actif"
     # La vidéo suit : aucune relance
     player.follow(0.5, player.video_position(0.5), True)
-    assert len(feeds) == 1
+    assert len(speaker.plays) == 1
     # Réglage manuel en direct : la vidéo bouge, le son continue
     player.set_offset(100)
-    assert abs(player.video_position(0.5) - (heard + 0.05 - 0.1)) < 1e-9 and len(feeds) == 1
-    # Son muet trop longtemps (casque parti) : la vidéo reprend son horloge
-    player.follow(1.0, 20.0, True)
-    assert len(feeds) == 2 and feeds[0].stopped
-    assert player.video_position(1.0 + audio.START_HOLD_S + 0.1) is None
+    assert abs(player.video_position(0.5) - (heard + 0.05 - 0.1)) < 1e-9 and len(speaker.plays) == 1
+    # Avance, pause, reprise : la source change, la sortie reste la même
+    player.follow(0.6, 30.0, True)
+    player.follow(0.7, 30.1, False)
+    player.follow(0.8, 30.1, True)
+    assert len(speakers) == 1 and len(speaker.plays) == 3 and speaker.pauses == 1
     player.close()
-    assert feeds[1].stopped and player.pids() == []
+    assert speaker.closed and player.pids() == [11, 12]
 
 
-def test_player_restarts_on_volume_with_software_gain():
-    feeds = []
-    player = audio.AudioPlayer("film.mp4", 150, 0, 60, spawn=lambda p, g: feeds.append(FakeFeed(p, g)) or feeds[-1],
-                               log=lambda m: None)
+def test_player_without_sound_falls_back_to_system_clock():
+    player, speakers = make_player()
+    player.follow(0.0, 5.0, True)
+    assert player.video_position(0.5) is not None           # attend le son, moins d'une seconde
+    assert player.video_position(0.0 + audio.START_WAIT_S + 0.1) is None
+    assert player.state == "sans son"
+    # Plus jamais d'attente pour cette lecture, même après une avance
+    player.follow(2.0, 20.0, True)
+    assert player.video_position(2.01) is None
+    # La sortie s'ouvre enfin : le son repart de la position en cours
+    speakers[0].opens = 2
+    player.follow(3.0, 21.0, True)
+    position, clock = speakers[0].plays[-1]
+    assert abs(position - (21.0 - player.sync.shift)) < 1e-9
+    clock.note(3.5, 48000, 3840)
+    assert player.video_position(3.5) is not None and player.state == "actif"
+    assert len(speakers) == 1
+
+
+def test_player_volume_changes_gain_without_restart():
+    player, speakers = make_player()
     player.follow(0.0, 0.0, True)
-    assert feeds[0].gain == audio.software_gain(60)
+    assert speakers[0].gain == audio.software_gain(60)
     player.set_volume(100)
-    player.follow(0.1, 0.1, True)
-    assert len(feeds) == 2 and feeds[1].gain == audio.software_gain(100) > 1.0
+    assert speakers[0].gain == audio.software_gain(100) > 1.0 and len(speakers[0].plays) == 1
     player.set_volume(100, muted=True)
-    player.follow(0.2, 0.2, True)
-    assert feeds[1].stopped and len(feeds) == 2             # muet : plus de son
-    hardware = audio.AudioPlayer("film.mp4", spawn=lambda p, g: feeds.append(FakeFeed(p, g)) or feeds[-1],
-                                 software_volume=False)
+    assert speakers[0].gain == 0.0 and len(speakers[0].plays) == 1
+    hardware, hw_speakers = make_player(software_volume=False)
     hardware.follow(0.0, 0.0, True)
     hardware.set_volume(90, restart=False)
-    assert feeds[-1].gain == 1.0 and not feeds[-1].stopped  # volume du casque : pas de relance
+    assert hw_speakers[0].gain == 1.0 and len(hw_speakers[0].plays) == 1
     silent = audio.AudioPlayer(None)
     silent.follow(0.0, 0.0, True)                           # vidéo sans son : rien
-    assert not silent.active
+    assert not silent.active and silent.speaker is None
+
+
+def test_speaker_opens_once_and_retries_with_growing_delay():
+    import time as _time
+    attempts = []
+
+    def failing():
+        attempts.append(_time.monotonic())
+        raise OSError(b"bluealsa: \xff\xfe PCM not found")
+    logs = []
+    speaker = audio.Speaker(failing, log=logs.append, retry=(0.05, 0.1, 0.2))
+    _time.sleep(0.45)
+    speaker.close()
+    assert 3 <= len(attempts) <= 5                         # jamais en boucle serrée
+    gaps = [b - a for a, b in zip(attempts, attempts[1:])]
+    assert gaps[0] >= 0.045 and gaps[1] >= 0.095
+    assert all("\ufffd" in line or "PCM not found" in line for line in logs)
+    # Ouverture réussie : une seule fois, quelles que soient les sources
+    opened = []
+    output = audio.FakeOutput(buffer_ms=40)
+    speaker = audio.Speaker(lambda: opened.append(1) or output, log=lambda m: None)
+    for position in (0.0, 5.0, 9.0):
+        clock = audio.AudioClock(headset_delay_s=0.0)
+        clock.start(position)
+        speaker.play(audio.ToneReader(position, amplitude=0.0, seconds=0.1), clock)
+        _time.sleep(0.08)
+    speaker.pause()
+    _time.sleep(0.05)
+    speaker.close()
+    assert len(opened) == 1 and speaker.opens == 1 and output.resets >= 3
+
+
+def test_apply_gain_clips():
+    import struct
+    data = struct.pack("<4h", 1000, -1000, 30000, -30000)
+    assert audio.apply_gain(data, 1.0) == data
+    assert struct.unpack("<4h", audio.apply_gain(data, 2.0)) == (2000, -2000, 32767, -32767)
+    assert audio.apply_gain(data, 0.0) == bytes(8)
+
+
+def test_readable_errors():
+    assert audio.readable(b"erreur \xff\x00 ici") == "erreur \ufffd ici"
+    assert audio.readable(OSError("a\nb")) == "a b"
 
 
 def test_gain_and_commands():
@@ -194,22 +266,6 @@ def test_gain_and_commands():
     assert audio.clamp_offset(900) == 300 and audio.clamp_offset(-900) == -300
 
 
-def test_feed_plays_in_real_time_with_a_short_buffer():
-    clock = audio.AudioClock(headset_delay_s=0.0)
-    output = audio.FakeOutput(buffer_ms=60)
-    clock.buffer_frames = output.buffer_frames
-    clock.start(5.0)
-    feed = audio.Feed(audio.ToneReader(5.0, amplitude=0.5, seconds=0.5), output, clock, log=lambda m: None)
-    import time as _time
-    began = _time.monotonic()
-    _time.sleep(0.3)
-    heard = clock.heard(_time.monotonic())
-    assert heard is not None and 5.0 + 0.3 - 0.15 < heard < 5.0 + 0.3 + 0.08
-    assert clock.max_delay_frames <= output.buffer_frames + audio.CHUNK_FRAMES
-    feed.stop()
-    assert feed.ended and _time.monotonic() - began < 1.5
-
-
 def test_tone_reader_beeps_each_second():
     reader = audio.ToneReader(0.95, amplitude=0.5)
     data = reader.read(audio.RATE // 10 * audio.FRAME_BYTES)     # 0,95 -> 1,05 s
@@ -218,18 +274,29 @@ def test_tone_reader_beeps_each_second():
     assert any(data[len(data) // 2 + 40:])                      # bip après
 
 
-def test_calibration_flashes_once_per_beep():
-    calibration = audio.Calibration(lambda: None, simulated=True)
-    assert not calibration.due(None) and not calibration.due(0.5)
-    assert calibration.due(1.001) and not calibration.due(1.5)
-    assert calibration.due(2.2) and not calibration.due(2.9)
+def test_calibration_numbers_and_pitches():
+    period = audio.CALIBRATION_PERIOD_S
+    assert period >= 1.0
+    assert [audio.calibration_number(period * k + 0.01) for k in range(0, 7)] == [0, 1, 2, 3, 4, 1, 2]
+    assert list(audio.CALIBRATION_PITCHES_HZ) == sorted(audio.CALIBRATION_PITCHES_HZ)   # montants
+    calibration = audio.Calibration(lambda n: None, simulated=True)
+    assert calibration.due(None) == 0 and calibration.due(0.5) == 0
+    assert calibration.due(period + 0.001) == 1 and calibration.due(period + 0.5) == 0
+    assert calibration.due(2 * period + 0.1) == 2 and calibration.due(2 * period + 0.2) == 0
+    # Bips : silence avant le premier, puis la hauteur du numéro
+    tones = audio.NumberedTones(amplitude=0.5)
+    first = tones.read(int(period * audio.RATE) * audio.FRAME_BYTES)
+    assert not any(first)
+    beep = tones.read(int(audio.CALIBRATION_BEEP_S * audio.RATE) * audio.FRAME_BYTES)
+    assert any(beep)
     sent = []
-    calibration = audio.Calibration(lambda: sent.append(1), offset_ms=0, simulated=True, headset_delay_ms=0)
+    calibration = audio.Calibration(sent.append, offset_ms=0, simulated=True, headset_delay_ms=0, gain=0.3)
     calibration.start()
+    assert calibration.speaker.gain == 0.3                  # le volume réglé, jamais le maximum
     import time as _time
-    _time.sleep(1.4)
+    _time.sleep(period + 0.4)
     calibration.stop()
-    assert len(sent) == 1
+    assert sent == [1]
 
 
 def test_numv_sections_hold_audio(tmp_path):

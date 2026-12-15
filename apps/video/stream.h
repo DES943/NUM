@@ -48,6 +48,7 @@ constexpr uint8_t k_thumb = 0xA6;       // MINIATURE : index u16, largeur, haute
 constexpr uint8_t k_thumbRequest = 0x28; // MINIATURE ? + index u16 (liste : lignes visibles)
 constexpr uint8_t k_entryThumb = 0x01;   // ENTRÉE, drapeaux après l'état : miniature disponible
 constexpr uint8_t k_usage = 0xA5;       // CONSO : charge de pi-sim (~2 fois par seconde)
+constexpr uint8_t k_sound = 0xA7;       // SON + état u8 (0 sans son, 1 son sur le casque, 2 attente) + raison
 
 constexpr size_t k_tileHeaderSize = 12;
 /* Une tuile tient en 500 octets : avec l'en-tête de trame (12 octets), 4
@@ -374,6 +375,39 @@ size_t EncodeSpeed(uint16_t percent, uint8_t * out);
 size_t EncodeVolume(uint8_t volume, bool muted, uint8_t * out);
 // VOLUME du Pi au départ d'une lecture : le dernier volume choisi pour ce casque
 bool ParseVolume(const uint8_t * payload, size_t length, uint8_t * volume);
+// SON du Pi : état du son de la lecture (0 sans son, 1 son, 2 attente)
+bool ParseSound(const uint8_t * payload, size_t length, uint8_t * state);
+
+/* Alpha + / Alpha − : un cran de volume par appui. Un rebond (second appui
+ * en moins de k_debounceMs) est ignoré ; la touche tenue ne répète
+ * qu'après k_holdMs, puis un cran toutes les k_repeatMs (lentement). */
+class VolumeRepeat {
+public:
+  static constexpr uint64_t k_debounceMs = 120;
+  static constexpr uint64_t k_holdMs = 500;
+  static constexpr uint64_t k_repeatMs = 300;
+  VolumeRepeat() : m_pressAt(0), m_lastStep(0), m_any(false) {}
+  // repeat : l'événement est une répétition de la touche tenue
+  bool accept(uint64_t now, bool repeat) {
+    if (!repeat) {
+      if (m_any && now - m_lastStep < k_debounceMs) {
+        return false;
+      }
+      m_any = true;
+      m_pressAt = m_lastStep = now;
+      return true;
+    }
+    if (!m_any || now - m_pressAt < k_holdMs || now - m_lastStep < k_repeatMs) {
+      return false;
+    }
+    m_lastStep = now;
+    return true;
+  }
+private:
+  uint64_t m_pressAt;
+  uint64_t m_lastStep;
+  bool m_any;
+};
 /* IMAGE COMPLÈTE limitée à une bande de l'écran (lignes top à bottom - 1,
  * en pixels de l'écran) : 5 octets. Un Pi d'avant envoie tout l'écran. */
 size_t EncodeKeyframeRequest(uint16_t top, uint16_t bottom, uint8_t * out);

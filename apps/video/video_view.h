@@ -61,6 +61,7 @@ struct Status {
   bool fast;                // OK tenu : lecture en 2x, badge « 2x » en haut
   bool volumeBadge;         // + ou − : badge « Volume n % » en haut, quelques instants
   uint8_t volume;           // volume en cours (%), envoyé au Pi (VOLUME)
+  bool noSound;             // le Pi lit sans son (SON 0) : badge « Sans son », mention dans les mesures
   bool muted;
   bool waitingImage;        // flux commencé, aucune tuile encore : cercle de chargement
   uint32_t spinnerMs;       // instant de l'animation du cercle

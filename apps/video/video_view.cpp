@@ -228,7 +228,7 @@ void VideoView::forgetThumbs() {
 KDCoordinate VideoView::nameWidth(int index) const {
   KDCoordinate width = bounds().width() - 24;
   if (index >= 0 && index < m_status->entryCount && m_status->entries[index].hasThumb) {
-    width -= k_thumbLeft + k_thumbWidth - 4;
+    width -= k_thumbLeft + k_thumbWidth + 4;   // le texte commence après la miniature
   }
   return width;
 }
@@ -510,6 +510,8 @@ void VideoView::SpeedView::drawRect(KDContext * ctx, KDRect rect) const {
   bool fast = m_status->fast;
   if (fast) {
     strlcpy(label, "2x", sizeof(label));
+  } else if (m_status->noSound) {
+    strlcpy(label, "Sans son", sizeof(label));
   } else if (m_status->muted) {
     strlcpy(label, "Muet", sizeof(label));
   } else {
@@ -1009,10 +1011,10 @@ void VideoView::drawRow(KDContext * ctx, int index, KDCoordinate y) const {
 /* La ligne de mesures, en petite police (TinyFont, 6 × 10) ; textes sans
  * accent (TinyFont n'a pas les accents décomposés). Morceaux :
  * « 29,9 i/s », « 320 Ko/s », « pertes 0 », « sauts 71 », « USB 12% »,
- * « CPU Pi 225% » ; sur une ligne si tout tient (CPU à droite), sinon sur
+ * « sans son », « CPU Pi 225% » ; sur une ligne si tout tient (CPU à droite), sinon sur
  * plusieurs, coupées entre deux morceaux. */
 namespace {
-constexpr int k_bannerPieces = 6;
+constexpr int k_bannerPieces = 7;
 struct BannerText {
   Text pieces[k_bannerPieces];
   const char * texts[k_bannerPieces];
@@ -1029,12 +1031,15 @@ static void bannerText(const Status * status, BannerText * out) {
   if (status->paused) {
     p[0].add("En pause");
     p[1].add("OK : reprendre");
+    if (status->noSound) {
+      p[2].add("sans son");
+    }
     if (status->hasPosition) {
       char text[12];
       FormatDuration(status->position.positionMs, text);
-      p[5].add(text).add("/");
+      p[6].add(text).add("/");
       FormatDuration(status->position.durationMs, text);
-      p[5].add(text);
+      p[6].add(text);
     }
   } else {
     p[0].tenths(s->windowFps10()).add(" i/s");
@@ -1043,7 +1048,10 @@ static void bannerText(const Status * status, BannerText * out) {
     p[3].add("sauts ").number(s->skipped());
     p[4].add("USB ").number(status->usbPercent).add("%");
     if (status->hasUsage) {
-      p[5].add("CPU Pi ").number((status->usage.cpu10 + 5) / 10).add("%");
+      p[6].add("CPU Pi ").number((status->usage.cpu10 + 5) / 10).add("%");
+    }
+    if (status->noSound) {
+      p[5].add("sans son");
     }
   }
   for (int i = 0; i < k_bannerPieces; i++) {

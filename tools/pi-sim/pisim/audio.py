@@ -749,8 +749,9 @@ CHUNK_FRAMES = 960                  # 20 ms par écriture
 AUDIO_BUFFER_MS = 80                # tampon ALSA demandé : 50 à 100 ms, sans coupures
 VIDEO_LAG_MS = 40                   # image envoyée -> affichée (réception, décodage, écran), sans la file USB
 OFFSET_MAX_MS = 300                 # réglage manuel : ±300 ms autour du calcul automatique
-START_HOLD_S = 1.5                  # son pas encore sorti : la vidéo l'attend au plus autant
-RESYNC_S = 0.15                     # écart vidéo / son au-delà duquel le son repart (avance, recul…)
+START_WAIT_S = 1.0                  # son pas encore sorti : la vidéo l'attend au plus autant, puis horloge système
+JUMP_S = 0.5                        # saut de la position vidéo (avance, recul) au-delà duquel le son repart
+RETRY_DELAYS_S = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)  # sortie Bluetooth en échec : nouveaux essais espacés
 BOOST_AT_100 = 1.6                  # gain logiciel à 100 % (+4 dB), limiteur contre la saturation
 DEFAULT_HEADSET_DELAY_MS = 150.0    # casque qui n'annonce rien
 
@@ -812,37 +813,37 @@ class AudioClock:
 
 
 class AudioSync:
-    """Pur : décide quand (re)lancer ou couper le son.
-    update(now, media_s, playing, reference) -> ("start", position) |
-    ("stop",) | None. reference : position que le son impose à la vidéo
-    (AudioPlayer.video_position) ; None : le son suit l'horloge murale
-    depuis son départ. Le son repart quand la vidéo s'en écarte de plus de
-    RESYNC_S (avance, recul, changement de vidéo), et il part en avance de
-    shift (retard de l'image − réglage manuel) pour que l'image n'ait pas à
-    sauter au départ."""
+    """Pur : décide quand (re)lancer ou couper la source du son.
+    update(now, media_s, playing) -> ("start", position) | ("stop",) | None.
+    Le son ne repart que sur un vrai saut de la position vidéo (avance,
+    recul, changement de vidéo : plus de JUMP_S par rapport à la position
+    prévue depuis l'appel précédent), sur une reprise après pause, ou
+    quand on le demande (restart()). La dérive entre son et image n'est
+    jamais corrigée en relançant le son : c'est la vidéo qui suit le son
+    (AudioPlayer.video_position). Le son part en avance de shift (retard de
+    l'image − réglage manuel) pour que l'image n'ait pas à sauter."""
 
     def __init__(self, shift: float = 0.0):
         self.shift = shift
         self.running = False
-        self._origin = None             # (instant, position vidéo) du dernier départ
+        self._last = None               # (instant, position vidéo) de l'appel précédent
 
-    def expected(self, now: float):
-        if not self.running or self._origin is None:
-            return None
-        started, position = self._origin
-        return position + (now - started)
+    def restart(self) -> None:
+        self.running = False
 
-    def update(self, now: float, media_s: float, playing: bool, reference=None):
+    def update(self, now: float, media_s: float, playing: bool):
         if not playing:
+            self._last = None
             if self.running:
                 self.running = False
                 return ("stop",)
             return None
-        expected = reference if (reference is not None and self.running) else self.expected(now)
-        if expected is not None and abs(expected - media_s) <= RESYNC_S:
-            return None
+        last, self._last = self._last, (now, media_s)
+        if self.running and last is not None:
+            predicted = last[1] + (now - last[0])
+            if abs(media_s - predicted) <= JUMP_S:
+                return None
         self.running = True
-        self._origin = (now, media_s)
         return ("start", max(0.0, media_s - self.shift))
 
 
@@ -905,8 +906,8 @@ class FfmpegReader:
 
 class ToneReader:
     """PCM calculé : un bip de 1 kHz de 100 ms à chaque seconde entière de
-    la position (mire du calibrage) ; amplitude 0 : silence (casques
-    simulés). seconds : durée (None : sans fin)."""
+    la position ; amplitude 0 : silence (casques simulés). seconds : durée
+    (None : sans fin)."""
 
     def __init__(self, position: float = 0.0, amplitude: float = 0.5, seconds=None):
         import math
@@ -946,19 +947,102 @@ class ToneReader:
         self._closed = True
 
 
+# Calibrage : bips numérotés, de hauteur montante (do, mi, sol, do aigu),
+# espacés de CALIBRATION_PERIOD_S. Le cycle (4 × 1,5 s) est bien plus long
+# que le plus grand retard possible (casque + réglage : < 1 s) : un éclair
+# numéroté n'a qu'un bip qui lui corresponde, sans ambiguïté d'une période.
+CALIBRATION_PERIOD_S = 1.5
+CALIBRATION_PITCHES_HZ = (523.25, 659.25, 783.99, 1046.5)
+CALIBRATION_BEEP_S = 0.12
+
+
+def calibration_number(position: float) -> int:
+    """Pur : numéro (1 à 4) du bip qui commence à la position (s) donnée,
+    ou du dernier commencé ; 0 avant le premier (position < 1 période)."""
+    index = int(position // CALIBRATION_PERIOD_S)
+    return 0 if index <= 0 else (index - 1) % len(CALIBRATION_PITCHES_HZ) + 1
+
+
+class NumberedTones:
+    """PCM du calibrage : le bip n (1 à 4, hauteur CALIBRATION_PITCHES_HZ[n−1])
+    commence à chaque multiple de CALIBRATION_PERIOD_S (le premier à 1
+    période) et dure CALIBRATION_BEEP_S, avec une attaque et une chute
+    douces (pas de clic). amplitude 0 : silence (casques simulés)."""
+
+    def __init__(self, amplitude: float = 0.5):
+        import math
+        self.frame = 0
+        self.amplitude = amplitude
+        self._closed = False
+        self._period = int(CALIBRATION_PERIOD_S * RATE)
+        length = int(CALIBRATION_BEEP_S * RATE)
+        ramp = RATE // 200                  # 5 ms
+        self._beeps = []
+        for pitch in CALIBRATION_PITCHES_HZ:
+            samples = []
+            for i in range(length):
+                envelope = min(1.0, i / ramp, (length - 1 - i) / ramp)
+                samples.append(int(32767 * amplitude * envelope * math.sin(2 * math.pi * pitch * i / RATE))
+                               if amplitude else 0)
+            self._beeps.append(samples)
+
+    def read(self, size: int) -> bytes:
+        if self._closed:
+            return b""
+        frames = size // FRAME_BYTES
+        out = bytearray(frames * FRAME_BYTES)
+        if self.amplitude:
+            for k in range(frames):
+                frame = self.frame + k
+                index, offset = divmod(frame, self._period)
+                if index >= 1:
+                    beep = self._beeps[(index - 1) % len(self._beeps)]
+                    if offset < len(beep):
+                        value = beep[offset].to_bytes(2, "little", signed=True)
+                        out[4 * k:4 * k + 2] = value
+                        out[4 * k + 2:4 * k + 4] = value
+        self.frame += frames
+        return bytes(out)
+
+    def pids(self) -> list:
+        return []
+
+    def close(self) -> None:
+        self._closed = True
+
+
 # Sorties
+
+def readable(error) -> str:
+    """Texte d'une erreur lisible dans le journal : les octets non UTF-8
+    (messages d'ALSA ou de bluealsa, que journald montre en « [162B blob
+    data] ») sont remplacés, les caractères de contrôle retirés."""
+    if isinstance(error, (bytes, bytearray)):
+        text = bytes(error).decode("utf-8", "replace")
+    else:
+        text = str(error)
+    text = "".join(c if c.isprintable() or c == " " else " " for c in text)
+    return " ".join(text.split())[:200]
+
 
 class AlsaOutput:
     """Sortie ALSA directe (libasound par ctypes, sans dépendance) : tampon
     court (snd_pcm_set_params, AUDIO_BUFFER_MS) et snd_pcm_delay, le vrai
-    retard des tampons. Lève OSError si libasound ou le périphérique
-    manquent."""
+    retard des tampons. LibraryMissing si libasound manque ; OSError (texte
+    de snd_strerror) si le périphérique ne s'ouvre pas."""
+
+    class LibraryMissing(OSError):
+        pass
 
     def __init__(self, device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS):
         import ctypes
         import ctypes.util
         name = ctypes.util.find_library("asound") or "libasound.so.2"
-        lib = ctypes.CDLL(name)
+        try:
+            lib = ctypes.CDLL(name)
+            lib.snd_pcm_open
+        except (OSError, AttributeError) as error:
+            raise AlsaOutput.LibraryMissing(f"libasound : {error}") from error
         lib.snd_pcm_open.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         lib.snd_pcm_set_params.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
                                            ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
@@ -968,25 +1052,33 @@ class AlsaOutput:
         lib.snd_pcm_writei.restype = ctypes.c_long
         lib.snd_pcm_delay.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_long)]
         lib.snd_pcm_recover.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-        for function in ("snd_pcm_drop", "snd_pcm_close"):
+        lib.snd_strerror.argtypes = [ctypes.c_int]
+        lib.snd_strerror.restype = ctypes.c_char_p
+        for function in ("snd_pcm_drop", "snd_pcm_close", "snd_pcm_prepare"):
             getattr(lib, function).argtypes = [ctypes.c_void_p]
         self._ctypes, self._lib = ctypes, lib
         handle = ctypes.c_void_p()
         error = lib.snd_pcm_open(ctypes.byref(handle), device.encode(), 0, 0)      # PLAYBACK, bloquant
         if error < 0:
-            raise OSError(f"snd_pcm_open {device} : {error}")
+            raise OSError(f"ouverture de {device} : {self._error(error)}")
         self._pcm = handle
         # S16_LE = 2, RW_INTERLEAVED = 3, rééchantillonnage permis
         error = lib.snd_pcm_set_params(handle, 2, 3, CHANNELS, RATE, 1, buffer_ms * 1000)
         if error < 0:
             lib.snd_pcm_close(handle)
-            raise OSError(f"snd_pcm_set_params : {error}")
+            raise OSError(f"réglage de {device} : {self._error(error)}")
         buffer_size, period_size = ctypes.c_ulong(), ctypes.c_ulong()
         if lib.snd_pcm_get_params(handle, ctypes.byref(buffer_size), ctypes.byref(period_size)) >= 0:
             self.buffer_frames = int(buffer_size.value)
         else:
             self.buffer_frames = RATE * buffer_ms // 1000
         self.name = f"alsa {device}"
+
+    def _error(self, code: int) -> str:
+        try:
+            return f"{readable(self._lib.snd_strerror(int(code)) or b'')} ({code})"
+        except Exception:
+            return str(code)
 
     def write(self, data: bytes) -> None:
         frames = len(data) // FRAME_BYTES
@@ -995,7 +1087,7 @@ class AlsaOutput:
             done = self._lib.snd_pcm_writei(self._pcm, data[offset * FRAME_BYTES:], frames)
             if done < 0:
                 if self._lib.snd_pcm_recover(self._pcm, int(done), 1) < 0:
-                    raise OSError(f"snd_pcm_writei : {done}")
+                    raise OSError(f"écriture : {self._error(done)}")
                 continue                # sous-alimentation rattrapée : on réécrit
             frames -= done
             offset += done
@@ -1006,6 +1098,12 @@ class AlsaOutput:
             return min(written, self.buffer_frames)
         return int(delay.value)
 
+    def reset(self) -> None:
+        """Vide les tampons (avance, recul, pause) sans fermer la sortie."""
+        if self._pcm is not None:
+            self._lib.snd_pcm_drop(self._pcm)
+            self._lib.snd_pcm_prepare(self._pcm)
+
     def close(self) -> None:
         if self._pcm is not None:
             self._lib.snd_pcm_drop(self._pcm)
@@ -1015,11 +1113,14 @@ class AlsaOutput:
 
 class AplayOutput:
     """Repli sans libasound : aplay par un tube réduit à 4 Ko ; le retard
-    est estimé (tampon d'aplay + tube), pas mesuré."""
+    est estimé (tampon d'aplay + tube), pas mesuré. Les erreurs d'aplay
+    vont au journal, lisibles."""
 
-    def __init__(self, device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS):
+    def __init__(self, device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS, log=print):
         self.process = subprocess.Popen(aplay_command(device, buffer_ms), stdin=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL)
+                                        stderr=subprocess.PIPE)
+        self._log = log
+        threading.Thread(target=self._errors, daemon=True, name="son : erreurs d'aplay").start()
         pipe_bytes = 65536
         try:
             import fcntl
@@ -1029,11 +1130,24 @@ class AplayOutput:
         self.buffer_frames = RATE * buffer_ms // 1000 + pipe_bytes // FRAME_BYTES
         self.name = f"aplay {device}"
 
+    def _errors(self):
+        try:
+            for line in self.process.stderr:
+                if line.strip():
+                    self._log(f"son : aplay : {readable(line)}")
+        except (OSError, ValueError):
+            pass
+
     def write(self, data: bytes) -> None:
+        if self.process.poll() is not None:
+            raise OSError(f"aplay arrêté (code {self.process.returncode})")
         self.process.stdin.write(data)
 
     def delay_frames(self, written: int) -> int:
         return min(written, self.buffer_frames)
+
+    def reset(self) -> None:
+        pass                            # le tube ne se vide pas : ~80 ms de l'ancienne position
 
     def pids(self) -> list:
         return [self.process.pid] if self.process.poll() is None else []
@@ -1059,51 +1173,150 @@ class FakeOutput:
         self.buffer_frames = RATE * buffer_ms // 1000
         self._clock, self._sleep = clock, sleep
         self._started = None
+        self._base = 0
         self.written = 0
+        self.resets = 0
         self.name = "simulée"
 
     def _played(self) -> int:
         if self._started is None:
-            return 0
-        return min(self.written, int((self._clock() - self._started) * RATE))
+            return self._base
+        return min(self.written, self._base + int((self._clock() - self._started) * RATE))
 
     def write(self, data: bytes) -> None:
         frames = len(data) // FRAME_BYTES
         while self.written - self._played() + frames > self.buffer_frames and self._started is not None:
             self._sleep(0.005)
         self.written += frames
-        if self._started is None and self.written >= self.buffer_frames // 2:
+        if self._started is None and self.written - self._base >= self.buffer_frames // 2:
             self._started = self._clock()       # départ quand le tampon est à moitié plein
 
     def delay_frames(self, written: int) -> int:
         return self.written - self._played()
+
+    def reset(self) -> None:
+        self.resets += 1
+        self._base = self.written = self._played()
+        self._started = None
 
     def close(self) -> None:
         pass
 
 
 def open_output(device: str = "bluealsa", buffer_ms: int = AUDIO_BUFFER_MS, log=print):
-    """ALSA direct (retard mesuré), sinon aplay (retard estimé)."""
+    """ALSA direct (retard mesuré). aplay seulement si libasound manque :
+    un périphérique qui ne s'ouvre pas lève OSError (l'appelant réessaie
+    plus tard), au lieu d'un aplay qui s'arrête aussitôt."""
     try:
         return AlsaOutput(device, buffer_ms)
-    except (OSError, AttributeError) as error:
+    except AlsaOutput.LibraryMissing as error:
         log(f"son : ALSA direct indisponible ({error}), aplay à la place")
-    return AplayOutput(device, buffer_ms)
+    return AplayOutput(device, buffer_ms, log=log)
 
 
-class Feed:
-    """Un fil lit le PCM (reader) et l'écrit dans la sortie (output) par
-    morceaux de 20 ms ; après chaque écriture, l'horloge note les trames
-    écrites et le retard des tampons."""
+def apply_gain(data: bytes, gain: float) -> bytes:
+    """Volume logiciel sur du PCM S16_LE, écrêté (limiteur simple) ; 1.0 :
+    inchangé, 0 : silence. numpy si présent, sinon le module array."""
+    if abs(gain - 1.0) < 1e-3:
+        return data
+    if gain <= 0:
+        return bytes(len(data))
+    try:
+        import numpy
+        samples = numpy.frombuffer(data, dtype="<i2").astype(numpy.float32) * gain
+        return numpy.clip(samples, -32767, 32767).astype("<i2").tobytes()
+    except ImportError:
+        import array
+        samples = array.array("h", data)
+        for i, value in enumerate(samples):
+            samples[i] = max(-32767, min(32767, int(value * gain)))
+        return samples.tobytes()
 
-    def __init__(self, reader, output, clock: AudioClock, log=print):
-        self.reader, self.output, self.clock, self._log = reader, output, clock, log
+
+class Speaker:
+    """La sortie son d'une lecture, ouverte UNE seule fois par son fil et
+    gardée ouverte jusqu'à close(). Une ouverture en échec (bluealsa pas
+    prêt, casque parti) ou une panne en cours de route ne relance rien en
+    boucle : nouvel essai après RETRY_DELAYS_S (1, 2, 4… 30 s).
+    play(reader, clock) change de source (départ, avance, recul, reprise)
+    sans rouvrir la sortie : ses tampons sont vidés (reset) ; pause() coupe
+    la source. gain : volume logiciel, appliqué tout de suite."""
+
+    def __init__(self, open_output_fn, log=print, retry=RETRY_DELAYS_S, name="son : sortie"):
+        self._open = open_output_fn
+        self._log = log
+        self._retry = retry
+        self.output = None
+        self.opens = 0                  # ouvertures réussies (1 par lecture si tout va bien)
+        self.failures = 0
+        self.last_error = None
+        self.gain = 1.0
+        self.reader = None
+        self.clock = None
         self.written = 0
         self.ended = False
-        self.error = None
+        self.delay_included = False     # la sortie compte le retard du casque (bluealsa)
+        self._pending = None            # ("play", reader, clock) | ("pause",)
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
         self._stop = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True, name="son : lecture")
+        self.thread = threading.Thread(target=self._run, daemon=True, name=name)
         self.thread.start()
+
+    @property
+    def ready(self) -> bool:
+        return self.output is not None
+
+    def play(self, reader, clock) -> None:
+        self._set(("play", reader, clock))
+
+    def pause(self) -> None:
+        self._set(("pause",))
+
+    def _set(self, request) -> None:
+        with self._lock:
+            old, self._pending = self._pending, request
+        if old is not None and old[0] == "play":
+            try:
+                old[1].close()          # source jamais jouée
+            except Exception:
+                pass
+        self._wake.set()
+
+    def _take(self) -> None:
+        with self._lock:
+            request, self._pending = self._pending, None
+        if request is None:
+            return
+        if self.reader is not None:
+            try:
+                self.reader.close()
+            except Exception:
+                pass
+            self.reader = None
+        if self.output is not None:
+            try:
+                self.output.reset()
+            except Exception:
+                pass
+        self.written, self.ended = 0, False
+        if request[0] == "play":
+            self.reader, self.clock = request[1], request[2]
+            self.clock.buffer_frames = getattr(self.output, "buffer_frames", None)
+            self.clock.delay_included = self.clock.delay_included or self.delay_included
+        else:
+            self.clock = None
+
+    def _wait(self, seconds: float) -> None:
+        self._stop.wait(seconds)
+
+    def _failed(self, what: str, error, attempt: int) -> int:
+        self.failures += 1
+        self.last_error = readable(error)
+        delay = self._retry[min(attempt, len(self._retry) - 1)]
+        self._log(f"son : {what} ({self.last_error}) ; nouvel essai dans {delay:g} s")
+        self._wait(delay)
+        return attempt + 1
 
     def _run(self):
         try:
@@ -1111,59 +1324,97 @@ class Feed:
             priority.set_thread("haute")
         except Exception:
             pass
-        try:
-            while not self._stop.is_set():
-                data = self.reader.read(CHUNK_FRAMES * FRAME_BYTES)
-                if not data:
-                    break
-                data = data[:len(data) // FRAME_BYTES * FRAME_BYTES]
-                if not data:
+        attempt = 0
+        while not self._stop.is_set():
+            if self.output is None:
+                try:
+                    self.output = self._open()
+                    self.opens += 1
+                    attempt = 0
+                    if self.clock is not None:
+                        self.clock.buffer_frames = getattr(self.output, "buffer_frames", None)
+                except Exception as error:
+                    attempt = self._failed("sortie Bluetooth indisponible", error, attempt)
                     continue
-                self.output.write(data)
-                self.written += len(data) // FRAME_BYTES
-                self.clock.note(time.monotonic(), self.written, self.output.delay_frames(self.written))
-        except Exception as error:
-            if not self._stop.is_set():
-                self.error = error
-                self._log(f"son : lecture interrompue ({error})")
-        finally:
-            self.ended = True
-
-    def poll(self):
-        return 0 if self.ended else None
+            self._take()
+            if self.reader is None:
+                self._wake.wait(0.05)
+                self._wake.clear()
+                continue
+            data = self.reader.read(CHUNK_FRAMES * FRAME_BYTES)
+            if not data:
+                self.ended = True
+                try:
+                    self.reader.close()
+                except Exception:
+                    pass
+                self.reader = None
+                continue
+            data = data[:len(data) // FRAME_BYTES * FRAME_BYTES]
+            if not data:
+                continue
+            try:
+                self.output.write(apply_gain(data, self.gain))
+            except Exception as error:
+                if self._stop.is_set():
+                    break
+                try:
+                    self.output.close()
+                except Exception:
+                    pass
+                self.output = None
+                attempt = self._failed("sortie Bluetooth interrompue", error, attempt)
+                continue
+            self.written += len(data) // FRAME_BYTES
+            clock = self.clock
+            if clock is not None:
+                clock.note(time.monotonic(), self.written, self.output.delay_frames(self.written))
+                self.delay_included = self.delay_included or clock.delay_included
 
     def pids(self) -> list:
         pids = []
         for part in (self.reader, self.output):
-            if hasattr(part, "pids"):
+            if part is not None and hasattr(part, "pids"):
                 pids += part.pids()
         return pids
 
-    def stop(self) -> None:
+    def close(self) -> None:
         self._stop.set()
-        try:
-            self.reader.close()         # ffmpeg s'arrête : read() rend b""
-        except Exception:
-            pass
+        self._wake.set()
+        with self._lock:
+            request, self._pending = self._pending, None
+        for reader in (self.reader, request[1] if request and request[0] == "play" else None):
+            if reader is not None:
+                try:
+                    reader.close()      # ffmpeg s'arrête : read() rend b""
+                except Exception:
+                    pass
         self.thread.join(timeout=1.0)
-        try:
-            self.output.close()
-        except Exception:
-            pass
+        if self.output is not None:
+            try:
+                self.output.close()
+            except Exception:
+                pass
+            self.output = None
 
 
 class AudioPlayer:
-    """Joue le son d'une vidéo, horloge maître de la lecture.
+    """Joue le son d'une vidéo, horloge maître de la lecture quand il sort.
 
-    follow(now, media_s, playing) à chaque tour du Streamer : (re)lance ou
-    coupe le son ; video_position(now) donne ensuite la position de la
-    vidéo à envoyer (None : la vidéo garde sa propre horloge). Muet sans
-    casque connecté ou sans piste audio. spawn(position, gain) -> objet
-    avec stop(), poll(), pids() et .clock (essais : faux lecteur) ; par
-    défaut ffmpeg -> ALSA (bluealsa)."""
+    follow(now, media_s, playing) à chaque tour du Streamer : lance la
+    source au départ, après une avance ou un recul, ou à la reprise ; la
+    coupe en pause. La sortie Bluetooth (Speaker) est ouverte une seule
+    fois pour toute la lecture. video_position(now) donne la position de
+    la vidéo à envoyer, ou None : la vidéo garde sa propre horloge (pas de
+    son, ou pas encore). Si rien ne sort du casque START_WAIT_S après le
+    départ, state passe à « sans son » et la vidéo n'attend plus jamais le
+    son de cette lecture ; s'il arrive plus tard, il repart de la position
+    en cours. speaker() -> objet avec play(reader, clock), pause(), gain,
+    ready, ended, written, opens, pids(), close() (essais : faux) ; par
+    défaut Speaker(open_output) ; reader(position) -> source PCM."""
 
-    def __init__(self, source_path, headset_delay_ms=None, offset_ms=0, volume=DEFAULT_VOLUME, spawn=None,
-                 log=print, software_volume=True, section=None, simulated=False, display_lag=None):
+    def __init__(self, source_path, headset_delay_ms=None, offset_ms=0, volume=DEFAULT_VOLUME, speaker=None,
+                 reader=None, log=print, software_volume=True, section=None, simulated=False, display_lag=None):
         self.source = source_path
         self.section = section          # piste rangée dans un .numv : (début, fin) en octets
         self.volume = volume
@@ -1176,10 +1427,15 @@ class AudioPlayer:
         # Retard de l'image (s) : file USB + réception + affichage, fourni par le Streamer
         self.display_lag = display_lag or (lambda: VIDEO_LAG_MS / 1000)
         self.sync = AudioSync(self.shift())
-        self._spawn = spawn or self._spawn_feed
+        self._make_speaker = speaker or self._default_speaker
+        self._make_reader = reader or self._default_reader
         self._log = log
-        self._process = None
+        self.speaker = None
+        self._clock = None
         self._started_at = None
+        self._opens_seen = 0
+        self.no_sound = False           # rien n'est sorti à temps : la vidéo suit l'horloge système
+        self.state = "attente"          # « attente », « actif », « sans son »
         self.starts = 0
         self.position = None            # dernière position de départ (son)
         self.delays = []                # retard total du son (ms) relevé à chaque départ, puis à la fin
@@ -1197,88 +1453,108 @@ class AudioPlayer:
         self.offset_s = clamp_offset(offset_ms) / 1000
         self.sync.shift = self.shift()
 
+    def gain(self) -> float:
+        if self.muted:
+            return 0.0
+        return software_gain(self.volume) if self.software_volume else 1.0
+
     def follow(self, now: float, media_s: float, playing: bool) -> None:
         if not self.active:
             return
-        action = self.sync.update(now, media_s, playing and not self.muted, self.video_position(now))
+        speaker = self.speaker
+        if self.no_sound and speaker is not None and speaker.ready and speaker.opens != self._opens_seen:
+            # La sortie s'est ouverte après coup : le son repart d'ici
+            self._opens_seen = speaker.opens
+            self.sync.restart()
+        action = self.sync.update(now, media_s, playing)
         if action is None:
             return
-        self._stop_process()
-        if action[0] == "start":
-            self.sync.shift = self.shift()
-            position = max(0.0, media_s - self.sync.shift)
-            self.position = position
-            self.starts += 1
-            self._started_at = now
-            gain = software_gain(self.volume) if self.software_volume else 1.0
-            self._process = self._spawn(position, gain)
-            clock = getattr(self._process, "clock", None)
-            if clock is not None:
-                clock.start(position)
+        if self.speaker is None:
+            self.speaker = self._make_speaker()
+            self.speaker.gain = self.gain()
+        self._note_delay()
+        if action[0] == "stop":
+            self.speaker.pause()
+            self._clock = None
+            return
+        self.sync.shift = self.shift()
+        position = max(0.0, media_s - self.sync.shift)
+        self.position = position
+        self.starts += 1
+        self._started_at = now
+        clock = AudioClock(headset_delay_s=self.headset_delay_s)
+        clock.start(position)
+        self._clock = clock
+        self.speaker.play(self._make_reader(position), clock)
 
     def video_position(self, now: float):
         """Position de la vidéo imposée par le son (s), ou None. Tant que le
-        son n'est pas encore sorti du casque (départ, après une avance),
-        la vidéo attend sur la position de départ, START_HOLD_S au plus."""
-        process = self._process
-        if process is None or not self.sync.running:
-            return None
-        clock = getattr(process, "clock", None)
-        if clock is None:
+        son n'est pas encore sorti du casque (départ, après une avance), la
+        vidéo attend sur la position de départ, START_WAIT_S au plus, et
+        jamais plus une fois la lecture passée « sans son »."""
+        clock = self._clock
+        if clock is None or not self.sync.running:
             return None
         heard = clock.heard(now)
         shift = self.sync.shift
         if heard is None or heard < clock.origin:
-            if self._started_at is not None and now - self._started_at > START_HOLD_S:
-                return None             # le son ne sort pas : la vidéo n'attend plus
+            if self.no_sound:
+                return None
+            if self._started_at is not None and now - self._started_at > START_WAIT_S:
+                self.no_sound, self.state = True, "sans son"
+                self._opens_seen = getattr(self.speaker, "opens", 0)
+                error = getattr(self.speaker, "last_error", None)
+                self._log(f"son : rien n'est sorti du casque en {START_WAIT_S:g} s, vidéo sur l'horloge système"
+                          + (f" ({error})" if error else ""))
+                return None
             return clock.origin + shift
-        if getattr(process, "ended", False) and clock.played_s(now) is not None \
-                and clock.played_s(now) * clock.rate >= getattr(process, "written", 0) - 1:
-            return None                 # fin de la piste ou panne : la vidéo garde son horloge
+        if self.state != "actif":
+            if self.no_sound:
+                self._log("son : le casque joue, la vidéo suit de nouveau le son")
+            self.no_sound, self.state = False, "actif"
+        speaker = self.speaker
+        if getattr(speaker, "ended", False) and clock.played_s(now) is not None \
+                and clock.played_s(now) * clock.rate >= getattr(speaker, "written", 0) - 1:
+            return None                 # fin de la piste : la vidéo garde son horloge
         return heard + shift
 
+    def _note_delay(self) -> None:
+        if self._clock is not None and self._clock._note is not None:
+            self.delays.append(round(self._clock.output_delay_s() * 1000))
+
     def output_delay_ms(self, now: float = None):
-        clock = getattr(self._process, "clock", None)
+        clock = self._clock
         return None if clock is None else round(clock.output_delay_s() * 1000)
 
     def set_volume(self, percent: int, muted: bool = False, restart: bool = True) -> None:
-        changed = percent != self.volume or muted != self.muted
+        """Volume logiciel appliqué tout de suite par la sortie (pas de
+        relance) ; volume du casque (AVRCP) : gain 1, sauf muet."""
         self.volume, self.muted = percent, muted
-        if changed and restart and self.software_volume:
-            self.sync.running = False       # relancé au prochain follow, avec le nouveau gain
-            self._stop_process()
-
-    def _stop_process(self) -> None:
-        if self._process is not None:
-            delay = self.output_delay_ms()
-            if delay is not None:
-                self.delays.append(delay)
-            try:
-                self._process.stop()
-            except Exception:
-                pass
-            self._process = None
+        if self.speaker is not None:
+            self.speaker.gain = self.gain()
 
     def close(self) -> None:
         self.sync.running = False
-        self._stop_process()
+        self._note_delay()
+        if self.speaker is not None:
+            self.speaker.close()
+        self._clock = None
 
     def pids(self) -> list:
         """Processus du son (ffmpeg, aplay) : comptés dans la charge du Pi."""
-        process = self._process
-        return [] if process is None or not hasattr(process, "pids") else process.pids()
+        speaker = self.speaker
+        return [] if speaker is None or not hasattr(speaker, "pids") else speaker.pids()
 
-    def _spawn_feed(self, position: float, gain: float):
-        clock = AudioClock(headset_delay_s=self.headset_delay_s)
+    def _default_speaker(self):
         if self.simulated:
-            reader, output = ToneReader(position, amplitude=0.0), FakeOutput()
-        else:
-            reader = FfmpegReader(audio_command(self.source, position, gain, section=self.section))
-            output = open_output(log=self._log)
-        clock.buffer_frames = getattr(output, "buffer_frames", None)
-        feed = Feed(reader, output, clock, self._log)
-        feed.clock = clock
-        return feed
+            return Speaker(lambda: FakeOutput(), self._log)
+        return Speaker(lambda: open_output(log=self._log), self._log)
+
+    def _default_reader(self, position: float):
+        if self.simulated:
+            return ToneReader(position, amplitude=0.0)
+        # Gain appliqué par Speaker : ffmpeg décode sans filtre de volume
+        return FfmpegReader(audio_command(self.source, position, 1.0, section=self.section))
 
 
 def has_audio(path: str) -> bool:
@@ -1365,64 +1641,79 @@ def store_audio_in_numv(source: str, numv_path: str, log=print) -> bool:
 
 
 class Calibration:
-    """Assistant de calibrage (Labo > Connexions > Casque audio > Calibrer) :
-    un bip chaque seconde dans le casque ; au moment où chaque bip doit
-    sortir du casque (moins le réglage manuel), on_flash() fait clignoter
-    l'écran de la calculatrice. L'utilisateur règle le décalage avec les
-    flèches jusqu'à ce que l'éclair et le bip tombent ensemble."""
+    """Assistant de calibrage (Labo > Connexions > Casque audio > Calibrer).
+
+    Des bips numérotés 1 à 4, de hauteur montante (NumberedTones), toutes
+    les CALIBRATION_PERIOD_S (1,5 s, plus que tout retard possible) ; au
+    moment où le bip n doit sortir du casque (calcul : retard annoncé par
+    le casque, 150 ms par défaut, plus le réglage manuel), on_flash(n)
+    allume l'écran de la calculatrice avec le numéro n. Comme chaque bip a
+    sa hauteur et son numéro, l'écart ne peut pas être pris pour un autre
+    d'une période. Le volume est celui réglé pour ce casque (gain), jamais
+    le maximum. Le réglage manuel (flèches) ne sert qu'à affiner."""
 
     def __init__(self, on_flash, headset_delay_ms=None, offset_ms=0, simulated=False, log=print,
-                 flash_lag_ms=20, spawn=None):
+                 flash_lag_ms=20, speaker=None, gain=1.0):
         self.on_flash, self._log = on_flash, log
         self.headset_delay_s = (headset_delay_ms if headset_delay_ms is not None
                                 else DEFAULT_HEADSET_DELAY_MS) / 1000
         self.offset_s = clamp_offset(offset_ms) / 1000
         self.flash_lag_s = flash_lag_ms / 1000      # message -> écran de la calculatrice
         self.simulated = simulated
-        self._spawn = spawn
+        self.gain = gain
+        self._make_speaker = speaker
         self.flashes = 0
-        self._next = 1
-        self._feed = None
+        self._shown = 0                 # dernier bip (rang depuis le départ) annoncé
+        self.speaker = None
         self._stop = threading.Event()
         self._thread = None
 
     def set_offset(self, offset_ms: int) -> None:
         self.offset_s = clamp_offset(offset_ms) / 1000
 
-    def due(self, heard) -> bool:
-        """Pur : faut-il envoyer l'éclair du prochain bip ? (position
-        entendue, déjà avancée du retard de l'éclair et du réglage)"""
+    def set_gain(self, gain: float) -> None:
+        self.gain = gain
+        if self.speaker is not None:
+            self.speaker.gain = gain
+
+    def due(self, heard):
+        """Pur : numéro (1 à 4) du bip dont l'éclair part maintenant, ou 0.
+        heard : position entendue, déjà avancée du retard de l'éclair et du
+        réglage. Un éclair par bip, jamais deux."""
         if heard is None:
-            return False
-        if heard >= self._next:
-            self._next = int(heard) + 1
-            return True
-        return False
+            return 0
+        rank = int(heard // CALIBRATION_PERIOD_S)
+        if rank >= 1 and rank > self._shown:
+            self._shown = rank
+            return calibration_number(heard)
+        return 0
 
     def start(self) -> None:
         clock = AudioClock(headset_delay_s=self.headset_delay_s)
-        if self._spawn is not None:
-            self._feed = self._spawn(clock)
-        else:
-            reader = ToneReader(0.0, amplitude=0.0 if self.simulated else 0.5)
-            output = FakeOutput() if self.simulated else open_output(log=self._log)
-            clock.buffer_frames = getattr(output, "buffer_frames", None)
-            self._feed = Feed(reader, output, clock, self._log)
-        self._feed.clock = clock
         clock.start(0.0)
-        self._thread = threading.Thread(target=self._run, daemon=True, name="son : calibrage")
+        if self._make_speaker is not None:
+            self.speaker = self._make_speaker()
+        elif self.simulated:
+            self.speaker = Speaker(lambda: FakeOutput(), self._log, name="son : calibrage")
+        else:
+            self.speaker = Speaker(lambda: open_output(log=self._log), self._log, name="son : calibrage")
+        self.speaker.gain = self.gain
+        self.speaker.play(NumberedTones(amplitude=0.0 if self.simulated else 0.5), clock)
+        self._clock = clock
+        self._thread = threading.Thread(target=self._run, daemon=True, name="son : calibrage (éclairs)")
         self._thread.start()
 
     def _run(self):
-        clock = self._feed.clock
+        clock = self._clock
         while not self._stop.is_set():
             heard = clock.heard(time.monotonic())
             if heard is not None:
                 heard += self.flash_lag_s - self.offset_s
-            if self.due(heard):
+            number = self.due(heard)
+            if number:
                 self.flashes += 1
                 try:
-                    self.on_flash()
+                    self.on_flash(number)
                 except Exception:
                     pass
             self._stop.wait(0.004)
@@ -1431,9 +1722,9 @@ class Calibration:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=1.0)
-        if self._feed is not None:
-            self._feed.stop()
-            self._feed = None
+        if self.speaker is not None:
+            self.speaker.close()
+            self.speaker = None
 
 
 def sync_test_command(path, seconds=60, width=320, height=240, fps=30) -> list:

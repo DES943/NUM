@@ -564,3 +564,27 @@ QUIZ_CASE(video_fast_expand_matches_reference) {
     }
   }
 }
+
+QUIZ_CASE(video_volume_one_step_per_press) {
+  VolumeRepeat repeat;
+  quiz_assert(repeat.accept(1000, false));          // appui : un cran
+  quiz_assert(!repeat.accept(1050, false));         // rebond : ignoré
+  quiz_assert(!repeat.accept(1200, true));          // répétition trop tôt (Ion répète dès 200 ms)
+  quiz_assert(!repeat.accept(1450, true));
+  quiz_assert(repeat.accept(1520, true));           // tenu 0,5 s : un cran
+  quiz_assert(!repeat.accept(1645, true));          // puis lentement
+  quiz_assert(repeat.accept(1830, true));
+  quiz_assert(repeat.accept(2400, false));          // nouvel appui
+  quiz_assert(!repeat.accept(2525, true));
+}
+
+QUIZ_CASE(video_sound_state) {
+  const uint8_t off[] = {k_sound, 0, 'p', 'a', 's'};
+  uint8_t state = 9;
+  quiz_assert(ParseSound(off, sizeof(off), &state) && state == 0);
+  const uint8_t on[] = {k_sound, 1};
+  quiz_assert(ParseSound(on, sizeof(on), &state) && state == 1);
+  quiz_assert(!ParseSound(on, 1, &state));
+  const uint8_t other[] = {k_volume, 1};
+  quiz_assert(!ParseSound(other, sizeof(other), &state));
+}

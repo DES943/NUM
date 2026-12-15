@@ -195,7 +195,11 @@ bool VideoController::handleStreamingEvent(Ion::Events::Event event) {
   bool volumeUp = event == Ion::Events::LowerZ || event == Ion::Events::UpperZ;
   bool volumeDown = event == Ion::Events::Space || event == Ion::Events::Event::ShiftAlphaKey(Ion::Keyboard::Key::Minus);
   if (volumeUp || volumeDown || event == Ion::Events::Zero) {
-    changeVolume(volumeUp ? k_volumeStep : (volumeDown ? -k_volumeStep : 0), event == Ion::Events::Zero, now);
+    // Un cran par appui ; tenu : lentement, après une demi-seconde (VolumeRepeat)
+    bool repeat = Ion::Events::isRepeating();
+    if (event == Ion::Events::Zero ? !repeat : m_volumeRepeat.accept(now, repeat)) {
+      changeVolume(volumeUp ? k_volumeStep : (volumeDown ? -k_volumeStep : 0), event == Ion::Events::Zero, now);
+    }
     return true;
   }
   if (event == Ion::Events::Back) {
@@ -664,6 +668,28 @@ void VideoController::receiveCatalog(const uint8_t * message, size_t length) {
       }
       return;
     }
+    case k_sound: {
+      // Le Pi lit sans son (pas de piste, casque muet) : badge quelques instants
+      uint8_t state;
+      if (ParseSound(message, length, &state) && state != 2) {
+        bool noSound = state == 0;
+        if (noSound != m_status.noSound) {
+          m_status.noSound = noSound;
+          if (m_status.bannerVisible) {
+            m_view.reloadBanner();
+          }
+        }
+        if (noSound && m_status.mode == Mode::Streaming) {
+          uint64_t now = Ion::Timing::millis();
+          m_volumeBadgeUntil = now + k_noSoundBadgeMs;
+          if (!m_status.volumeBadge || !m_status.fast) {
+            m_status.volumeBadge = true;
+            m_view.speedVisibilityChanged();
+          }
+        }
+      }
+      return;
+    }
     case k_volume: {
       // Volume gardé pour ce casque, au départ de la lecture
       uint8_t volume;
@@ -744,6 +770,7 @@ void VideoController::startStream(uint64_t now) {
   m_status.fast = false;
   m_status.volumeBadge = false;
   m_status.volume = 60;          // le Pi envoie le volume gardé pour le casque (VOLUME)
+  m_status.noSound = false;      // SON 0 du Pi : « Sans son »
   m_status.muted = false;
   m_okHold.cancel();
   m_scrub.cancel();

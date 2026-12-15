@@ -36,6 +36,7 @@ public:
   static constexpr int16_t k_seekSeconds = 5;
   static constexpr int k_volumeStep = 10;
   static constexpr uint64_t k_volumeBadgeMs = 1500;
+  static constexpr uint64_t k_noSoundBadgeMs = 3000;
   static constexpr uint64_t k_closeWaitMs = 150;
 
   VideoController(Responder * parentResponder, Link::Session * session, const Link::ByteLink * link,
@@ -116,6 +117,7 @@ private:
   uint32_t m_scrubBaseMs;      // position au moment de l'appui
   uint64_t m_spinnerAt;        // dernière image du cercle de chargement
   uint64_t m_volumeBadgeUntil; // badge du volume affiché jusqu'à cet instant
+  VolumeRepeat m_volumeRepeat; // Alpha + / Alpha − : un cran par appui, répétition lente
   void changeVolume(int step, bool toggleMute, uint64_t now);
   alignas(4) uint8_t m_scratch[k_maxTileBytes];    // tuile LZ4 décompressée (alignée : RGB565 part tel quel)
 };

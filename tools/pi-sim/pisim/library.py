@@ -174,6 +174,20 @@ class PlaySettings:
         return f"PlaySettings({self.describe()})"
 
 
+def play_description(item, settings, tiles, how, prepared) -> str:
+    """Ligne « lecture : … » du journal. Un .numv part dans son propre
+    format : celui des réglages de la calculatrice n'est alors pas cité
+    comme s'il servait."""
+    fmt = getattr(getattr(tiles, "fmt", None), "name", None) or settings.format_name
+    timing = f"{settings.fps} images/s au plus, {'delta' if settings.delta else 'sans delta'}"
+    if prepared:
+        asked = settings.format_name
+        note = "" if asked == fmt else f" ; réglage {asked} ignoré"
+        return f"lecture : {item.name} (.numv préparé, {fmt}{note}) ; {timing}"
+    decoder = item.decoder or "Pillow"
+    return f"lecture : {item.name} ({decoder}) ; {fmt}, {timing} ; {how}"
+
+
 def parse_play(data: bytes):
     """LIRE -> (nom, PlaySettings ou None). Calculatrice d'avant les
     réglages : le nom seul, jusqu'à la fin du message."""
@@ -456,7 +470,7 @@ class Server:
             self._send(error_message(f"Illisible : {error}"))
             self.log(f"LIRE {name} : illisible ({error})")
             return True
-        self.log(f"lecture : {item.name} ({item.decoder or 'Pillow'}) ; {settings.describe()} ; {how}")
+        self.log(play_description(item, settings, tiles, how, prepared))
         if self.precalc is not None:
             self.precalc.remember(settings)     # précalculés ensuite pour toute la bibliothèque
         streamer = Streamer(self.link, self.session, self.log, tiles.fmt, delta, fps)
@@ -483,10 +497,11 @@ class Server:
 
     def _attach_audio(self, streamer, item, settings) -> None:
         """Son sur le casque Bluetooth du Pi (audio.shared()), s'il y en a un
-        de connecté, si la vidéo a une piste audio (la sienne, ou la section
-        son du .numv) et si le son est demandé (Vidéo > Réglages > Son) ;
-        sinon vidéo muette. Volume et décalage : ceux gardés pour ce casque
-        (le dernier volume choisi, Alpha + / Alpha − pendant la lecture)."""
+        de connecté, si la vidéo a une piste audio (la sienne, la section
+        son du .numv, ou l'ancien NOM.son.mka à côté) et si le son est
+        demandé (Vidéo > Réglages > Son) ; sinon vidéo muette, sans ouvrir
+        le casque, et la calculatrice affiche « sans son » (et pourquoi).
+        Volume et décalage : ceux gardés pour ce casque."""
         from . import audio
         backend = audio.shared()
         if backend is None or (settings is not None and not settings.sound):
@@ -499,7 +514,15 @@ class Server:
             return
         found = audio.audio_source_for(item.path)
         if found is None:
-            self.log(f"son : {item.name} n'a pas de piste audio (vidéo muette)")
+            if item.path.lower().endswith(".numv"):
+                reason = "vidéo à refaire avec pisim prepare"
+                self.log(f"son : {item.name} : ce .numv n'a pas de son (ni section son ni "
+                         f"{os.path.basename(audio.sidecar_path(item.path))}) ; "
+                         f"vidéo à refaire avec pisim prepare si la source en a un")
+            else:
+                reason = "pas de piste son"
+                self.log(f"son : {item.name} n'a pas de piste audio (vidéo muette, casque non ouvert)")
+            streamer.sound_note = (video.SOUND_OFF, reason)
             return
         source, section = found
         store = backend.store
@@ -514,9 +537,9 @@ class Server:
                                            simulated=getattr(backend, "simulated", False))
         streamer.volume = volume
         streamer.on_volume = lambda v, muted: backend.set_volume(v) and not muted
+        where = " ; piste du .numv" if section else (" ; ancien son à côté du .numv" if source != item.path else "")
         self.log(f"son : {current[1]}, retard du casque {'?' if delay is None else f'{delay:.0f}'} ms, "
-                 f"réglage {offset:+d} ms, volume {volume} % ({'casque' if hardware else 'logiciel'})"
-                 + (" ; piste du .numv" if section else ""))
+                 f"réglage {offset:+d} ms, volume {volume} % ({'casque' if hardware else 'logiciel'}){where}")
 
     def serve(self) -> bool:
         """Jusqu'à la déconnexion (True) ou Ctrl+C (False). Si c'est l'app

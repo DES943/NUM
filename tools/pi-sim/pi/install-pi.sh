@@ -159,6 +159,26 @@ for unit in bluealsa.service bluealsa-aplay.service; do
     fi
 done
 [ -n "$SOUND_UNITS" ] && echo "bluez-alsa présent, lancé à la demande :$SOUND_UNITS" || echo "bluez-alsa absent"
+# Coexistence Wi-Fi / Bluetooth (puce CYW43436 partagée, docs/sans-fil.md
+# §5.1) : SBC en qualité moyenne, moins de temps d'antenne pris au Wi-Fi
+# pendant une vidéo avec son (la session SSH tombait). Seulement si ce
+# bluealsa connaît l'option ; la ligne d'origine du paquet est reprise.
+SBC_DROPIN=/etc/systemd/system/bluealsa.service.d/num-sbc.conf
+if command -v bluealsa >/dev/null 2>&1 && bluealsa --help 2>&1 | grep -q -- "--sbc-quality"; then
+    FRAGMENT=$(systemctl show -P FragmentPath bluealsa.service 2>/dev/null || true)
+    ORIGINAL=$( [ -n "$FRAGMENT" ] && sed -n 's/^ExecStart=//p' "$FRAGMENT" | head -1 || true)
+    if [ -n "$ORIGINAL" ] && ! printf '%s' "$ORIGINAL" | grep -q -- "--sbc-quality"; then
+        install -d -m 755 /etc/systemd/system/bluealsa.service.d
+        WANTED=$(printf '[Service]\nExecStart=\nExecStart=%s --sbc-quality=medium\n' "$ORIGINAL")
+        if [ "$(cat "$SBC_DROPIN" 2>/dev/null)" != "$WANTED" ]; then
+            printf '%s\n' "$WANTED" > "$SBC_DROPIN"
+            systemctl daemon-reload
+            note "son Bluetooth : SBC qualité moyenne (moins de gêne pour le Wi-Fi)"
+        fi
+    fi
+else
+    rm -f "$SBC_DROPIN"
+fi
 
 say "Ancienne installation"
 # Avant NUM/tools/pi-sim, pi-sim était copié dans ~/pi-sim : ses vidéos

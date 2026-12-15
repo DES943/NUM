@@ -585,3 +585,22 @@ def test_service_plays_pong_against_the_calculator(tmp_path):
     assert server.session.latest == pong.PORT_GAME
     server.session = FakeSession("NUM Vidéo")
     assert server._pong_opponent() is None
+
+
+def test_play_description_names_the_format_really_used():
+    from types import SimpleNamespace
+    from pisim import library
+    item = SimpleNamespace(name="Simulation égoïsme", decoder="aucun (.numv)")
+    settings = library.PlaySettings(size=0, colors=0, fps=15, delta=True)
+    tiles = SimpleNamespace(fmt=video.FORMATS["320x240-16bits"])
+    text = library.play_description(item, settings, tiles, ".numv tel quel", True)
+    assert "320x240-16bits" in text and "160x120-16bits ignoré" in text and "aucun (.numv)" not in text
+    same = library.play_description(item, library.PlaySettings(size=1), tiles, "", True)
+    assert "ignoré" not in same
+
+
+def test_sound_message_is_short_nfkd():
+    message = video.sound_message(video.SOUND_OFF, "vidéo à refaire avec pisim prepare, très longue raison")
+    assert message[0] == video.SOUND and message[1] == 0 and len(message) <= 42
+    message[2:].decode("utf-8")
+    assert "é" in message[2:].decode("utf-8")
