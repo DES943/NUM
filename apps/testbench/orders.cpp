@@ -1,5 +1,4 @@
 #include "orders.h"
-#include <stdio.h>
 #include <string.h>
 
 namespace Testbench {
@@ -61,8 +60,23 @@ void Result::add(const char * key, const char * value) {
 }
 
 void Result::add(const char * key, int64_t value) {
+  // Pas de snprintf dans la libc de l'appareil.
+  char digits[24];
+  size_t n = 0;
+  uint64_t magnitude = value < 0 ? static_cast<uint64_t>(-(value + 1)) + 1 : static_cast<uint64_t>(value);
+  do {
+    digits[n++] = '0' + magnitude % 10;
+    magnitude /= 10;
+  } while (magnitude > 0);
   char number[24];
-  snprintf(number, sizeof(number), "%lld", static_cast<long long>(value));
+  size_t length = 0;
+  if (value < 0) {
+    number[length++] = '-';
+  }
+  while (n > 0) {
+    number[length++] = digits[--n];
+  }
+  number[length] = 0;
   add(key, number);
 }
 

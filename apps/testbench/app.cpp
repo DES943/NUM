@@ -11,7 +11,6 @@
 #include <ion/timing.h>
 #include <ion/usb.h>
 #include <string.h>
-#include <stdio.h>
 
 #ifndef NUM_VERSION
 #error This file expects NUM_VERSION to be defined
@@ -60,6 +59,20 @@ static void DrawLine(KDContext * ctx, KDCoordinate width, KDCoordinate y, KDCoor
   ctx->drawString(text, KDPoint(10, textY), font, color, background);
 }
 
+static void AppendUnsigned(char * buffer, size_t size, unsigned value) {
+  char digits[12];
+  size_t n = 0;
+  do {
+    digits[n++] = '0' + value % 10;
+    value /= 10;
+  } while (value > 0);
+  size_t length = strlen(buffer);
+  while (n > 0 && length + 1 < size) {
+    buffer[length++] = digits[--n];
+  }
+  buffer[length] = 0;
+}
+
 void BenchView::drawRect(KDContext * ctx, KDRect rect) const {
   KDColor page = Palette::BackgroundApps;
   KDCoordinate width = bounds().width();
@@ -70,12 +83,18 @@ void BenchView::drawRect(KDContext * ctx, KDRect rect) const {
            KDFont::LargeFont, m_state->connected ? Palette::PrimaryText : Palette::SecondaryText, page);
   y += 32;
   char line[64];
-  snprintf(line, sizeof(line), "%s %s", I18n::translate(I18n::Message::TestbenchOrder),
-           m_state->order[0] ? m_state->order : "-");
+  strlcpy(line, I18n::translate(I18n::Message::TestbenchOrder), sizeof(line));
+  strlcat(line, " ", sizeof(line));
+  strlcat(line, m_state->order[0] ? m_state->order : "-", sizeof(line));
   DrawLine(ctx, width, y, k_line, line, KDFont::SmallFont, Palette::PrimaryText, page);
   y += k_line;
-  snprintf(line, sizeof(line), "%s %u   %s %u", I18n::translate(I18n::Message::TestbenchPassed), m_state->ok,
-           I18n::translate(I18n::Message::TestbenchFailed), m_state->failed);
+  strlcpy(line, I18n::translate(I18n::Message::TestbenchPassed), sizeof(line));
+  strlcat(line, " ", sizeof(line));
+  AppendUnsigned(line, sizeof(line), m_state->ok);
+  strlcat(line, "   ", sizeof(line));
+  strlcat(line, I18n::translate(I18n::Message::TestbenchFailed), sizeof(line));
+  strlcat(line, " ", sizeof(line));
+  AppendUnsigned(line, sizeof(line), m_state->failed);
   DrawLine(ctx, width, y, k_line, line, KDFont::SmallFont, m_state->failed ? Palette::Red : Palette::PrimaryText, page);
   y += k_line;
   DrawLine(ctx, width, y, k_line, m_state->result, KDFont::SmallFont, Palette::SecondaryText, page);
@@ -297,8 +316,9 @@ void Controller::handleOrder(const Order & order, uint64_t now) {
         reply(order.id, Status::Refused, result);
         return;
       }
-      char command[8 + sizeof(name)];
-      snprintf(command, sizeof(command), "/envoyer %s", name);
+      char command[10 + sizeof(name)];
+      strlcpy(command, "/envoyer ", sizeof(command));
+      strlcat(command, name, sizeof(command));
       bool sent = m_session->sendNormal(Link::k_portChat, reinterpret_cast<const uint8_t *>(command), strlen(command));
       result.add("demande", static_cast<int64_t>(sent));
       reply(order.id, sent ? Status::Ok : Status::Failed, result);
