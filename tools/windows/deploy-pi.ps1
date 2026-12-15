@@ -1,0 +1,176 @@
+﻿<#
+.SYNOPSIS
+Installe ou met à jour le Pi NUM depuis un PC Windows (équivalent de
+scripts/deploy-pi.sh sur Mac).
+
+.DESCRIPTION
+Prépare la même archive que le Mac : tools\pi-sim (sans venv, caches, vidéos,
+version portable), Jeux du Pi (tools\strates + apps\strates\wire.h dans jeux\),
+un fichier VERSION et le manifeste des fichiers copiés. L'envoie avec scp,
+la décompresse sur le Pi, efface les fichiers retirés du dépôt, puis lance
+pi/install-pi.sh (paquets, venv, service num-link…). Le mot de passe sudo du
+Pi est demandé dans cette fenêtre. Relancer ne refait que ce qui manque.
+
+Sans rsync sur Windows, toute l'archive part à chaque fois (quelques centaines
+de Ko) : c'est le mode « --complet » du Mac.
+
+.EXAMPLE
+.\deploy-pi.ps1 -Pi pi@num-5b12.local
+.\deploy-pi.ps1                       # le dernier Pi utilisé
+.\deploy-pi.ps1 -Redemarrer           # copie, puis redémarre seulement num-link
+.\deploy-pi.ps1 -Essai C:\temp\essai  # ne se connecte pas : montre ce qui partirait
+.\deploy-pi.ps1 -Options --selftest   # options passées à install-pi.sh
+#>
+param(
+    [string]$Pi = '',
+    [switch]$CopieSeule,
+    [switch]$Redemarrer,
+    [string]$Dossier = 'NUM/tools/pi-sim',
+    [string]$Essai = '',
+    [string[]]$Options = @()
+)
+
+. (Join-Path $PSScriptRoot 'commun.ps1')
+
+Test-Outil tar
+if (-not (Test-Path (Join-Path $PiSim 'pisim\__main__.py'))) {
+    throw "tools\pi-sim introuvable dans $NumRoot"
+}
+
+$stage = Join-Path ([IO.Path]::GetTempPath()) ("num-pi-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory $stage | Out-Null
+try {
+    # VERSION : commit, « +modifs » si des fichiers non commités partent
+    $hash = '?'
+    $modifs = @()
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $h = & git -C $NumRoot rev-parse --short HEAD
+        if ($h) { $hash = "$h".Trim() }
+        $modifs = @(& git -C $NumRoot status --porcelain --untracked-files=all -- tools/pi-sim tools/strates apps/strates/wire.h)
+        if ($modifs.Count -gt 0) {
+            $hash = "$hash+modifs"
+            Write-Warning "$($modifs.Count) fichier(s) non commité(s) partent sur le Pi (version « +modifs ») :"
+            $modifs | ForEach-Object { Write-Host "    $_" }
+        }
+    }
+    $meta = Join-Path $stage 'meta'
+    New-Item -ItemType Directory $meta | Out-Null
+    Write-TexteUnix (Join-Path $meta 'VERSION') @("$hash $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+
+    # Jeux du Pi : tools\strates sans moteur compilé, sauvegardes ni outils du Mac
+    $jeux = Join-Path $meta 'jeux'
+    New-Item -ItemType Directory $jeux | Out-Null
+    $jeuxTar = Join-Path $stage 'jeux.tar'
+    Invoke-Natif tar @('-C', (Join-Path $NumRoot 'tools\strates'), '-cf', $jeuxTar,
+        '--exclude', './build', '--exclude', './dist', '--exclude', './saves',
+        '--exclude', '__pycache__', '--exclude', '*.pyc', '--exclude', '*.log',
+        '--exclude', '.DS_Store', '--exclude', './Jouer.command', '.')
+    Invoke-Natif tar @('-xf', $jeuxTar, '-C', $jeux)
+    Remove-Item $jeuxTar
+    Copy-Item (Join-Path $NumRoot 'apps\strates\wire.h') (Join-Path $jeux 'wire.h')
+
+    $exclusions = @('__pycache__', '*.pyc', '*.so', '*.dylib', '*.dll', '.pytest_cache', '.DS_Store',
+        './.venv', './dist', './videos', './pisim/native/build', '.precalc', '.cache',
+        '*.numv', '*.numv.part', '*.mp4', '*.mkv', '*.mov', '*.webm', '*.avi', './NUM-Link-Portable*')
+    function New-Archive([string]$Sortie, [string[]]$Contenu) {
+        $tarArgs = @('-C', $PiSim, '-czf', $Sortie)
+        foreach ($e in $exclusions) { $tarArgs += @('--exclude', $e) }
+        $tarArgs += @('.', '-C', $meta) + $Contenu
+        Invoke-Natif tar $tarArgs
+    }
+
+    # Manifeste : la liste exacte des fichiers copiés (le Pi efface ceux qui
+    # ont quitté le dépôt depuis la dernière fois)
+    $brouillon = Join-Path $stage 'brouillon.tgz'
+    New-Archive $brouillon @('jeux')
+    $liste = & tar -tzf $brouillon
+    if ($LASTEXITCODE -ne 0) { throw "tar -t a échoué" }
+    $manifeste = $liste | ForEach-Object { $_ -replace '^\./', '' } |
+        Where-Object { $_ -and $_ -ne '.' -and -not $_.EndsWith('/') } | Sort-Object -CaseSensitive -Unique
+    Write-TexteUnix (Join-Path $meta '.num-deploy-manifest') $manifeste
+    Remove-Item $brouillon
+    $archive = Join-Path $stage 'num-deploy.tgz'
+    New-Archive $archive @('jeux', 'VERSION', '.num-deploy-manifest')
+    $taille = [int]((Get-Item $archive).Length / 1024)
+
+    # Sur le Pi : anciens .py retirés, archive décompressée, fichiers retirés du
+    # dépôt effacés (jamais un chemin absolu, avec « .. » ou un dossier), puis
+    # installation. Le journal de l'installation garde le nouveau nom du Pi.
+    $distant = @(
+        'set -e',
+        'archive=$1; dest=$2; mode=$3; shift 3',
+        'mkdir -p "$dest"',
+        'cd "$dest"',
+        'for d in pisim tests; do',
+        '    [ -d "$d" ] && find "$d" -path "$d/native/build" -prune -o -name "*.py" -type f -exec rm -f {} +',
+        'done',
+        '[ -f .num-deploy-manifest ] && cp .num-deploy-manifest .num-deploy-manifest.old',
+        'tar -xzf "$archive" -C .',
+        'rm -f "$archive"',
+        'echo "pi-sim copié dans $(pwd)"',
+        'gone=""',
+        'if [ -f .num-deploy-manifest.old ] && [ -f .num-deploy-manifest ]; then',
+        '    # comm veut deux listes triées octet par octet : le tri de Windows ne l''est pas',
+        '    LC_ALL=C sort -u .num-deploy-manifest > .num-deploy-manifest.tri',
+        '    gone=$(LC_ALL=C sort -u .num-deploy-manifest.old | LC_ALL=C comm -23 - .num-deploy-manifest.tri)',
+        '    rm -f .num-deploy-manifest.tri',
+        'fi',
+        'retired=""',
+        '[ -f pi/retires.txt ] && retired=$(sed -e "/^#/d" -e "/^[[:space:]]*$/d" pi/retires.txt)',
+        'printf "%s\n%s\n" "$gone" "$retired" | while IFS= read -r f; do',
+        '    case "$f" in ""|/*|*..*) continue ;; esac',
+        '    if [ -f "$f" ] || [ -L "$f" ]; then',
+        '        rm -f -- "$f" && echo "retiré du Pi (plus dans le dépôt) : $f"',
+        '    fi',
+        'done',
+        'rm -f .num-deploy-manifest.old',
+        'case "$mode" in',
+        '    install)',
+        '        { sudo sh pi/install-pi.sh "$@"; echo $? > /tmp/num-install.status; } 2>&1 | tee /tmp/num-install.log',
+        '        exit "$(cat /tmp/num-install.status)" ;;',
+        '    restart) sudo systemctl restart num-link ;;',
+        'esac'
+    )
+    $script = Join-Path $stage 'num-deploy.sh'
+    Write-TexteUnix $script $distant
+
+    if ($Essai) {
+        New-Item -ItemType Directory -Force $Essai | Out-Null
+        Invoke-Natif tar @('-xzf', $archive, '-C', $Essai)
+        Write-Host "essai : rien n'est parti sur le Pi ; contenu dans $Essai ($taille Ko compressés)"
+        return
+    }
+
+    Test-Outil ssh
+    Test-Outil scp
+    $cible = Get-PiCible $Pi
+    Write-Host "copie de tools\pi-sim vers ${cible}:$Dossier ($taille Ko compressés)"
+    Invoke-Natif scp @('-q', $archive, $script, "${cible}:/tmp/")
+    Set-PiCible $cible
+
+    $mode = 'install'
+    if ($CopieSeule) { $mode = 'copie' } elseif ($Redemarrer) { $mode = 'restart' }
+    $commande = "sh /tmp/num-deploy.sh /tmp/num-deploy.tgz $(ConvertTo-ShellArg $Dossier) $mode"
+    foreach ($o in $Options) { $commande += ' ' + (ConvertTo-ShellArg $o) }
+    $commande += '; status=$?; rm -f /tmp/num-deploy.sh; exit $status'
+    # -t : sudo peut demander le mot de passe dans cette fenêtre
+    & ssh -t $cible $commande
+    $statut = $LASTEXITCODE
+
+    if ($mode -eq 'install') {
+        # Le Pi a pris son nom unique : la prochaine fois, num-xxxx.local
+        $nom = (& ssh $cible "sed -n 's/^NUM-NOM-HOTE=\([a-z0-9-]*\).*/\1/p' /tmp/num-install.log | tail -1") -join ''
+        $nom = $nom.Trim()
+        if ($nom) {
+            if ($cible -match '@') { $cible = ($cible -split '@')[0] + "@$nom.local" } else { $cible = "$nom.local" }
+            Set-PiCible $cible
+            Write-Host "Le Pi s'appelle maintenant $nom.local : ssh et deploy-pi.ps1 utiliseront $cible"
+            Write-Host "(effet complet après redémarrage du Pi : sudo reboot)"
+        }
+    } elseif ($mode -eq 'copie') {
+        Write-Host "copie seule : pour installer ou mettre à jour le service, relancer sans -CopieSeule"
+    }
+    if ($statut -ne 0) { throw "le Pi a répondu avec le code $statut" }
+} finally {
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+}
