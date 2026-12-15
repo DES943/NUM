@@ -113,5 +113,6 @@ app_shared_test_src += $(addprefix apps/shared/,\
 )
 
 tests_src += $(addprefix apps/shared/test/,\
+  charge_indicator.cpp\
   function_alignement.cpp\
 )

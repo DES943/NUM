@@ -8,8 +8,8 @@ class AppsWindow : public Window {
 public:
   AppsWindow();
   void setTitle(I18n::Message title);
-  bool updateBatteryLevel();
-  bool updateIsChargingState();
+  bool updateBatteryLevel(Ion::Battery::Charge level);
+  bool updateIsChargingState(bool charging);
   bool updatePluggedState();
   void refreshPreferences();
   void reloadTitleBarView();

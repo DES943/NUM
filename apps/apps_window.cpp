@@ -15,12 +15,12 @@ void AppsWindow::setTitle(I18n::Message title) {
   m_titleBarView.setTitle(title);
 }
 
-bool AppsWindow::updateBatteryLevel() {
-  return m_titleBarView.setChargeState(Ion::Battery::level());
+bool AppsWindow::updateBatteryLevel(Ion::Battery::Charge level) {
+  return m_titleBarView.setChargeState(level);
 }
 
-bool AppsWindow::updateIsChargingState() {
-  return m_titleBarView.setIsCharging(Ion::Battery::isCharging());
+bool AppsWindow::updateIsChargingState(bool charging) {
+  return m_titleBarView.setIsCharging(charging);
 }
 
 bool AppsWindow::updatePluggedState() {

@@ -165,7 +165,9 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
   bool didProcessEvent = false;
 
   if (event == Ion::Events::USBEnumeration || event == Ion::Events::USBPlug || event == Ion::Events::BatteryCharging) {
-    Ion::LED::updateColorWithPlugAndCharge();
+    if (updateBatteryState()) {
+      m_window.redraw();
+    }
   }
   if (event == Ion::Events::USBEnumeration) {
     if (Ion::USB::isPlugged()) {
@@ -188,7 +190,7 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
       } else if (switchTo(usbConnectedAppSnapshot())) {
         Ion::USB::DFU(true);
         // Update LED when exiting DFU mode
-        Ion::LED::updateColorWithPlugAndCharge();
+        updateBatteryState();
         bool switched = switchTo(activeSnapshot);
         assert(switched);
         (void) switched; // Silence compilation warning about unused variable.
@@ -537,10 +539,20 @@ void AppsContainer::run() {
   switchTo(nullptr);
 }
 
+void AppsContainer::updateChargeLED(bool plugged, bool charging) {
+  Ion::LED::setColor(plugged ? (charging ? KDColorOrange : KDColorGreen) : KDColorBlack);
+}
+
 bool AppsContainer::updateBatteryState() {
-  bool batteryLevelUpdated = m_window.updateBatteryLevel();
+  /* NUM : état filtré (Shared::ChargeIndicator) : batterie pleine avec le Pi
+   * branché, la recharge d'entretien ne fait plus clignoter l'icône ni la LED */
+  bool plugged = Ion::USB::isPlugged();
+  bool charging = m_chargeIndicator.update(plugged, Ion::Battery::isCharging(), Ion::Timing::millis());
+  Ion::Battery::Charge level = plugged && m_chargeIndicator.showsFull() ? Ion::Battery::Charge::FULL : Ion::Battery::level();
+  updateChargeLED(plugged, charging);
+  bool batteryLevelUpdated = m_window.updateBatteryLevel(level);
   bool pluggedStateUpdated = m_window.updatePluggedState();
-  bool chargingStateUpdated = m_window.updateIsChargingState();
+  bool chargingStateUpdated = m_window.updateIsChargingState(charging);
   if (batteryLevelUpdated || pluggedStateUpdated || chargingStateUpdated) {
     return true;
   }
@@ -615,7 +627,7 @@ bool AppsContainer::enterFlashMode() {
 #if !NUM_USB_AUTO_DFU
   Ion::USB::disable();
 #endif
-  Ion::LED::updateColorWithPlugAndCharge();
+  updateBatteryState();
   // Retour au menu du Labo, sans redemander le code
   App::Snapshot * labo = laboAppSnapshot();
   Labo::RequestMenuOnNextOpen();

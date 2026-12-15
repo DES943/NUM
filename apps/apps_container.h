@@ -16,6 +16,7 @@
 #include "shared/global_context.h"
 #include "on_boarding/prompt_controller.h"
 #include "xnt_loop.h"
+#include "shared/charge_indicator.h"
 
 #include <ion/events.h>
 
@@ -87,6 +88,8 @@ private:
   BatteryTimer m_batteryTimer;
   SuspendTimer m_suspendTimer;
   BacklightDimmingTimer m_backlightDimmingTimer;
+  Shared::ChargeIndicator m_chargeIndicator;
+  void updateChargeLED(bool plugged, bool charging);
   Home::App::Snapshot m_homeSnapshot;
   OnBoarding::App::Snapshot m_onBoardingSnapshot;
   HardwareTest::App::Snapshot m_hardwareTestSnapshot;
