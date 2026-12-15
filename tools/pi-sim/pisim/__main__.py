@@ -211,7 +211,7 @@ def _open(kind: str, host=DEFAULT_HOST, port=DEFAULT_PORT, args=None):
         # État du module (icônes du Labo) et notifications des changements
         from . import presence
         watcher = presence.ModuleWatcher(wifi=wifi, audio=headsets, relay=relay, bluetooth=bluetooth,
-                                         service=service, notify=relay.notify)
+                                         service=service, notify=relay.notify, log=_log)
         watcher.start()
         relay.extra.append(watcher)
         relay.wifi_report = watcher.wifi_report

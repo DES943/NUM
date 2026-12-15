@@ -37,6 +37,7 @@ KEEPALIVE_S = 1.0           # PING chiffré après 1 s sans rien envoyer
 LOST_S = 5.0                # 5 s sans rien reçu : liaison perdue
 BLE_LOST_S = 10.0           # Bluetooth : une radio chargée peut se taire plus longtemps
 RETRY_S = 2.0               # Mac : nouvel essai de connexion
+BRIDGE_RETRY_MAX_S = 60.0   # pont Pi ↔ Pi : essais espacés (2, 4, 8… 60 s) tant que l'autre module est absent
 ADVERTISE_RETRY_S = 5.0     # Pi : avahi-publish arrêté, relancé
 # Contre-pression : au-delà de EVENT_QUEUE enregistrements reçus et pas encore
 # traités, le fil de lecture attend, ne lit plus la socket, et TCP freine
@@ -202,6 +203,7 @@ def open_store(app: str, default_name: str) -> secure.PairStore:
     store = secure.PairStore(config_path(app), default_name, default_ident=ident)
     if app == PI_APP:
         store.rename(default_name)          # nom du Pi changé (numéro de série au lieu de la MAC)
+        store.dropped_self += store.drop_self()     # une fiche à son (nouveau) nom pointe vers soi
     return store
 
 
@@ -1313,8 +1315,11 @@ class WifiClientLink:
 
     def __init__(self, session, store: secure.PairStore, log=print, target=None, want_id: bytes = None,
                  pair_code=None, retry_s=RETRY_S, discover_timeout=3.0, transport="wifi", ble_connect=None,
-                 ble_name=None):
+                 ble_name=None, retry_max_s=None):
         self.session, self.store, self._log = session, store, log
+        # Échecs de suite : le délai double jusqu'à retry_max_s (None : fixe)
+        self.retry_max_s = retry_max_s
+        self.failures = 0
         self.ble_name = ble_name            # Bluetooth : nom annoncé du module voulu
         # "auto" (point 10) : à chaque essai, le Wi-Fi s'il trouve le pair,
         # sinon le Bluetooth ; self.transport dit lequel sert maintenant
@@ -1514,6 +1519,7 @@ class WifiClientLink:
                 connection = self._connect_once()
                 self._ready.put(connection)
                 warned = None
+                self.failures = 0
                 continue
             except secure.WrongCode as error:
                 self.error = str(error)
@@ -1529,10 +1535,21 @@ class WifiClientLink:
                 message = str(error) or type(error).__name__
             except Exception as error:          # BleakError & co : le fil ne meurt jamais, il réessaie
                 message = f"{type(error).__name__} : {error}" if str(error) else type(error).__name__
+            delay = self.next_delay()
             if message != warned:
-                self._log(f"{self.label} : {message} ; nouvel essai toutes les {self.retry_s:g} s")
+                spacing = (f"nouvel essai dans {delay:g} s, puis de plus en plus espacés (au plus "
+                           f"{self.retry_max_s:g} s)") if self.retry_max_s else f"nouvel essai toutes les {self.retry_s:g} s"
+                self._log(f"{self.label} : {message} ; {spacing}")
                 warned = message
-            self._stop.wait(self.retry_s)
+            self._stop.wait(delay)
+
+    def next_delay(self) -> float:
+        """Délai avant le prochain essai : fixe, ou doublé à chaque échec de
+        suite jusqu'à retry_max_s (personne en face : on insiste moins)."""
+        self.failures += 1
+        if not self.retry_max_s:
+            return self.retry_s
+        return min(self.retry_max_s, self.retry_s * 2 ** (self.failures - 1))
 
     def _find(self):
         if self.target is not None:
@@ -1540,6 +1557,8 @@ class WifiClientLink:
         known = [ident for ident, _, _ in self.store.pairs()]
         want = self.want_id
         for found in discover(self.discover_timeout, want):
+            if self.store.is_self(found.ident, found.name):
+                continue                    # ce module lui-même, vu en mDNS
             if want is not None or found.ident in known or self._pair_code is not None:
                 return found.host, found.port
         # Dernière adresse connue (réseau sans mDNS)
@@ -1596,6 +1615,9 @@ class WifiClientLink:
         except BaseException:
             sock.close()
             raise
+        if self.store.is_self(channel.peer_id):
+            sock.close()                    # 10.42.0.1 : son propre point d'accès
+            raise ConnectionError("c'est ce module lui-même, pas un autre")
         self._pair_code = None              # appairé : les reconnexions n'en ont plus besoin
         self.store.note(channel.peer_id, adresse=host, port=port)
         self._seen(channel)
@@ -1630,6 +1652,9 @@ class WifiClientLink:
         except BaseException:
             pipe.close()
             raise
+        if self.store.is_self(channel.peer_id):
+            pipe.close()
+            raise ConnectionError("c'est ce module lui-même, pas un autre")
         self._pair_code = None
         self._seen(channel)
         return PeerConnection(pipe, channel, ("Bluetooth", 0))

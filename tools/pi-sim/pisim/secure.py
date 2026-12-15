@@ -537,6 +537,25 @@ class PairStore:
                 else secrets.token_hex(ID_SIZE)
             self.data["moi"] = {"id": ident, "nom": default_name}
             self._save()
+        # Une fiche qui pointe vers soi (même identifiant, ou même nom de
+        # module) ferait relier le module à lui-même : retirée au démarrage
+        self.dropped_self = self.drop_self()
+
+    def is_self(self, ident: bytes = None, name: str = None) -> bool:
+        """Cet identifiant ou ce nom de module est-il celui de cette machine ?"""
+        if ident is not None and bytes(ident) == self.ident:
+            return True
+        return bool(name) and name == self.name
+
+    def drop_self(self) -> list:
+        """Retire les fiches d'appairage qui pointent vers soi -> [nom]."""
+        gone = [(ident, entry.get("nom")) for ident, entry in self.data["pairs"].items()
+                if self.is_self(bytes.fromhex(ident), entry.get("nom"))]
+        for ident, _ in gone:
+            del self.data["pairs"][ident]
+        if gone:
+            self._save()
+        return [name or ident for ident, name in gone]
 
     @property
     def ident(self) -> bytes:
@@ -556,6 +575,8 @@ class PairStore:
         return bytes.fromhex(entry["cle"]) if entry else None
 
     def remember(self, ident: bytes, name: str, key: bytes, **extra) -> None:
+        if self.is_self(ident, name):
+            return                      # jamais d'appairage avec soi-même
         entry = self.data["pairs"].get(ident.hex(), {})
         entry.update({"nom": name, "cle": key.hex(), "depuis": entry.get("depuis") or time.strftime("%Y-%m-%d %H:%M")})
         entry.update(extra)
@@ -626,7 +647,8 @@ class PairStore:
         """[(identifiant, nom, entrée)], le pair vu le plus récemment d'abord
         (c'est lui que le Mac cherche en premier)."""
         ordered = sorted(self.data["pairs"].items(), key=lambda item: self._recent(item[1]), reverse=True)
-        return [(bytes.fromhex(i), e.get("nom", "?"), e) for i, e in ordered]
+        return [(bytes.fromhex(i), e.get("nom", "?"), e) for i, e in ordered
+                if not self.is_self(bytes.fromhex(i), e.get("nom"))]
 
     def _save(self) -> None:
         folder = os.path.dirname(self.path)

@@ -28,8 +28,7 @@ def test_notices_between():
     assert presence.notices_between(base, dict(base, headset="AirPods")) == [(N_HEADSET, "Casque connecté : AirPods")]
     # Bascule de la box vers une autre borne du même réseau (point 21)
     roam = dict(base, borne="aa:aa:aa:aa:aa:01")
-    assert presence.notices_between(roam, dict(roam, borne="aa:aa:aa:aa:aa:02")) \
-        == [(N_WIFI_ROAM, "Wi-Fi : autre borne de Box")]
+    assert presence.notices_between(roam, dict(roam, borne="aa:aa:aa:aa:aa:02")) == []    # silencieuse
     assert presence.notices_between(dict(base, borne=None), roam) == []        # borne inconnue avant : rien
     assert presence.notices_between(roam, dict(roam, reseau="Autre", borne="aa:aa:aa:aa:aa:02")) == []
 
@@ -79,8 +78,9 @@ class _Audio:
 
 
 def test_watcher_state_and_notifications():
-    wifi, audio, sent = _Wifi(), _Audio(), []
-    watcher = presence.ModuleWatcher(wifi=wifi, audio=audio, notify=lambda k, t: sent.append((k, t)))
+    wifi, audio, sent, now = _Wifi(), _Audio(), [], [0.0]
+    watcher = presence.ModuleWatcher(wifi=wifi, audio=audio, notify=lambda k, t: sent.append((k, t)),
+                                     clock=lambda: now[0])
     watcher.refresh_slow()
     flags, signal, peer = watcher.state()
     assert flags == F_WIFI and signal == 70 and peer == "" and sent == []
@@ -88,8 +88,32 @@ def test_watcher_state_and_notifications():
     wifi.state = {"mode": "aucun"}
     watcher.refresh_slow()
     flags, _, _ = watcher.state()
-    assert flags == F_HEADSET
-    assert sent == [(N_WIFI_LOST, "Wi-Fi perdu : Box"), (N_HEADSET, "Casque connecté : AirPods")]
+    assert flags == F_HEADSET                                   # icônes : tout de suite
+    assert sent == [(N_HEADSET, "Casque connecté : AirPods")]   # Wi-Fi : pas encore
+    # Revenu 5 s après : aucune notification (ni perdu ni retrouvé)
+    now[0] = 5.0
+    wifi.state = {"mode": "client", "reseau": "Box", "signal": 70}
+    watcher.refresh_slow()
+    watcher.state()
+    now[0] = 30.0
+    watcher.state()
+    assert sent == [(N_HEADSET, "Casque connecté : AirPods")]
+    # Perdu pour de bon : notifié après 10 s
+    wifi.state = {"mode": "aucun"}
+    watcher.refresh_slow()
+    now[0] = 31.0
+    watcher.state()
+    now[0] = 41.5
+    watcher.state()
+    assert sent[-1] == (N_WIFI_LOST, "Wi-Fi perdu : Box")
+
+
+def test_stable_value_needs_ten_seconds():
+    stable = presence.Stable(10.0)
+    assert stable.update(0.0, "Box") == "Box"
+    assert stable.update(1.0, None) == "Box" and stable.update(6.0, "Box") == "Box"
+    assert stable.update(7.0, None) == "Box" and stable.update(16.9, None) == "Box"
+    assert stable.update(17.0, None) is None
 
 
 class _Bridge:

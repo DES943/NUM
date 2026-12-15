@@ -142,9 +142,16 @@ class FakeNetworkManager:
         self.country = "00"
         self.commands = []
 
-    def add(self, ident, ssid, psk="", mode="infrastructure", uuid_=None, active=False):
+    def add(self, ident, ssid, psk="", mode="infrastructure", uuid_=None, active=False, own=False):
+        """own : profil écrit par num-wifi (fichier num-*.nmconnection) ;
+        sinon créé par l'utilisateur (Imager, nmcli)."""
         uuid_ = uuid_ or f"uuid-{len(self.profiles)}"
-        self.profiles[uuid_] = {"id": ident, "ssid": ssid, "mode": mode, "psk": psk, "path": None,
+        path = None
+        if own:
+            path = str(self.dir / f"num-{ident}.nmconnection")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(f"[connection]\nid={ident}\nuuid={uuid_}\n")
+        self.profiles[uuid_] = {"id": ident, "ssid": ssid, "mode": mode, "psk": psk, "path": path,
                                 "device": "wlan0" if active else ""}
         return uuid_
 
@@ -242,6 +249,7 @@ def nm(tmp_path, monkeypatch):
     monkeypatch.setattr(num_wifi, "GUARD_DIR", str(tmp_path / "run"))
     monkeypatch.setattr(num_wifi, "GUARD_STATE", str(tmp_path / "run/garde.json"))
     monkeypatch.setattr(num_wifi, "ACTION_STAMP", str(tmp_path / "run/action"))
+    monkeypatch.setattr(num_wifi, "LINK_BUSY_STAMP", str(tmp_path / "run-num-link/occupe"))
     monkeypatch.setattr(num_wifi, "keyfile_path",
                         lambda ident, directory=None: str(fake.dir / ("num-" + "".join(
                             c if c.isalnum() else "_" for c in ident) + ".nmconnection")))
@@ -298,12 +306,16 @@ def test_duplicate_profiles_removed_and_never_created(nm):
     """Journal du 14 décembre : trois profils NUM-061C (un par saisie)."""
     nm.visible["NUM-061C"] = "WPA2"
     nm.passwords["NUM-061C"] = "bon-mot-de-passe"
-    nm.add("NUM-061C-065ea68a", "NUM-061C", psk="ancien-1")
-    nm.add("NUM-061C-1864ef4f", "NUM-061C", psk="ancien-2")
-    nm.add("NUM-061C-b629fdcb", "NUM-061C", psk="bon-mot-de-passe", active=True)
+    nm.add("NUM-061C-065ea68a", "NUM-061C", psk="ancien-1", own=True)
+    nm.add("NUM-061C-1864ef4f", "NUM-061C", psk="ancien-2", own=True)
+    nm.add("NUM-061C-b629fdcb", "NUM-061C", psk="bon-mot-de-passe", active=True, own=True)
     nm.add("Box", "Box-maison", psk="x")
+    # Profils de l'utilisateur, même en double : jamais touchés
+    nm.add("preconfigured", "Livebox-1470", psk="a")
+    nm.add("Livebox-1470", "Livebox-1470", psk="secret-livebox")
     removed = num_wifi.dedupe_profiles()
     assert len(removed) == 2 and {r["ssid"] for r in removed} == {"NUM-061C"}
+    assert sum(p["ssid"] == "Livebox-1470" for p in nm.profiles.values()) == 2
     left = [p for p in nm.profiles.values() if p["ssid"] == "NUM-061C"]
     assert len(left) == 1 and left[0]["psk"] == "bon-mot-de-passe"
     # Nouvelle saisie : un seul profil, mis à jour
@@ -314,6 +326,11 @@ def test_duplicate_profiles_removed_and_never_created(nm):
     with pytest.raises(num_wifi.WifiError):
         num_wifi.connect("NUM-061C", "mauvais-mot-de-passe")
     assert sum(p["ssid"] == "NUM-061C" for p in nm.profiles.values()) == 1
+    # Rejoindre un réseau de l'utilisateur depuis la calculatrice : son profil reste
+    nm.visible["Livebox-1470"] = "WPA2"
+    nm.passwords["Livebox-1470"] = "secret-livebox"
+    num_wifi.connect("Livebox-1470", "secret-livebox")
+    assert {p["id"] for p in nm.profiles.values() if p["ssid"] == "Livebox-1470"} >= {"preconfigured", "Livebox-1470"}
 
 
 def test_access_point_channel_and_country_files(nm, tmp_path):
@@ -379,9 +396,13 @@ def test_changed_password_asked_again_and_old_profile_replaced_only_on_success(n
     assert list(nm.profiles) == [old]                         # l'ancien reste si le nouveau échoue
     result = num_wifi.connect("Box-maison", "nouveau-secret")
     assert result["profil"] == "nouveau"
-    (profile,) = nm.profiles.values()
-    assert profile["psk"] == "nouveau-secret" and old not in nm.profiles
-    num_wifi.forget("Box-maison")
+    # Le profil de l'utilisateur (Imager) reste : num-wifi ne supprime que les siens
+    assert old in nm.profiles and len(nm.profiles) == 2
+    (profile,) = [p for u, p in nm.profiles.items() if u != old]
+    assert profile["psk"] == "nouveau-secret" and profile["device"] == "wlan0"
+    num_wifi.connect("Box-maison", "nouveau-secret")          # ressaisi : toujours un seul profil num-wifi
+    assert len(nm.profiles) == 2
+    num_wifi.forget("Box-maison")                              # oublier, demandé exprès : tout part
     assert not nm.profiles
 
 
@@ -764,3 +785,19 @@ def test_history_reads_every_boot_and_asks_root_when_needed(monkeypatch):
     result = num_wifi.history(3)
     causes = [i["cause"] for i in result["incidents"]]
     assert num_wifi.CAUSE_KEY in causes and num_wifi.CAUSE_REJECT in causes and result["lignes_lues"] == 3
+
+
+def test_link_busy_stamp_written_without_sudo(nm, tmp_path, monkeypatch):
+    """« num-wifi occupe » par sudo toutes les 30 s remplissait le journal :
+    pi-sim écrit son propre fichier, que le gardien lit."""
+    from pisim import wifi_service
+    assert not num_wifi.recent_action()
+    calls = []
+    wifi = wifi_service.SystemWifi(command="/bin/false")
+    monkeypatch.setattr(wifi, "_run", lambda *a, **k: calls.append(a) or {})
+    (tmp_path / "run-num-link").mkdir()
+    assert wifi.busy(stamp=num_wifi.LINK_BUSY_STAMP) == {"occupe": True} and calls == []
+    assert num_wifi.recent_action()
+    # Dossier absent (ancienne installation) : repli sur sudo num-wifi occupe
+    wifi.busy(stamp=str(tmp_path / "absent/occupe"))
+    assert calls == [("occupe",)]

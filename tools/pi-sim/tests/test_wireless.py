@@ -572,3 +572,14 @@ def test_pi_store_label_names_the_virtual_pi():
     assert pi_store_label(is_pi=False, system="Darwin") == "Pi virtuel de ce Mac"
     assert pi_store_label(is_pi=False, system="Windows") == "Pi virtuel de ce PC"
     assert pi_store_label(is_pi=False, system="Linux") == "Pi virtuel de cet ordinateur"
+
+
+def test_bridge_retries_get_spaced_when_nobody_answers(tmp_path):
+    from pisim import secure, wireless
+    store = secure.PairStore(str(tmp_path / "s.json"), "NUM-AAAA")
+    link = wireless.WifiClientLink.__new__(wireless.WifiClientLink)
+    link.retry_s, link.retry_max_s, link.failures = 2.0, wireless.BRIDGE_RETRY_MAX_S, 0
+    assert [link.next_delay() for _ in range(7)] == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+    link.retry_max_s, link.failures = None, 0           # Mac (--link wifi) : délai fixe
+    assert [link.next_delay() for _ in range(3)] == [2.0, 2.0, 2.0]
+    assert store.is_self(store.ident) and store.is_self(name="NUM-AAAA") and not store.is_self(b"x" * 8, "NUM-BBBB")

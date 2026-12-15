@@ -36,6 +36,7 @@ N_PONG_INVITE = 10            # l'autre calculatrice a lancé Pong, celle-ci n'y
 NOTICE_TEXT_MAX = 47          # octets UTF-8 (la calculatrice en garde 47)
 POLL_S = 3.0                  # Wi-Fi et casque interrogés toutes les 3 s
 NEARBY_S = 60.0               # un module vu il y a moins d'une minute est « à portée »
+WIFI_STABLE_S = 10.0          # un changement de Wi-Fi n'est notifié qu'après 10 s sans nouveau changement
 
 
 def compute_state(wifi: dict = None, bluetooth=False, peer=None, peer_transport=None, nearby=False,
@@ -76,9 +77,8 @@ def notices_between(old: dict, new: dict):
         out.append((N_WIFI_LOST, f"Wi-Fi perdu : {old['reseau']}"))
     elif new.get("reseau") and not old.get("reseau"):
         out.append((N_WIFI_BACK, f"Wi-Fi retrouvé : {new['reseau']}"))
-    elif new.get("reseau") and new.get("reseau") == old.get("reseau") and new.get("borne") \
-            and old.get("borne") and new.get("borne") != old.get("borne"):
-        out.append((N_WIFI_ROAM, f"Wi-Fi : autre borne de {new['reseau']}"))
+    # Bascule d'une borne à l'autre du même réseau : silencieuse (journal
+    # seulement, ModuleWatcher.refresh_slow)
     if new.get("peer") and new.get("peer") != old.get("peer"):
         out.append((N_PEER_JOINED, f"{new['peer']} est relié"))
     elif old.get("peer") and not new.get("peer"):
@@ -88,6 +88,33 @@ def notices_between(old: dict, new: dict):
     elif old.get("headset") and not new.get("headset"):
         out.append((N_HEADSET_LOST, f"Casque déconnecté : {old['headset']}"))
     return out
+
+
+class Stable:
+    """Pur : une valeur qui ne change, vue de l'extérieur, qu'après être
+    restée stable hold_s secondes (Wi-Fi « connecté » puis « déconnecté »
+    5 s après : aucune notification). update(now, value) -> valeur stable."""
+
+    def __init__(self, hold_s: float = WIFI_STABLE_S):
+        self.hold_s = hold_s
+        self.value = None
+        self.known = False
+        self._candidate = None
+        self._since = None
+
+    def update(self, now: float, value):
+        if not self.known:
+            self.value, self.known = value, True
+            return value
+        if value == self.value:
+            self._candidate = self._since = None
+            return self.value
+        if value != self._candidate or self._since is None:
+            self._candidate, self._since = value, now
+        elif now - self._since >= self.hold_s:
+            self.value = value
+            self._candidate = self._since = None
+        return self.value
 
 
 def notice_payload(kind: int, text: str, ident: bytes = None) -> bytes:
@@ -103,9 +130,13 @@ class ModuleWatcher:
     les changements (le relais les envoie à la calculatrice)."""
 
     def __init__(self, wifi=None, audio=None, relay=None, bluetooth=None, service=None, notify=None,
-                 clock=time.monotonic, poll_s=POLL_S):
+                 clock=time.monotonic, poll_s=POLL_S, log=None, wifi_stable_s=WIFI_STABLE_S):
         self.wifi, self.audio, self.relay, self.bluetooth, self.service = wifi, audio, relay, bluetooth, service
         self.notify = notify
+        self._log = log
+        # Réseau notifié : seulement après WIFI_STABLE_S sans nouveau changement
+        self._network = Stable(wifi_stable_s)
+        self._hotspot = Stable(wifi_stable_s)
         self._clock = clock
         self._poll_s = poll_s
         self._lock = threading.Lock()
@@ -151,6 +182,9 @@ class ModuleWatcher:
                     and wifi_state.get("borne") and previous.get("borne")
                     and wifi_state.get("borne") != previous.get("borne")):
                 self.roams += 1           # bascule d'une borne à l'autre du même réseau
+                if self._log is not None:     # silencieuse : journal seulement
+                    self._log(f"Wi-Fi : autre borne de {wifi_state.get('reseau')} "
+                              f"({previous.get('borne')} -> {wifi_state.get('borne')})")
             self._wifi_state, self._headset = wifi_state, headset
 
     def _peer(self):
@@ -191,10 +225,14 @@ class ModuleWatcher:
         """(drapeaux, signal, nom du pair) pour MODULE ; envoie au passage
         les notifications des changements vus depuis la dernière lecture."""
         snap = self.snapshot()
+        now = self._clock()
+        # Les notifications voient le Wi-Fi stabilisé ; MODULE (icônes) l'état réel
+        noticed = dict(snap, reseau=self._network.update(now, snap["reseau"]),
+                       hotspot=self._hotspot.update(now, snap["hotspot"]))
         if self.notify is not None:
-            for kind, text in notices_between(self._last, snap):
+            for kind, text in notices_between(self._last, noticed):
                 self.notify(kind, text)
-        self._last = snap
+        self._last = noticed
         flags, signal = compute_state(snap["wifi"], snap["bluetooth"], snap["peer"], snap["transport"],
                                       snap["nearby"], bool(snap["headset"]))
         return flags, signal, snap["peer"] or ""

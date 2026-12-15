@@ -158,7 +158,7 @@ class Bridge:
 
     def __init__(self, relay, store: secure.PairStore, target=None, want_id: bytes = None, pair_code=None,
                  transport="wifi", log=print, ble_connect=None, discover_timeout=3.0, retry_s=None,
-                 clock=time.monotonic, ble_name=None):
+                 clock=time.monotonic, ble_name=None, target_name=None):
         from . import wireless
         self.relay, self.store, self._log, self._clock = relay, store, log, clock
         self.closed = False
@@ -173,11 +173,16 @@ class Bridge:
                                  close_link=lambda: self.remote_link.close_client(), log=self._log_remote,
                                  hello=hello, clock=clock)
         options = {} if retry_s is None else {"retry_s": retry_s}
+        # Personne en face : les essais s'espacent (2, 4, 8… 60 s)
+        options["retry_max_s"] = wireless.BRIDGE_RETRY_MAX_S
         self.remote_link = wireless.WifiClientLink(
             remote_session, store, log=self._log_remote, target=target, want_id=want_id, pair_code=pair_code,
             discover_timeout=discover_timeout, transport=transport, ble_connect=ble_connect, ble_name=ble_name,
             **options)
-        self.peer = LocalPeer(f"pont vers {store.name}", store.ident)
+        # Nom du module visé (jamais celui de ce module : « pont vers NUM-5B12 »
+        # sur NUM-5B12 faisait croire à un pont vers soi)
+        self.target_name = target_name or ble_name
+        self.peer = LocalPeer(f"pont vers {self.target_name or 'un autre module'}", store.ident)
         local_session = Session(send_bytes=lambda data: self.local_link.send(data),
                                 close_link=lambda: None, log=self._log_local,
                                 hello=Hello(name=f"{store.name} (module)"[:32], window=WIRELESS_WINDOW,
@@ -207,7 +212,9 @@ class Bridge:
 
     @property
     def connected(self) -> bool:
-        return self.remote_link.conn is not None
+        """Échange réellement établi : liaison chiffrée ouverte ET session
+        (HELLO) ouverte avec l'autre module."""
+        return self.remote_link.conn is not None and self.remote.session.connected
 
     @property
     def error(self):

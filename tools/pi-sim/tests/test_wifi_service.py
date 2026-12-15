@@ -31,8 +31,9 @@ class FakeRelay:
 
 class FakeBridge:
     def __init__(self, relay, store, target=None, want_id=None, pair_code=None, transport="wifi", log=None,
-                 ble_name=None):
+                 ble_name=None, target_name=None):
         self.ble_name = ble_name
+        self.target_name = target_name
         self.args = (target, want_id, pair_code, transport)
         self.connected = False
         self.error = None
@@ -167,7 +168,8 @@ def test_modules_link_with_code_and_unlink(tmp_path):
     store.data["moi"]["id"] = "aa" * 8
     out = _ask(session, service, bytes([ws.REQ_MODULES]), lambda m: m[0] == ws.REP_END)
     entries = [m for m in out if m[0] == ws.REP_ENTRY]
-    assert [ws.split_strings(m[4:], 1)[0] for m in entries] == ["NUM-0F0F", "NUM-C3D4"]
+    # NUM-C3D4 est ce module lui-même (même nom) : jamais listé
+    assert [ws.split_strings(m[4:], 1)[0] for m in entries] == ["NUM-0F0F"]
     assert not entries[0][3] & ws.ENTRY_KNOWN
 
     session.sent.clear()
@@ -421,3 +423,28 @@ def test_paired_module_auto_transport_remembered_and_resumed(tmp_path):
     session3, service3, _ = _service(tmp_path, make_bridge=FakeBridge)
     service3.store = store
     assert not service3.resume_link()
+
+
+def test_never_links_to_itself(tmp_path):
+    session, service, store = _service(tmp_path, discover=lambda timeout: [], make_bridge=FakeBridge)
+    store.remember(store.ident, "NUM-C3D4", b"k" * 32)       # refusé : soi-même
+    assert store.pairs() == []
+    # Fiche ancienne qui pointe vers soi (même nom) : retirée au démarrage
+    store.data["pairs"]["ab" * 8] = {"nom": "NUM-C3D4", "cle": "00" * 32, "relie": True}
+    store._save()
+    again = secure.PairStore(store.path, "NUM-C3D4")
+    assert again.dropped_self == ["NUM-C3D4"] and again.pairs() == []
+    service.store = again
+    assert not service.resume_link()
+    out = _ask(session, service, bytes([ws.REQ_LINK, 0]) + b"NUM-C3D4\0", lambda m: m[0] == ws.REP_RESULT)
+    assert out[-1][2] == ws.RESULT_ERROR and service.bridge is None
+
+
+def test_bridge_not_reported_before_the_exchange(tmp_path):
+    session, service, store = _service(tmp_path, discover=lambda timeout: [], make_bridge=FakeBridge)
+    service.relay.peer = type("Peer", (), {"name": "pont vers NUM-0F0F"})()
+    service.bridge = FakeBridge(service.relay, store, target_name="NUM-0F0F")
+    payload = service.status_payload()
+    assert b"pont vers" not in payload                         # ni pair ni « connecté »
+    service.bridge.connected = True
+    assert b"NUM-0F0F" in service.status_payload()

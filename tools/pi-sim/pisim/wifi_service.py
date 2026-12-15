@@ -72,7 +72,8 @@ AUDIO_FLAG_CONNECTED, AUDIO_FLAG_AVAILABLE, AUDIO_FLAG_SIMULATED = 1, 2, 4
 ENTRY_SECURED, ENTRY_ACTIVE, ENTRY_KNOWN, ENTRY_BLUETOOTH = 1, 2, 4, 8
 ENTRY_NETWORK = 16       # module : seul son réseau NUM-xxxx est visible (le rejoindre, puis se relier)
 MODULE_SSID_PREFIX = "NUM-"
-BUSY_PERIOD_S = 30.0     # liaison entre modules : « num-wifi occupe » (ni gardien ni point d'accès de secours)
+BUSY_PERIOD_S = 30.0     # liaison entre modules : « occupé » (ni gardien ni point d'accès de secours)
+LINK_BUSY_STAMP = "/run/num-link/occupe"     # lu par num-wifi (recent_action), écrit sans sudo
 NETWORK_FIND_S = 12.0    # réseau d'un module rejoint : le temps de le trouver en mDNS
 STATUS_FLAG_WIFI_CONTROL, STATUS_FLAG_BLUETOOTH, STATUS_FLAG_LINKED, STATUS_FLAG_PEER = 1, 2, 4, 8
 STATUS_FLAG_POWER = 0x10            # REDÉMARRER et ÉTEINDRE acceptés (calculatrice en USB sur ce Pi)
@@ -218,8 +219,18 @@ class SystemWifi:
     def stop(self):
         return self._run("arreter", timeout=30)
 
-    def busy(self):
-        return self._run("occupe", timeout=10)
+    def busy(self, stamp=None):
+        """Liaison entre modules en cours : le gardien et le point d'accès de
+        secours attendent. Le fichier /run/num-link/occupe (dossier du
+        service, sans sudo) suffit : plus de session sudo journalisée toutes
+        les 30 s ; sudo num-wifi occupe seulement si on ne peut pas l'écrire."""
+        stamp = stamp or LINK_BUSY_STAMP
+        try:
+            with open(stamp, "w") as file:
+                file.write(str(time.time()))
+            return {"occupe": True}
+        except OSError:
+            return self._run("occupe", timeout=10)
 
     def restart(self):
         return self._run("redemarrer-wifi", timeout=240)
@@ -682,6 +693,8 @@ class WirelessService:
         if self.bridge is not None and self.bridge.connected:
             flags |= STATUS_FLAG_LINKED
             peer = self.bridge.peer_name or ""
+        elif self.bridge is not None:
+            pass                        # pont en route : ni « connecté » ni pair tant que l'échange n'est pas établi
         elif self.relay is not None and self.relay.peer is not None:
             flags |= STATUS_FLAG_PEER
             peer = self.relay.peer.name
@@ -825,7 +838,7 @@ class WirelessService:
     def _modules(self, body):
         from . import wireless
         discover = self._discover or (lambda timeout: wireless.discover(timeout))
-        found = [f for f in discover(2.5) if f.ident != self.store.ident]
+        found = [f for f in discover(2.5) if not self.store.is_self(f.ident, f.name)]
         paired = {ident for ident, _, _ in self.store.pairs()}
         self.modules = {}
         self.modules_seen_at = time.monotonic()
@@ -945,8 +958,11 @@ class WirelessService:
         target = (found.host, found.port) if found is not None else None
         transport = "auto" if paired else ("ble" if bluetooth else "wifi")
         options = {"ble_name": name} if bluetooth or paired else {}
+        if self.store.is_self(ident, name):
+            self._reply(encode_result(REQ_LINK, RESULT_ERROR, "c'est ce module lui-même"))
+            return
         self.bridge = make(self.relay, self.store, target=target, want_id=ident, pair_code=pair_code,
-                           transport=transport, log=self._log, **options)
+                           transport=transport, log=self._log, target_name=name, **options)
         if resumed:
             self.bridge.resumed = True
         else:
@@ -959,7 +975,7 @@ class WirelessService:
         if self.relay is None or self.bridge is not None:
             return False
         for ident, name, entry in self.store.pairs():
-            if entry.get("relie") and self.store.key_for(ident) is not None:
+            if entry.get("relie") and self.store.key_for(ident) is not None and not self.store.is_self(ident, name):
                 self._log(f"sans-fil : reconnexion automatique à « {name} » (relié avant l'arrêt)")
                 self._start_bridge(name, None, False, resumed=True)
                 return True

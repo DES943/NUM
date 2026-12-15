@@ -81,6 +81,7 @@ UNAVAILABLE_TEXT = "Wi-Fi du Pi indisponible : essayez « Redémarrer le Wi-Fi d
 GUARD_DIR = "/run/num-wifi"
 GUARD_STATE = GUARD_DIR + "/garde.json"
 ACTION_STAMP = GUARD_DIR + "/action"    # connexion, création… en cours : le gardien attend
+LINK_BUSY_STAMP = "/run/num-link/occupe"  # écrit par pi-sim (liaison entre modules), sans sudo
 SDIO_HOST_FILE = GUARD_DIR + "/hote-sdio"
 GUARD_PERIOD_S = 20.0
 GUARD_GRACE_S = 90.0                    # démarrage : NetworkManager se met en place
@@ -513,10 +514,15 @@ def touch_action_stamp():
 
 
 def recent_action(now=None):
-    try:
-        return (now or time.time()) - os.path.getmtime(ACTION_STAMP) < GUARD_ACTION_QUIET_S
-    except OSError:
-        return False
+    """Action de l'utilisateur (ACTION_STAMP) ou liaison entre modules
+    (LINK_BUSY_STAMP, écrit par pi-sim) depuis moins de GUARD_ACTION_QUIET_S."""
+    for stamp in (ACTION_STAMP, LINK_BUSY_STAMP):
+        try:
+            if (now or time.time()) - os.path.getmtime(stamp) < GUARD_ACTION_QUIET_S:
+                return True
+        except OSError:
+            pass
+    return False
 
 
 # --- Réparation ---
@@ -1027,10 +1033,37 @@ def wifi_connections():
             if kind == "802-11-wireless"]
 
 
+def own_uuids(directory=None) -> set:
+    """UUID des profils écrits par num-wifi (keyfile_path : fichiers
+    num-*.nmconnection). Les seuls que num-wifi supprime de lui-même : un
+    profil créé par l'utilisateur, Raspberry Pi Imager ou nmcli n'est
+    jamais touché (sauf « num-wifi oublier », demandé exprès)."""
+    directory = directory or CONNECTIONS_DIR
+    found = set()
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return found
+    for name in names:
+        if not (name.startswith("num-") and name.endswith(".nmconnection")):
+            continue
+        try:
+            with open(os.path.join(directory, name), encoding="utf-8", errors="replace") as file:
+                text = file.read()
+        except OSError:
+            continue
+        match = re.search(r"^uuid=(\S+)\s*$", text, re.M)
+        if match:
+            found.add(match.group(1))
+    return found
+
+
 def wifi_profiles():
     """Profils Wi-Fi client enregistrés (mode infrastructure), avec leur
     SSID : le nom d'un profil n'est pas toujours celui du réseau (Raspberry
-    Pi Imager crée « preconfigured »). [{nom, uuid, interface, ssid}]"""
+    Pi Imager crée « preconfigured »). [{nom, uuid, interface, ssid, num}] ;
+    num : profil écrit par num-wifi."""
+    own = own_uuids()
     profiles = []
     for name, ident, device in wifi_connections():
         if name == AP_CONNECTION:
@@ -1045,26 +1078,29 @@ def wifi_profiles():
         if values.get("802-11-wireless.mode", "infrastructure") in ("ap", "mesh"):
             continue
         profiles.append({"nom": name, "uuid": ident, "interface": device,
-                         "ssid": values.get("802-11-wireless.ssid") or name})
+                         "ssid": values.get("802-11-wireless.ssid") or name, "num": ident in own})
     return profiles
 
 
 def dedupe_profiles(ssid=None):
-    """Un seul profil par SSID : garde le profil actif, sinon le dernier
-    créé, et supprime les autres (journal du 14 décembre : trois profils
-    NUM-061C, un par saisie du mot de passe). ssid : ce réseau seulement.
-    Rend la liste des profils supprimés [{ssid, uuid}]."""
+    """Doublons de num-wifi lui-même (journal du 14 décembre : trois profils
+    NUM-061C, un par saisie du mot de passe) : pour un SSID, garde le profil
+    actif, sinon le dernier créé par num-wifi, et supprime les autres
+    profils de num-wifi. Un profil de l'utilisateur n'est jamais supprimé
+    (15 décembre : un réseau enregistré avait disparu). Aucune limite au
+    nombre de réseaux. ssid : ce réseau seulement. -> [{ssid, uuid}]."""
     groups = {}
     for profile in wifi_profiles():
         if ssid is None or profile["ssid"] == ssid:
             groups.setdefault(profile["ssid"], []).append(profile)
     removed = []
     for name, profiles in groups.items():
-        if len(profiles) < 2:
+        own = [p for p in profiles if p.get("num")]
+        if len(profiles) < 2 or not own:
             continue
         active = [p for p in profiles if p["interface"]]
-        keep = active[0] if active else profiles[-1]
-        for profile in profiles:
+        keep = active[0] if active else own[-1]
+        for profile in own:
             if profile is not keep:
                 nmcli("connection", "delete", "uuid", profile["uuid"], check=False)
                 removed.append({"ssid": name, "uuid": profile["uuid"]})
@@ -1173,10 +1209,11 @@ def connect(ssid, password):
             pass
         cause, text = classify_failure(detail, ssid)
         raise WifiError(text, cause=cause, detail=detail)
-    # Remplacés par celui qui vient de marcher : relu, pas la liste du début
-    # (un profil apparu entre-temps ne doit pas rester en double)
+    # Les anciens profils de num-wifi pour ce réseau sont remplacés par celui
+    # qui vient de marcher (relu, pas la liste du début) ; ceux de
+    # l'utilisateur restent
     for profile in wifi_profiles():
-        if profile["ssid"] == ssid and profile["uuid"] != ident:
+        if profile["ssid"] == ssid and profile["uuid"] != ident and profile.get("num"):
             nmcli("connection", "delete", "uuid", profile["uuid"], check=False)
     result = status()
     result["profil"] = "nouveau"
