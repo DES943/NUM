@@ -205,6 +205,7 @@ class Session:
         self.connected = False      # poignée de main faite
         self.pongs = 0              # PONG reçus (mesure de latence)
         self.on_fast = None         # appelé pour chaque trame DATA du canal 3 (banc)
+        self.on_notify_ack = None   # appelé avec l'identifiant (4 octets) de chaque NOTIFY_ACK reçu
         # Services du canal 2 servis par pi-sim lui-même (port -> fonction(port,
         # données)) : leurs messages ne passent pas par receive_normal
         self.port_handlers = {}
@@ -342,6 +343,9 @@ class Session:
         elif kind == Type.MODULE_ACK:
             self._module_due = None
             self.module_acked = True
+        elif kind == Type.NOTIFY_ACK:
+            if self.on_notify_ack is not None:
+                self.on_notify_ack(bytes(frame.payload[:4]))
         elif kind == Type.BYE:
             self._log("l'autre côté a fermé la session")
             self.link_closed()
@@ -361,6 +365,15 @@ class Session:
     def _send(self, frame: Frame) -> None:
         if self.link_open:
             self._send_bytes(encode(frame))
+
+    def send_notice(self, payload: bytes) -> bool:
+        """NOTIFY (0x1B) à la calculatrice d'en face, si elle le comprend
+        (le pont l'envoie à l'autre calculatrice, à travers son Pi)."""
+        hello = self.remote_hello
+        if not self.connected or hello is None or not (hello.capabilities & CAP_NOTIFY):
+            return False
+        self._send(Frame(Channel.CONTROL, Type.NOTIFY, payload=payload))
+        return True
 
     def send_chat(self, text: str) -> bool:
         return self.send_normal(PORT_CHAT, text.encode("utf-8"))

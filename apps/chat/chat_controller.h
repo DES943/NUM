@@ -24,6 +24,7 @@ public:
 private:
   bool fire() override;                 // appele par le timer
   bool pollIncoming();
+  void announceHidden(const char * text);   // message reçu hors de l'écran (fil remonté)
   void addMessage(const char * text, Kind kind);
   bool pollFailures();
   void send();

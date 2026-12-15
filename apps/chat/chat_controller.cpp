@@ -1,4 +1,5 @@
 #include "chat_controller.h"
+#include "../shared/link/notifications.h"
 #include "utf8.h"
 #include <apps/apps_container.h>
 #include <ion/timing.h>
@@ -123,8 +124,27 @@ bool ChatController::pollIncoming() {
   while (m_transport->receive(buffer, sizeof(buffer))) {
     addMessage(buffer, Kind::Received);
     received = true;
+    if (m_state.scroll > 0) {
+      /* Discussion ouverte mais le fil est remonté : le message n'est pas à
+       * l'écran, un bandeau l'annonce (sinon, pas de notification) */
+      announceHidden(buffer);
+    }
   }
   return received;
+}
+
+void ChatController::announceHidden(const char * text) {
+  static uint16_t s_serial = 0;      // identifiants locaux, distincts de ceux du Pi
+  s_serial++;
+  const uint8_t id[Link::k_noticeIdSize] = {'D', 'i', static_cast<uint8_t>(s_serial >> 8),
+                                            static_cast<uint8_t>(s_serial & 0xFF)};
+  char line[Link::k_noticeTextSize];
+  const char * peer = m_transport->peerName();
+  strlcpy(line, peer[0] != 0 ? peer : "Module NUM", sizeof(line));
+  strlcat(line, " : ", sizeof(line));
+  strlcat(line, text, sizeof(line));
+  Link::PostNotice(id, static_cast<uint8_t>(Link::NoticeKind::Message), line, strlen(line),
+                   Ion::Timing::millis());
 }
 
 /* Messages envoyes mais jamais confirmes (3 renvois sans reponse, ou

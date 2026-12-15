@@ -33,7 +33,7 @@ HELP_COMMAND = "/aide"
 CHAT_MAX = 255
 
 
-MAILBOX_SIZE = 16          # messages gardés pour Discussion fermée
+OUTBOX_SIZE = 256          # messages en attente par calculatrice (Discussion fermée, file pleine)
 DISCUSSION_NAME = "NUM"    # HELLO de Discussion (wireless.DISCUSSION_NAME)
 PONG_NAME = "NUM Pong"     # HELLO de Pong
 
@@ -192,9 +192,14 @@ class Bridge:
         self.local = Side("cette calculatrice", local_session, self.local_link)
         self.pong_host = None
         self._invited_at = -INVITE_EVERY_S
-        # Messages de l'autre module arrivés pendant que Discussion était
-        # fermée ici : gardés, annoncés (notification), remis à l'ouverture
-        self.mailbox = deque(maxlen=MAILBOX_SIZE)
+        # Messages en attente pour chaque calculatrice, dans l'ordre : remis
+        # dès que Discussion y est ouverte et que la file du canal 2 a de la
+        # place ; annoncés par une notification sinon. Rien n'est jeté.
+        self.outbox = {id(self.local): deque(), id(self.remote): deque()}
+        # Notifications pour l'autre calculatrice (à travers son Pi)
+        from .presence import Notifier
+        self.remote_notifier = Notifier(clock=clock)
+        remote_session.on_notify_ack = self.remote_notifier.acked
         relay.server.ready.put(self.peer)       # le relais confie la calculatrice au pont
         self._log("pont : en route vers l'autre module")
 
@@ -269,18 +274,48 @@ class Bridge:
         self._invited_at = now
         notify(N_PONG_INVITE, f"{self.peer_name or 'Module'} vous invite à Pong")
 
-    def _discussion_open(self) -> bool:
-        """Discussion est l'app ouverte sur cette calculatrice (pas Fichiers
-        ni Pong, qui ne lisent pas le chat)."""
-        hello = getattr(self.relay, "_calc_hello", None)
-        return self.local.ready and (hello is None or hello.name == DISCUSSION_NAME)
+    @property
+    def mailbox(self):
+        """Messages en attente pour cette calculatrice."""
+        return self.outbox[id(self.local)]
+
+    def _discussion_open(self, side=None) -> bool:
+        """Discussion est l'app ouverte sur la calculatrice de ce côté (pas
+        Fichiers ni Pong, qui ne lisent pas le chat). Ici : HELLO vu par le
+        relais ; en face : HELLO de l'autre calculatrice dans sa session."""
+        side = side or self.local
+        if side is self.local:
+            hello = getattr(self.relay, "_calc_hello", None)
+        else:
+            hello = side.session.remote_hello
+        return side.ready and (hello is None or hello.name == DISCUSSION_NAME)
 
     def _deliver_mailbox(self) -> None:
-        while self.mailbox and self._discussion_open():
-            if not self.local.session.send_normal(PORT_CHAT, self.mailbox[0]):
-                return                       # file pleine : au prochain tour
-            self.mailbox.popleft()
-            self.forwarded["chat"] += 1
+        """Remise dans l'ordre ; un message ne quitte la file qu'une fois
+        accepté par le canal 2 (fiable : accusé, renvoi, sans doublon)."""
+        for side in (self.local, self.remote):
+            waiting = self.outbox[id(side)]
+            while waiting and self._discussion_open(side):
+                if not side.session.send_normal(PORT_CHAT, waiting[0]):
+                    break                    # file pleine : au prochain tour
+                waiting.popleft()
+                self.forwarded["chat"] += 1
+        if self.remote.ready:
+            payload = self.remote_notifier.due()
+            if payload is not None:
+                self.remote.session.send_notice(payload)
+
+    def _announce(self, side, text: str) -> None:
+        """Message arrivé pour une calculatrice où Discussion est fermée."""
+        from .presence import N_MESSAGE
+        sender = self.peer_name if side is self.local else self.store.name
+        notice = f"{sender or 'Module'} vous a envoyé : {text}"
+        if side is self.local:
+            notify = getattr(self.relay, "notify", None)
+            if notify is not None:
+                notify(N_MESSAGE, notice)
+        else:
+            self.remote_notifier.add(N_MESSAGE, notice)
 
     def _forward_normal(self, side: Side, other: Side) -> None:
         while (message := side.session.receive_normal()) is not None:
@@ -292,19 +327,18 @@ class Bridge:
                 self._send_file(side, other, text[len(SEND_COMMAND):].strip())
             elif text.lower() == HELP_COMMAND:
                 side.session.send_chat("[module] /envoyer NOM.py : copie ce script vers l'autre calculatrice")
-            elif other.ready and not (other is self.local and (self.mailbox or not self._discussion_open())):
-                other.session.send_normal(PORT_CHAT, data)
-                self.forwarded["chat"] += 1
-            elif other is self.local:
-                # Discussion fermée ici : gardé, et le Labo le signale
-                self.mailbox.append(data)
-                notify = getattr(self.relay, "notify", None)
-                if notify is not None:
-                    from .presence import N_MESSAGE
-                    notify(N_MESSAGE, f"{self.peer_name or 'Module'} vous a envoyé : {text}")
-                side.session.send_chat("[module] message gardé : il s'affichera quand Discussion s'ouvrira")
             else:
-                side.session.send_chat("[module] l'autre calculatrice n'a pas Discussion ouverte")
+                # Toujours en file, dans l'ordre : remis tout de suite si
+                # possible (_deliver_mailbox), sinon annoncé et gardé. Plus
+                # de message « [module] … » à l'expéditeur (point 4a).
+                waiting = self.outbox[id(other)]
+                if len(waiting) >= OUTBOX_SIZE:
+                    self._log("pont : 256 messages en attente, le plus ancien est remplacé")
+                    waiting.popleft()
+                waiting.append(bytes(data))
+                if not self._discussion_open(other):
+                    self._announce(other, text)
+        self._deliver_mailbox()
 
     def _forward_fast(self, side: Side, other: Side) -> None:
         now = self._clock()

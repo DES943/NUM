@@ -233,7 +233,7 @@ def test_message_kept_and_announced_while_discussion_is_closed(pair):
     pair.until(lambda: pair.b.relay._calc_hello is not None and pair.b.relay._calc_hello.name == "NUM Fichiers")
     assert pair.a.calc.session.send_chat("Tu es là ?")
     pair.until(lambda: (N_MESSAGE, "NUM-AAAA vous a envoyé : Tu es là ?") in pair.b.calc.session.notices)
-    pair.until(lambda: any("message gardé" in t for t in pair.a.calc.chat))
+    assert not any("message gardé" in t for t in pair.a.calc.chat)    # plus de message système
     assert "Tu es là ?" not in pair.b.calc.chat
     hello.name = "NUM"
     pair.b.calc._drop()
@@ -259,3 +259,49 @@ def test_pong_invitation_when_the_other_calculator_plays(pair):
     for _ in range(20):
         pair.a.calc.session.queue_fast(PORT_GAME, state)
     assert len(invites()) == 1
+
+
+def test_burst_of_messages_arrives_in_order_without_loss_or_duplicate(pair):
+    """Point 4b : plus de messages que la file du canal 2 (4) d'un coup :
+    tous arrivent, dans l'ordre, une seule fois, dans les deux sens."""
+    _link_with_code(pair)
+    sent_a = [f"a{i}" for i in range(12)]
+    sent_b = [f"b{i}" for i in range(12)]
+    pending_a, pending_b = list(sent_a), list(sent_b)
+
+    def push():
+        while pending_a and pair.a.calc.session.send_chat(pending_a[0]):
+            pending_a.pop(0)
+        while pending_b and pair.b.calc.session.send_chat(pending_b[0]):
+            pending_b.pop(0)
+        return not pending_a and not pending_b
+    pair.until(push)
+    got_b = lambda: [t for t in pair.b.calc.chat if t.startswith("a")]
+    got_a = lambda: [t for t in pair.a.calc.chat if t.startswith("b")]
+    pair.until(lambda: len(got_b()) >= 12 and len(got_a()) >= 12)
+    for _ in range(50):
+        pair.pump()
+    assert got_b() == sent_a and got_a() == sent_b
+
+
+def test_message_waits_when_the_other_side_is_not_in_discussion(pair):
+    """A a quitté Discussion (Pong ouvert) : le message de B attend dans le
+    pont, A reçoit une notification, puis le message à la réouverture."""
+    from pisim.presence import N_MESSAGE
+    _link_with_code(pair)
+    hello = pair.a.calc.session.local_hello
+    hello.name = "NUM Pong"
+    pair.a.calc._drop()
+    pair.until(lambda: not pair.a.relay.calc_up)
+    pair.a.calc.connect()
+    pair.until(lambda: pair.bridge.remote.session.remote_hello is not None
+               and pair.bridge.remote.session.remote_hello.name == "NUM Pong")
+    assert pair.b.calc.session.send_chat("Partie ?")
+    pair.until(lambda: any(n[0] == N_MESSAGE and "Partie ?" in n[1] for n in pair.a.calc.session.notices))
+    assert "Partie ?" not in pair.a.calc.chat and not any("[module]" in t for t in pair.b.calc.chat)
+    hello.name = "NUM"
+    pair.a.calc._drop()
+    pair.until(lambda: not pair.a.relay.calc_up)
+    pair.a.calc.connect()
+    pair.until(lambda: "Partie ?" in pair.a.calc.chat)
+    assert pair.a.calc.chat.count("Partie ?") == 1

@@ -242,6 +242,12 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
     if (event == Ion::Events::ShiftOK && s_activeApp != nullptr
         && s_activeApp->snapshot()->descriptor()->homeVisibility() != App::Descriptor::HomeVisibility::Always
         && openLastNotice()) {
+      /* Comme une ouverture depuis le menu (Container::dispatchEvent) : la
+       * nouvelle app est dessinée tout de suite, barre du haut comprise.
+       * Sans ce redraw, Discussion restait sur l'ancien écran jusqu'à la
+       * touche suivante (il fallait repasser par le menu). */
+      updateNumStatus();
+      window()->redraw();
       return true;
     }
     didProcessEvent = Container::dispatchEvent(event);

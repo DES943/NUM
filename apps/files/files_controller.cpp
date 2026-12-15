@@ -4,6 +4,7 @@
 #include <apps/shared/link/module_info.h>
 #include <escher/palette.h>
 #include <ion/timing.h>
+#include <ion/storage.h>
 #include <string.h>
 
 namespace Files {
@@ -56,8 +57,39 @@ FilesController::FilesController(Responder * parentResponder, Link::Session * se
   m_files(files),
   m_view(),
   m_waiting(NumIcons::Icon::Files),
-  m_frame(&m_view, &m_waiting)
+  m_frame(&m_view, &m_waiting),
+  m_selected(0)
 {
+  m_reply[0] = 0;
+}
+
+int FilesController::scriptCount() const {
+  return Ion::Storage::sharedStorage()->numberOfRecordsWithExtension("py");
+}
+
+bool FilesController::scriptName(int index, char * buffer, size_t size) const {
+  Ion::Storage::Record record = Ion::Storage::sharedStorage()->recordWithExtensionAtIndex("py", index);
+  if (record.isNull() || record.fullName() == nullptr) {
+    return false;
+  }
+  strlcpy(buffer, record.fullName(), size);
+  return true;
+}
+
+void FilesController::sendSelected() {
+  char name[k_nameSize];
+  if (!m_session->isConnected() || !scriptName(m_selected, name, sizeof(name))) {
+    return;
+  }
+  // Même commande que dans Discussion : le pont du Pi copie le script
+  char command[16 + k_nameSize];
+  strlcpy(command, "/envoyer ", sizeof(command));
+  strlcat(command, name, sizeof(command));
+  if (m_session->sendNormal(Link::k_portChat, reinterpret_cast<const uint8_t *>(command), strlen(command))) {
+    strlcpy(m_reply, I18n::translate(I18n::Message::FilesSendAsked), sizeof(m_reply));
+    strlcat(m_reply, name, sizeof(m_reply));
+  }
+  update();
 }
 
 void FilesController::viewWillAppear() {
@@ -81,6 +113,16 @@ bool FilesController::fire() {
 bool FilesController::handleEvent(Ion::Events::Event event) {
   if (event == Ion::Events::LinkData) {
     update();
+    return true;
+  }
+  int count = scriptCount();
+  if ((event == Ion::Events::Left || event == Ion::Events::Right) && count > 0) {
+    m_selected = (m_selected + (event == Ion::Events::Right ? 1 : count - 1)) % count;
+    update();
+    return true;
+  }
+  if ((event == Ion::Events::OK || event == Ion::Events::EXE) && count > 0) {
+    sendSelected();
     return true;
   }
   return false;                // Retour : le Labo ; Home : l'Accueil
@@ -108,11 +150,18 @@ void FilesController::update() {
   m_waiting.setLinkState(connected);
   m_waiting.tick(now);
   m_frame.setWaiting(!connected);
-  // Messages du canal 2 qui ne sont pas pour nous (chat…) : jetés
+  /* Canal 2 : la réponse du module à un envoi (« [module] … ») est
+   * gardée pour l'écran ; le reste (chat…) n'est pas pour nous */
   uint8_t port;
   uint8_t buffer[64];
   size_t length;
-  while (m_session->receiveNormal(&port, buffer, sizeof(buffer), &length)) {
+  while (m_session->receiveNormal(&port, buffer, sizeof(buffer) - 1, &length)) {
+    static constexpr char k_prefix[] = "[module] ";
+    if (port == Link::k_portChat && length > sizeof(k_prefix) - 1
+        && memcmp(buffer, k_prefix, sizeof(k_prefix) - 1) == 0) {
+      buffer[length] = 0;
+      strlcpy(m_reply, reinterpret_cast<const char *>(buffer) + sizeof(k_prefix) - 1, sizeof(m_reply));
+    }
   }
   constexpr size_t k_size = FilesView::k_lineLength;
   char line[k_size];
@@ -155,11 +204,28 @@ void FilesController::update() {
     strlcat(line, I18n::translate(what), k_size);
   }
   m_view.setLine(4, line);
-  m_view.setLine(5, "");
-  m_view.setLine(6, I18n::translate(I18n::Message::FilesHow1));
-  m_view.setLine(7, I18n::translate(I18n::Message::FilesHow2));
-  m_view.setLine(8, I18n::translate(I18n::Message::FilesHow3));
-  m_view.setLine(9, "");
+  m_view.setLine(5, I18n::translate(I18n::Message::FilesHow1));
+  // Envoi d'un script de cette calculatrice vers l'autre module
+  int count = scriptCount();
+  if (m_selected >= count) {
+    m_selected = count > 0 ? count - 1 : 0;
+  }
+  m_view.setLine(6, I18n::translate(I18n::Message::FilesSendTitle));
+  char name[k_nameSize];
+  if (count > 0 && scriptName(m_selected, name, sizeof(name))) {
+    strlcpy(line, "< ", k_size);
+    strlcat(line, name, k_size);
+    strlcat(line, " >   ", k_size);
+    AppendNumber(line, k_size, m_selected + 1);
+    strlcat(line, "/", k_size);
+    AppendNumber(line, k_size, count);
+    m_view.setLine(7, line);
+    m_view.setLine(8, I18n::translate(I18n::Message::FilesSendKeys));
+  } else {
+    m_view.setLine(7, I18n::translate(I18n::Message::FilesNoScript));
+    m_view.setLine(8, "");
+  }
+  m_view.setLine(9, m_reply);
   m_view.setLine(10, I18n::translate(I18n::Message::FilesBack));
 }
 

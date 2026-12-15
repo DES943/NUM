@@ -9,7 +9,9 @@
 namespace Files {
 
 /* Écran d'attente et de suivi : état de la liaison, transfert en cours,
- * compteurs, dernier fichier, et les commandes à taper sur l'ordinateur.
+ * compteurs, dernier fichier ; envoi d'un script Python de cette
+ * calculatrice vers l'autre module (◄ ► puis OK : « /envoyer NOM.py »,
+ * servi par le pont du Pi, pisim/bridge.py), et la réponse du module.
  * Une ligne n'est redessinée que si son texte change. */
 class FilesView : public View {
 public:
@@ -34,13 +36,20 @@ public:
   void viewWillAppear() override;
   void viewDidDisappear() override;
 private:
+  static constexpr int k_replyLength = 48;
+  static constexpr size_t k_nameSize = 64;     // nom complet d'un script (« nom.py »)
   bool fire() override;
   void update();
+  int scriptCount() const;
+  bool scriptName(int index, char * buffer, size_t size) const;
+  void sendSelected();
   Link::Session * m_session;
   Link::FileService * m_files;
   FilesView m_view;
   Link::WaitingView m_waiting;
   Link::WaitingFrame m_frame;
+  int m_selected;                    // script choisi pour l'envoi (◄ ►)
+  char m_reply[k_replyLength];       // dernière réponse du module à un envoi
 };
 
 }
