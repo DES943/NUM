@@ -594,14 +594,17 @@ class WirelessService:
         self.audio.store.set_for(address, "decalage", offset)
         if self.calibration is not None:
             self.calibration.set_offset(offset)     # l'éclair suit tout de suite
+            self.calibration.set_gain(self._calibration_gain(min(100, body[0])))
             return                                  # pas de réponse pendant le calibrage (flèches rapides)
         threading.Thread(target=self._audio_guarded, args=(REQ_AUDIO_STATUS, self._audio_status, b""),
                          daemon=True, name="sans-fil : état du casque").start()
 
     def _audio_calibrate(self, body):
-        """Calibrer : un bip chaque seconde dans le casque, un ÉCLAIR (0x88)
-        à la calculatrice au moment où il doit sortir (moins le réglage) ;
-        l'utilisateur règle avec ◄ ► jusqu'à ce qu'ils tombent ensemble."""
+        """Calibrer : des bips numérotés 1 à 4, de hauteur montante, toutes
+        les 1,5 s ; un ÉCLAIR (0x88 + numéro) à la calculatrice au moment où
+        le bip de ce numéro doit sortir du casque (retard annoncé par le
+        casque, puis réglage manuel). Au volume réglé pour ce casque, jamais
+        au maximum. ◄ ► affinent le réglage."""
         from . import audio
         if self.calibration is not None:
             self.calibration.stop()
@@ -614,16 +617,23 @@ class WirelessService:
         current = self.audio.connected()
         if current is None:
             raise audio.AudioError("Aucun casque connecté : connectez-le d'abord")
-        flashes = [0]
+        volume = self.audio.store.volume_for(current[0])
+        self._calibration_hardware = bool(self.audio.set_volume(volume))
 
-        def flash():
-            flashes[0] = (flashes[0] + 1) & 0xFF
-            self._reply(bytes([REP_AUDIO_FLASH, flashes[0]]))
+        def flash(number):
+            self._reply(bytes([REP_AUDIO_FLASH, number & 0xFF]))
         self.calibration = audio.Calibration(flash, self.audio.delay_ms(current[0]),
                                              self.audio.store.offset_for(current[0]),
-                                             simulated=getattr(self.audio, "simulated", False), log=self._log)
+                                             simulated=getattr(self.audio, "simulated", False), log=self._log,
+                                             gain=self._calibration_gain(volume))
         self.calibration.start()
-        self._reply(encode_result(REQ_AUDIO_CALIBRATE, RESULT_OK, "bip chaque seconde"))
+        self._reply(encode_result(REQ_AUDIO_CALIBRATE, RESULT_OK, "bips numérotés"))
+
+    def _calibration_gain(self, volume: int) -> float:
+        """Gain des bips : 1 si le casque règle lui-même son volume (AVRCP),
+        sinon le volume logiciel du lecteur vidéo (jamais au maximum)."""
+        from . import audio
+        return 1.0 if getattr(self, "_calibration_hardware", False) else audio.software_gain(volume)
 
     def _real(self, shown: str) -> str:
         """Le vrai nom d'un réseau ou d'un module renvoyé par la calculatrice

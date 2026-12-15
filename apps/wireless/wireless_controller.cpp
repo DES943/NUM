@@ -100,8 +100,8 @@ static void FillAround(KDContext * ctx, KDRect area, const KDRect * holes, int c
   ctx->fillRect(KDRect(x, area.y(), area.right() + 1 - x, area.height()), color);
 }
 
-void LinesView::setPanel(int first, int last, bool lit) {
-  if (first == m_panelFirst && last == m_panelLast && lit == m_panelLit) {
+void LinesView::setPanel(int first, int last, bool lit, uint8_t number) {
+  if (first == m_panelFirst && last == m_panelLast && lit == m_panelLit && number == m_panelNumber) {
     return;
   }
   // L'ancien et le nouveau panneau sont redessinés
@@ -115,6 +115,32 @@ void LinesView::setPanel(int first, int last, bool lit) {
   m_panelFirst = first;
   m_panelLast = first >= 0 ? last : -1;
   m_panelLit = lit;
+  m_panelNumber = number;
+}
+
+/* Chiffre du calibrage (1 à 9), en segments : lisible de loin, sans
+ * grande police. Peint par-dessus le pavé, qui est redessiné en entier à
+ * chaque éclair. */
+static void drawPanelDigit(KDContext * ctx, KDRect area, uint8_t digit, KDColor color) {
+  static constexpr uint8_t k_segments[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+  constexpr KDCoordinate w = 40, h = 70, t = 8;
+  KDCoordinate x = area.x() + (area.width() - w) / 2;
+  KDCoordinate y = area.y() + (area.height() - h) / 2;
+  uint8_t bits = k_segments[digit % 10];
+  const KDRect parts[7] = {
+    KDRect(x, y, w, t),                         // a : haut
+    KDRect(x + w - t, y, t, h / 2),             // b : haut droite
+    KDRect(x + w - t, y + h / 2, t, h / 2),     // c : bas droite
+    KDRect(x, y + h - t, w, t),                 // d : bas
+    KDRect(x, y + h / 2, t, h / 2),             // e : bas gauche
+    KDRect(x, y, t, h / 2),                     // f : haut gauche
+    KDRect(x, y + (h - t) / 2, w, t),           // g : milieu
+  };
+  for (int i = 0; i < 7; i++) {
+    if (bits & (1 << i)) {
+      ctx->fillRect(parts[i], color);
+    }
+  }
 }
 
 KDRect LinesView::activityArea() const {
@@ -286,6 +312,14 @@ void LinesView::drawRect(KDContext * ctx, KDRect rect) const {
   if (m_activityFirst >= 0 && rect.intersects(activityArea())) {
     NumIcons::DrawActivity(ctx, activityArea(), m_activityIcon, m_activityPhase, NumIcons::k_accent, page);
   }
+  if (m_panelFirst >= 0 && m_panelNumber != 0) {
+    KDRect first = lineRect(m_panelFirst);
+    KDRect panel(0, first.y(), width, lineRect(m_panelLast).bottom() + 1 - first.y());
+    if (rect.intersects(panel)) {
+      // Allumé : chiffre noir sur jaune ; ensuite gris jusqu'au bip suivant
+      drawPanelDigit(ctx, panel, m_panelNumber, m_panelLit ? KDColorBlack : KDColor::RGB24(0x7A808C));
+    }
+  }
   KDCoordinate bottom = lineRect(k_lines - 1).bottom() + 1;
   ctx->fillRect(KDRect(0, bottom, width, bounds().height() - bottom).intersectedWith(rect), page);
 }
@@ -330,6 +364,7 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_confirmItem(Item::Refresh),
   m_shutdownLost(false),
   m_flashUntil(0),
+  m_flashNumber(0),
   m_calibrating(false)
 {
   m_status.valid = false;
@@ -653,6 +688,7 @@ void WirelessController::choose() {
       if (m_session->isConnected() && m_session->sendNormal(k_port, request, sizeof(request))) {
         m_calibrating = true;
         m_flashUntil = 0;
+        m_flashNumber = 0;
         setMode(Mode::Calibrate);
       } else {
         showMessage(I18n::Message::WirelessError, I18n::translate(I18n::Message::WirelessNotConnected), true);
@@ -1192,8 +1228,10 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
       break;
     case k_repAudioFlash:
       if (m_mode == Mode::Calibrate) {
+        // Numéro du bip attendu (1 à 4) : 0 pour un Pi d'avant les bips numérotés
+        m_flashNumber = length >= 2 && data[1] <= 9 ? data[1] : 0;
         m_flashUntil = Ion::Timing::millis() + k_flashMs;
-        m_view.setPanel(4, 8, true);
+        m_view.setPanel(4, 8, true, m_flashNumber);
       }
       return;
     case k_repAudio:
@@ -1366,7 +1404,7 @@ void WirelessController::update() {
   receive();
   if (m_mode == Mode::Calibrate && m_flashUntil != 0 && now >= m_flashUntil) {
     m_flashUntil = 0;
-    m_view.setPanel(4, 8, false);
+    m_view.setPanel(4, 8, false, m_flashNumber);
   }
   if (m_mode == Mode::PiState && connected && now - m_piStateAskedAt >= k_piStatePeriodMs) {
     askPiState();
@@ -1946,16 +1984,20 @@ void WirelessController::renderCalibrate() {
   while (next <= 3) {
     m_view.setLine(next++, "");
   }
-  m_view.setPanel(4, 8, m_flashUntil != 0);
+  m_view.setPanel(4, 8, m_flashUntil != 0, m_flashNumber);
   // Réglage fin, en grand : positif = son plus tôt
   int offset = m_audio.offset;
   strlcpy(line, I18n::translate(I18n::Message::WirelessCalibrateValue), k_size);
   strlcat(line, offset < 0 ? "-" : (offset > 0 ? "+" : ""), k_size);
   AppendNumber(line, k_size, offset < 0 ? -offset : offset);
   strlcat(line, " ms", k_size);
-  m_view.setLine(9, line, Style::Card, LinesView::Icon::Headphones, 255, false,
-                 I18n::translate(offset > 0 ? I18n::Message::WirelessCalibrateEarlier
-                                 : (offset < 0 ? I18n::Message::WirelessCalibrateLater : I18n::Message::WirelessCalibrateAuto)));
+  /* Départ : le retard annoncé par le casque (150 ms pour des AirPods), déjà
+   * compté par le module ; le réglage ne sert qu'à affiner */
+  char right[24];
+  strlcpy(right, I18n::translate(I18n::Message::WirelessCalibrateHeadset), sizeof(right));
+  AppendNumber(right, sizeof(right), m_audio.delay != 0 && m_audio.delay != 0xFFFF ? m_audio.delay : 150);
+  strlcat(right, " ms", sizeof(right));
+  m_view.setLine(9, line, Style::Card, LinesView::Icon::Headphones, 255, false, right);
   m_view.setLine(10, I18n::translate(I18n::Message::WirelessCalibrateSaved), Style::Dim);
   m_view.setLine(11, I18n::translate(I18n::Message::WirelessCalibrateKeys), Style::Dim);
 }

@@ -32,8 +32,9 @@ public:
                uint8_t signal = 255, bool chevron = false, const char * right = nullptr);
   void reloadAll() { markRectAsDirty(bounds()); }
   /* Panneau qui remplace les lignes first à last (calibrage du son) : sombre,
-   * ou éclairé au moment du bip ; first < 0 : aucun */
-  void setPanel(int first, int last, bool lit);
+   * ou éclairé au moment du bip, avec le numéro du bip (0 : aucun) ;
+   * first < 0 : aucun */
+  void setPanel(int first, int last, bool lit, uint8_t number = 0);
   /* Anneau d'activité (NumIcons::DrawActivity) à la place des lignes first
    * à last, autour de l'icône de l'action ; first < 0 : aucun. La phase
    * ne salit que le carré de l'anneau. */
@@ -56,6 +57,7 @@ private:
   int m_panelFirst = -1;
   int m_panelLast = -1;
   bool m_panelLit = false;
+  uint8_t m_panelNumber = 0;
   char m_text[k_lines][k_lineLength];
   char m_right[k_lines][k_rightLength];
   Style m_style[k_lines];
@@ -205,6 +207,7 @@ private:
   Item m_confirmItem;                // action à confirmer (Wi-Fi, redémarrage, arrêt du Pi)
   bool m_shutdownLost;               // arrêt du Pi : liaison perdue, on peut débrancher
   uint64_t m_flashUntil;             // calibrage : écran éclairé jusqu'à cet instant
+  uint8_t m_flashNumber;             // calibrage : numéro du dernier bip annoncé (1 à 4)
   bool m_calibrating;                // le Pi joue les bips
 };
 
