@@ -109,7 +109,7 @@ Lance ces scripts dans le Terminal, depuis le dossier `NUM`.
 |---|---|
 | [`build-device.sh`](scripts/build-device.sh) | Compile `epsilon.A.bin` pour le slot A de la calculatrice. |
 | [`build-simu.sh`](scripts/build-simu.sh) | Compile et archive le simulateur macOS. Avec `--run`, l'ouvre après compilation. |
-| [`deploy-pi.sh`](scripts/deploy-pi.sh) | Copie `pi-sim` sur le Pi choisi en SSH. Transfère les fichiers nouveaux ou modifiés, installe ou met à jour tout le Pi (`install-pi.sh`, idempotent), lance le selftest et affiche un résumé. Sans adresse : le dernier Pi utilisé. |
+| [`deploy-pi.sh`](scripts/deploy-pi.sh) | Met à jour `pi-sim` et les jeux sur le Pi passé en argument. Sans adresse, reprend la cible du dernier déploiement réussi. Ajoute `-- --selftest` pour lancer les vérifications. |
 | [`make-videos.sh`](scripts/make-videos.sh) | Prépare quatre versions d'une vidéo de test pour l'app Vidéo avec FFmpeg. |
 | [`help.sh`](scripts/help.sh) | Liste les commandes du projet et de `pi-sim`. Ajoute un nom de commande, comme `./scripts/help.sh pong`, pour voir ses options. |
 
@@ -420,8 +420,8 @@ Pour retrouver l'ancien comportement d'Upsilon (brancher un PC ouvre « calculat
    ./scripts/deploy-pi.sh num@num-pi.local
    ```
 
-3. Le script installe `rsync` sur le Pi si nécessaire, copie `pi-sim` et active le service `num-link` au démarrage du Pi. Pour les mises à jour suivantes, relance la même commande. Elle compare le contenu et copie les fichiers nouveaux ou modifiés. Le code mis à jour entraîne un redémarrage du service. Un changement de l'installateur ou des dépendances relance l'installation. Tes vidéos, tes réglages et ton venv restent en place. [Guide détaillé du Pi](docs/pi.md)
-   La calculatrice peut rester débranchée pendant l’installation et la mise à jour. Le selftest indique l’avancement de l’encodage 1080p, puis la mesure de la mémoire. Il saute le contrôle USB si aucune calculatrice NUM Link ne répond.
+3. Le script installe `rsync` sur le Pi si nécessaire, copie les fichiers nouveaux ou modifiés et redémarre le service `num-link`. Tes vidéos, tes réglages et tes sauvegardes restent en place. Chaque Mac retient le compte de chaque Pi après un déploiement réussi. Par exemple, après `./scripts/deploy-pi.sh alice@num-abcd.local`, tu peux cibler ce Pi avec `./scripts/deploy-pi.sh num-abcd`. Sans argument, le script réutilise le dernier Pi. [Guide détaillé du Pi](docs/pi.md)
+   La calculatrice peut rester débranchée. Ajoute `-- --selftest` pour tester notamment l’encodage 1080p et la mémoire. Le test USB est ignoré si aucune calculatrice NUM Link ne répond.
 4. Branche l'alimentation du Pi sur **PWR IN**. Branche la calculatrice au port **USB** du Pi avec l'adaptateur OTG et un câble de données. Sur NUM, ouvre **Labo > Liaison > Discussion** et attends la pastille **orange** pour vérifier la liaison USB. [Ports du Raspberry Pi Zero 2 W](https://www.raspberrypi.com/documentation/computers/zero.html)
 
 ### Appairer le Mac et tester Discussion
@@ -676,14 +676,20 @@ Compile le simulateur macOS et l'archive dans builds/simulator/.
 ```text
 # Installe ou met à jour le Pi NUM depuis le Mac, en une commande :
 #
-#   ./scripts/deploy-pi.sh [UTILISATEUR@NOM.local] [options] [-- OPTIONS D'install-pi.sh]
+#   ./scripts/deploy-pi.sh [UTILISATEUR@NOM.local | num-xxxx] [options] [-- OPTIONS D'install-pi.sh]
 #
-# copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync), puis lance
-# sur le Pi pi/install-pi.sh : paquets, venv, module natif, udev, service,
+# copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync) et Jeux du
+# Pi (tools/strates + apps/strates/wire.h, dans jeux/), puis lance
+# sur le Pi pi/install-pi.sh : paquets, venv, module natif, Jeux du Pi
+# (~/NUM-jeux, moteur compilé), udev, service,
 # journal persistant, avahi en IPv4, nom unique NUM-xxxx, commandes num et
-# num-wifi, nettoyage de l'ancienne ~/pi-sim, selftest et résumé. Relancer
+# num-wifi, nettoyage de l'ancienne ~/pi-sim et résumé (selftest seulement
+# avec « -- --selftest » : quelques minutes de plus). Relancer
 # ne refait que ce qui a changé. Le mot de passe sudo du Pi est demandé dans
-# ce terminal. Sans adresse : le dernier Pi utilisé (retenu dans
+# ce terminal. L'adresse donnée en argument est prioritaire. Préférer le
+# nom unique du Pi (num-xxxx.local) si les IP changent. Le nom court
+# num-xxxx réutilise le compte connu pour ce Pi sur cet ordinateur.
+# Sans adresse, le dernier Pi mis à jour avec succès est utilisé (retenu dans
 # ~/.config/num-link/deploy-cible ; suivi quand le Pi prend le nom num-xxxx).
 #
 #   --copie-seule     copie les fichiers, sans installer ni redémarrer
@@ -696,14 +702,16 @@ Compile le simulateur macOS et l'archive dans builds/simulator/.
 #   --essai DOSSIER   ne se connecte pas : décompresse ici, dans DOSSIER, ce
 #                     qui partirait sur le Pi (pour vérifier la liste)
 #   -- …              options passées à install-pi.sh (--demarrage-rapide,
-#                     --garder-nom-hote, --sans-selftest…)
+#                     --garder-nom-hote, --selftest…)
 #   --installer, --incremental : anciens noms, acceptés (c'est le défaut)
 #
 # Pas copiés : __pycache__, *.pyc, *.so, .pytest_cache, .DS_Store, .venv (le
 # venv du Mac ne marche pas sur le Pi : install-pi.sh en fait un), vidéos,
 # caches (pisim/native/build, .precalc), *.numv, la version portable
-# Windows (dist/). Un fichier VERSION (commit) est ajouté. Le venv, le
-# module natif, les vidéos et les réglages restent.
+# Windows (dist/). Un fichier VERSION (commit) et le manifeste des fichiers
+# copiés sont ajoutés. Le venv, le module natif, les vidéos et les réglages
+# restent ; un fichier retiré du dépôt est effacé du Pi (manifeste précédent,
+# pi/retires.txt).
 #
 # Rien ne part ailleurs que sur le Pi ; rien n'est poussé.
 ```

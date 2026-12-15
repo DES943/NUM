@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installe ou met à jour le Pi NUM depuis le Mac, en une commande :
 #
-#   ./scripts/deploy-pi.sh [UTILISATEUR@NOM.local] [options] [-- OPTIONS D'install-pi.sh]
+#   ./scripts/deploy-pi.sh [UTILISATEUR@NOM.local | num-xxxx] [options] [-- OPTIONS D'install-pi.sh]
 #
 # copie tools/pi-sim (fichiers nouveaux ou modifiés, avec rsync) et Jeux du
 # Pi (tools/strates + apps/strates/wire.h, dans jeux/), puis lance
@@ -11,7 +11,10 @@
 # num-wifi, nettoyage de l'ancienne ~/pi-sim et résumé (selftest seulement
 # avec « -- --selftest » : quelques minutes de plus). Relancer
 # ne refait que ce qui a changé. Le mot de passe sudo du Pi est demandé dans
-# ce terminal. Sans adresse : le dernier Pi utilisé (retenu dans
+# ce terminal. L'adresse donnée en argument est prioritaire. Préférer le
+# nom unique du Pi (num-xxxx.local) si les IP changent. Le nom court
+# num-xxxx réutilise le compte connu pour ce Pi sur cet ordinateur.
+# Sans adresse, le dernier Pi mis à jour avec succès est utilisé (retenu dans
 # ~/.config/num-link/deploy-cible ; suivi quand le Pi prend le nom num-xxxx).
 #
 #   --copie-seule     copie les fichiers, sans installer ni redémarrer
@@ -39,7 +42,7 @@
 
 set -eu
 
-usage() { sed -n '2,36p' "$0"; }
+usage() { sed -n '2,/^$/p' "$0"; }
 
 TARGET=""
 INSTALL=1
@@ -59,22 +62,65 @@ while [ $# -gt 0 ]; do
         --) shift; break ;;
         -*) echo "option inconnue : $1" >&2; usage >&2; exit 2 ;;
         *)
+            if [ -z "$1" ]; then echo "adresse du Pi vide" >&2; exit 2; fi
             if [ -n "$TARGET" ]; then echo "un seul Pi à la fois : $1" >&2; exit 2; fi
             TARGET=$1; shift ;;
     esac
 done
-REMEMBERED="${XDG_CONFIG_HOME:-$HOME/.config}/num-link/deploy-cible"
-if [ -z "$TARGET" ] && [ -z "$TRIAL" ]; then
-    TARGET=$(cat "$REMEMBERED" 2>/dev/null || true)
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/num-link"
+REMEMBERED="$CONFIG/deploy-cible"
+# Seuls les noms uniques NUM ont un raccourci. Ne jamais associer un
+# compte à une adresse IP dynamique ou réécrire un autre alias SSH.
+pi_host() {
+    case "$1" in -*|*[[:space:]]*) return 0 ;; esac
+    printf '%s\n' "${1##*@}" | tr '[:upper:]' '[:lower:]' |
+        sed -En 's/^(num-[0-9a-f]{4})(\.local)?$/\1.local/p'
+}
+if [ -z "$TRIAL" ]; then
+    previous=$(cat "$REMEMBERED" 2>/dev/null || true)
+    origin=argument
+    if [ -z "$TARGET" ]; then
+        TARGET=$previous
+        origin="le dernier utilisé"
+    fi
     if [ -z "$TARGET" ]; then
         usage >&2
         echo "première fois : donner l'adresse du Pi (UTILISATEUR@NOM.local)" >&2
         exit 2
     fi
-    echo "Pi : $TARGET (le dernier utilisé)"
+    case "$TARGET" in -*|@*|*@|*[[:space:]]*) echo "adresse du Pi invalide" >&2; exit 2 ;; esac
+    host=$(pi_host "$TARGET")
+    if [ -n "$host" ]; then
+        case "$TARGET" in
+            *@*) TARGET="${TARGET%@*}@$host" ;;
+            *)
+                # Avant la gestion multi-Pi, seul deploy-cible existait.
+                login=$(cat "$CONFIG/deploy-comptes/$host" 2>/dev/null || true)
+                case "$previous" in
+                    *@"$host") login=${previous%@*} ;;
+                esac
+                case "$login" in
+                    ""|-*|*[!a-zA-Z0-9_.-]*) TARGET=$host ;;
+                    *) TARGET="$login@$host" ;;
+                esac ;;
+        esac
+    fi
+    echo "Pi : $TARGET ($origin)"
 fi
+remember_account() {
+    case "$1" in
+        *@*)
+            host=$(pi_host "$1")
+            if [ -n "$host" ]; then
+                mkdir -p "$CONFIG/deploy-comptes"
+                printf '%s\n' "${1%@*}" > "$CONFIG/deploy-comptes/$host"
+            fi ;;
+    esac
+}
 remember() {
-    mkdir -p "$(dirname "$REMEMBERED")"
+    mkdir -p "$CONFIG"
+    remember_account "$previous"
+    remember_account "$1"
     printf '%s\n' "$1" > "$REMEMBERED"
 }
 
@@ -106,7 +152,8 @@ fi
 # installe dans ~/NUM-jeux et compile le moteur)
 mkdir "$VERSION_DIR/jeux"
 COPYFILE_DISABLE=1 tar -C "$ROOT/tools/strates" -cf - --no-xattrs \
-    --exclude ./build --exclude ./dist --exclude ./saves --exclude '__pycache__' --exclude '*.pyc' \
+    --exclude build --exclude ./dist --exclude saves --exclude '__pycache__' --exclude '*.pyc' \
+    --exclude '*.so' --exclude '*.dylib' --exclude '*.dll' \
     --exclude '*.log' --exclude '.DS_Store' --exclude '._*' --exclude ./Jouer.command . \
     | tar -xf - -C "$VERSION_DIR/jeux"
 cp "$ROOT/apps/strates/wire.h" "$VERSION_DIR/jeux/wire.h"
@@ -183,46 +230,58 @@ install_remote() {
     for arg do
         options="$options $(shell_arg "$arg")"
     done
-    log=$(mktemp /tmp/num-install.XXXXXX)
-    status=0
-    ssh_pi -t "$TARGET" "cd $(shell_arg "$DEST") && sudo sh pi/install-pi.sh$options" | tee "$log" || status=$?
+    log="$VERSION_DIR/install.log"
+    # En sh, le tube donne le statut de tee. Conserver celui de SSH
+    # tout en laissant la demande de mot de passe de sudo visible.
+    {
+        ssh_pi -t "$TARGET" "cd $(shell_arg "$DEST") && sudo sh pi/install-pi.sh$options" \
+            || printf '%s\n' "$?" > "$VERSION_DIR/install.status"
+    } | tee "$log"
+    if [ -s "$VERSION_DIR/install.status" ]; then
+        echo "Installation interrompue sur $TARGET." >&2
+        return "$(cat "$VERSION_DIR/install.status")"
+    fi
     # Le Pi a pris son nom unique : la prochaine fois, num-xxxx.local
     new_host=$(sed -n 's/^NUM-NOM-HOTE=\([a-z0-9-]*\).*/\1/p' "$log" | tail -1)
-    rm -f "$log"
     if [ -n "$new_host" ]; then
         case "$TARGET" in
-            *@*) TARGET="${TARGET%%@*}@$new_host.local" ;;
-            *) TARGET="$new_host.local" ;;
+            *@*) next_target="${TARGET%%@*}@$new_host.local" ;;
+            *) next_target="$new_host.local" ;;
         esac
-        echo "Le Pi s'appelle maintenant $new_host.local : SSH et deploy-pi.sh utiliseront $TARGET"
+        echo "Le Pi s'appelle maintenant $new_host.local : prochaine cible $next_target"
         echo "(effet complet après redémarrage du Pi : sudo reboot)"
     fi
-    remember "$TARGET"
-    return $status
 }
 
+next_target=$TARGET
 if [ "$INCREMENTAL" = 1 ]; then
     command -v rsync >/dev/null || { echo "Installer rsync sur l'ordinateur." >&2; exit 1; }
     stage=$(mktemp -d /tmp/num-pi.XXXXXX)
     control_path="$stage/ssh"
-    trap 'ssh -S "$control_path" -O exit "$TARGET" >/dev/null 2>&1 || true; rm -rf "$stage" "$VERSION_DIR"' EXIT
+    trap 'if [ -S "$control_path" ]; then ssh -S "$control_path" -O exit "$TARGET" >/dev/null 2>&1 || true; fi; rm -rf "$stage" "$VERSION_DIR"' EXIT
     mkdir "$stage/files"
     archive > "$stage/pi-sim.tar.gz"
     tar -xzf "$stage/pi-sim.tar.gz" -C "$stage/files"
-    if ! ssh_pi "$TARGET" 'command -v rsync >/dev/null'; then
+    # Seul le code 42 indique que rsync manque. Une erreur de connexion
+    # ou de vérification de clé SSH (255) doit arrêter le déploiement.
+    ssh_pi "$TARGET" 'command -v rsync >/dev/null || exit 42' || {
+        status=$?
+        [ "$status" -eq 42 ] || exit "$status"
         ssh_pi -t "$TARGET" 'sudo apt-get update && sudo apt-get install -y --no-install-recommends rsync'
-    fi
+    }
     remote_dir=$(shell_arg "$DEST")
     pending=$(shell_arg "$DEST/.num-deploy-pending")
     ssh_pi "$TARGET" "mkdir -p -- $remote_dir"
     sync_files() {
         rsync -rc --delay-updates --out-format='%n' -e "ssh -S $control_path" \
-            --rsync-path="cd $remote_dir && rsync" "$@" "$stage/files/" "$TARGET:./"
+            --rsync-path="cd $remote_dir && rsync" "$@" "$stage/files/" "$TARGET:./" > "$stage/changes"
+        updated=$(sed -e '/^VERSION$/d' -e '/^\.num-deploy-manifest$/d' "$stage/changes")
     }
 
     action=""
     if [ "$INSTALL" = 1 ] && [ "$RESTART_ONLY" = 1 ]; then
-        if [ -n "$(sync_files --dry-run | grep -v -e '^VERSION$' -e '^\.num-deploy-manifest$' || true)" ]; then action=restart; fi
+        sync_files --dry-run
+        if [ -n "$updated" ]; then action=restart; fi
     elif [ "$INSTALL" = 1 ]; then
         # install-pi.sh à chaque fois : idempotent, rapide quand rien ne
         # manque, et il finit par le résumé (selftest si demandé). Marqueur sur le
@@ -232,9 +291,8 @@ if [ "$INCREMENTAL" = 1 ]; then
     fi
 
     ssh_pi "$TARGET" "cd $remote_dir && { [ ! -f .num-deploy-manifest ] || cp .num-deploy-manifest .num-deploy-manifest.old; }"
-    updated=$(sync_files | grep -v -e '^VERSION$' -e '^\.num-deploy-manifest$' || true)
+    sync_files
     ssh_pi "$TARGET" sh -c "$(shell_arg "$REMOTE_CLEANUP")" sh "$remote_dir"
-    remember "$TARGET"
     if [ -z "$updated" ]; then
         echo "Tous les fichiers sont déjà à jour."
     else
@@ -251,6 +309,7 @@ if [ "$INCREMENTAL" = 1 ]; then
             ssh_pi "$TARGET" "rm -f -- $pending"
             ;;
     esac
+    remember "$next_target"
     exit 0
 fi
 
@@ -264,6 +323,6 @@ if [ "$INSTALL" = 1 ]; then
     # -t : sudo peut demander le mot de passe dans ce terminal
     install_remote "$@"
 else
-    remember "$TARGET"
     echo "copie seule : pour installer ou mettre à jour le service, relancer sans --copie-seule"
 fi
+remember "$next_target"

@@ -24,9 +24,31 @@ Lite 64 bits, Python 3.13).
 Depuis le Mac, dans le dossier NUM :
 
 ```sh
-./scripts/deploy-pi.sh num@num-pi.local      # la première fois
-./scripts/deploy-pi.sh                       # ensuite : cible mémorisée
+./scripts/deploy-pi.sh num@num-pi.local        # première installation
+./scripts/deploy-pi.sh alice@num-abcd.local    # compte du premier Pi
+./scripts/deploy-pi.sh bob@num-1234.local      # compte du second Pi
+./scripts/deploy-pi.sh num-abcd                # réutilise alice@num-abcd.local
+./scripts/deploy-pi.sh num-1234                # réutilise bob@num-1234.local
+./scripts/deploy-pi.sh                         # reprend la dernière cible
 ```
+
+Remplace les noms et comptes des exemples par les tiens. Chaque ordinateur
+garde sa propre configuration dans `~/.config/num-link/`. La cible passée
+en argument est prioritaire. Après une commande réussie, `deploy-cible`
+retient le dernier Pi et `deploy-comptes/` retient le compte de chaque
+nom unique NUM. Aucun mot de passe n’y est stocké.
+
+Les formes `num-abcd` et `num-abcd.local` désignent le même Pi. Si tu
+précises un compte, il remplace celui de ce Pi après réussite. Si aucun
+compte n’est connu pour ce nom, SSH choisit son utilisateur par défaut.
+Une adresse vide ou une erreur SSH interrompt la commande sans essayer
+l’autre Pi. Le mode `--essai` laisse la configuration intacte.
+
+Une IP convient aussi, par exemple `./scripts/deploy-pi.sh alice@192.168.1.42`.
+Préfère le nom unique `num-xxxx.local` si les adresses sont réattribuées.
+Si SSH signale un changement de clé, vérifie l’empreinte sur le Pi
+(`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) avant de corriger
+l’entrée concernée sur le Mac.
 
 La commande fait tout, et peut être relancée autant de fois que voulu :
 1. copie incrémentale (rsync, contenu comparé) de `tools/` dans
@@ -43,6 +65,12 @@ La commande fait tout, et peut être relancée autant de fois que voulu :
 3. un **Résumé** clair (ok / à voir) en fin de sortie ; `selftest`
    (quelques minutes) seulement avec `./scripts/deploy-pi.sh -- --selftest`,
    sinon à tout moment sur le Pi avec `num selftest`.
+
+Dans `~/NUM-jeux`, les sauvegardes restent en place. Si le `game.json`
+de Veillées diffère de celui de la branche, le déploiement conserve
+l’édition installée et le signale dans le résumé. Pour changer d’édition,
+utilise `tools/strates/tools/install-veillees.sh utilisateur@num-xxxx.local`
+depuis la branche voulue.
 
 Le Pi prend un nom unique **NUM-xxxx** (4 derniers chiffres hexadécimaux
 du numéro de série, gardé dans `/etc/num-link/nom`) : nom d'hôte

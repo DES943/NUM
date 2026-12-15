@@ -267,10 +267,22 @@ sudo -u "$USER_NAME" mkdir -p "$VIDEOS"
 # Les sauvegardes (saves/), le moteur compilé (build/) et les jeux ajoutés à
 # la main dans games/ restent. Le moteur est compilé ici (g++ -O3, ~1 min).
 GAMES="$HOME_DIR/NUM-jeux"
+copy_games() {
+    set -- --exclude=./build --exclude=./saves
+    # L'installateur autonome peut avoir installé une autre édition sous
+    # le même nom. Superposer les deux mélangerait leurs sources C++.
+    manifest=games/veillees/game.json
+    if [ -f "$GAMES/$manifest" ] && [ -f "$DIR/jeux/$manifest" ] &&
+        ! cmp -s "$GAMES/$manifest" "$DIR/jeux/$manifest"; then
+        set -- "$@" --exclude=./games/veillees
+        note "Veillées : édition locale conservée (game.json différent)"
+    fi
+    tar -C "$DIR/jeux" -cf - "$@" . | sudo -u "$USER_NAME" tar -xf - -C "$GAMES"
+}
 if [ -f "$DIR/jeux/catalogue.py" ]; then
     say "Jeux du Pi : $GAMES"
     sudo -u "$USER_NAME" mkdir -p "$GAMES"
-    (cd "$DIR/jeux" && tar -cf - --exclude ./build --exclude ./saves .) | sudo -u "$USER_NAME" tar -xf - -C "$GAMES"
+    copy_games
     # Ancienne installation (~/MINECRAFT-NUM) : ses sauvegardes sont reprises
     if [ -d "$HOME_DIR/MINECRAFT-NUM/saves" ] && [ ! -d "$GAMES/saves" ]; then
         sudo -u "$USER_NAME" cp -a "$HOME_DIR/MINECRAFT-NUM/saves" "$GAMES/saves"

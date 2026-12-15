@@ -2,6 +2,10 @@
 
 import os
 import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
 
 from pisim.__main__ import build_parser
 
@@ -76,7 +80,6 @@ def test_install_sets_up_the_pi_once_and_for_all():
 
 
 def test_num_command_lists_useful_commands():
-    import subprocess
     num = _read("num.sh")
     assert "@DOSSIER@" in num and "@UTILISATEUR@" in num
     for word in ("etat", "wifi", "appairage", "journal", "maj", "selftest", "demarrage", "lecture-seule"):
@@ -161,7 +164,6 @@ def test_boot_timing_in_monotonic_time_with_both_references(tmp_path):
     *TimestampMonotonic et journalctl -o short-monotonic depuis le noyau ;
     l'écart (10,56 s contre 5,6 s) est le temps du noyau. num demarrage
     donne les deux, nommés, et le vrai temps jusqu'à « pi-sim prêt »."""
-    import subprocess
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stubs = {
@@ -199,7 +201,6 @@ def test_deploy_removes_files_retired_from_the_repo(tmp_path):
     """Point 28 : deploy-pi.sh efface sur le Pi les fichiers retirés du
     dépôt (manifeste précédent, pi/retires.txt), jamais les vidéos ni ce
     qui n'a jamais été copié."""
-    import subprocess
     root = os.path.join(os.path.dirname(__file__), "..", "..", "..")
     pi = tmp_path / "pi"
     (pi / "samples").mkdir(parents=True)
@@ -225,7 +226,6 @@ def test_deploy_ships_the_games_and_install_builds_them(tmp_path):
     """Point 31 : Jeux du Pi part avec pi-sim (jeux/ : catalogue, moteur,
     wire.h ; jamais build/ ni saves/), install-pi.sh l'installe dans
     ~/NUM-jeux, compile strates.so (g++, make) et retire 80-strates.conf."""
-    import subprocess
     root = os.path.join(os.path.dirname(__file__), "..", "..", "..")
     pi = tmp_path / "pi"
     subprocess.run(["sh", os.path.join(root, "scripts", "deploy-pi.sh"), "--essai", str(pi)],
@@ -242,3 +242,108 @@ def test_deploy_ships_the_games_and_install_builds_them(tmp_path):
     assert 'GAMES="$HOME_DIR/NUM-jeux"' in script
     assert " g++ make " in script
     assert 'make -C "$GAMES"' in script and "80-strates.conf" in script
+
+
+@pytest.fixture
+def deploy(tmp_path, monkeypatch):
+    """Deux cibles SSH fictives, sans réseau ni accès à la config du Mac."""
+    remembered = tmp_path / "num-link" / "deploy-cible"
+    remembered.parent.mkdir()
+    remembered.write_text("ancien@num-a.local\n")
+    log = tmp_path / "commands"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("COMMAND_LOG", str(log))
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    for tool, body in {
+        "ssh": """
+case "$*" in
+    *"command -v rsync"*) exit "$PROBE" ;;
+    *"sudo sh pi/install-pi.sh"*) echo NUM-NOM-HOTE=num-c; exit "$INSTALL_RC" ;;
+    *"tar -xzf"*) cat >/dev/null ;;
+esac
+""",
+        "rsync": 'exit "$COPY_RC"',
+    }.items():
+        stub = tmp_path / tool
+        stub.write_text('#!/bin/sh\necho "$0 $*" >> "$COMMAND_LOG"\n' + body + '\n')
+        stub.chmod(0o755)
+    script = Path(__file__).resolve().parents[3] / "scripts/deploy-pi.sh"
+
+    def run(*args, probe=0, copy=0, install=0):
+        log.write_text("")
+        env = dict(os.environ, PROBE=str(probe), COPY_RC=str(copy), INSTALL_RC=str(install))
+        result = subprocess.run(["sh", script, *args], env=env, capture_output=True, text=True)
+        return result.returncode, log.read_text(), remembered.read_text().strip()
+
+    return run
+
+
+def test_deploy_explicit_target_wins_and_follows_rename(deploy):
+    code, commands, target = deploy("admin@num-b.local", "--", "--selftest", probe=42)
+    assert code == 0 and "ancien@" not in commands
+    assert "admin@num-b.local:./" in commands and "apt-get install" in commands
+    assert "sudo sh pi/install-pi.sh '--selftest'" in commands
+    assert "admin@num-b.local rm -f --" in commands
+    assert target == "admin@num-c.local"
+    code, commands, target = deploy("--copie-seule")
+    assert code == 0 and "admin@num-c.local:./" in commands
+    assert target == "admin@num-c.local"
+
+
+def test_deploy_never_falls_back_on_empty_or_failed_target(deploy):
+    assert deploy("") == (2, "", "ancien@num-a.local")
+    code, commands, target = deploy("admin@num-b.local", probe=255)
+    assert code == 255 and target == "ancien@num-a.local"
+    assert len(commands.splitlines()) == 1 and "command -v rsync" in commands
+
+
+def test_deploy_two_pis_remember_separate_accounts(deploy, tmp_path):
+    config = tmp_path / "num-link"
+    # Migration du dernier Pi enregistré par l'ancienne version.
+    (config / "deploy-cible").write_text("alice@num-abcd.local\n")
+    for arg, expected in [
+        ("bob@num-1234", "bob@num-1234.local"),
+        ("NUM-ABCD", "alice@num-abcd.local"),
+        ("num-1234.local", "bob@num-1234.local"),
+        ("carol@num-abcd.local", "carol@num-abcd.local"),
+        ("num-1234", "bob@num-1234.local"),
+        ("num-abcd", "carol@num-abcd.local"),
+        ("num-0000", "num-0000.local"),  # compte SSH par défaut, jamais celui d'un autre Pi
+    ]:
+        code, commands, target = deploy("--copie-seule", arg)
+        assert code == 0 and target == expected
+        assert expected + ":./" in commands
+    code, commands, target = deploy("autre@num-1234", probe=255)
+    assert code == 255 and target == "num-0000.local"
+    assert (config / "deploy-comptes" / "num-1234.local").read_text().strip() == "bob"
+
+
+@pytest.mark.parametrize("options,copy,install", [
+    ([], 23, 0), (["--redemarrer"], 23, 0), ([], 0, 7), (["--complet"], 0, 7),
+])
+def test_deploy_propagates_errors_without_confirming_target(deploy, options, copy, install):
+    code, commands, target = deploy(*options, "admin@num-b.local", copy=copy, install=install)
+    assert code == (copy or install) and target == "ancien@num-a.local"
+    assert "rm -f -- 'NUM/tools/pi-sim/.num-deploy-pending'" not in commands
+    if copy:
+        assert "sudo sh pi/install-pi.sh" not in commands
+
+
+def test_install_keeps_separately_installed_veillees(tmp_path):
+    source = tmp_path / "jeux"
+    dest = tmp_path / "NUM-jeux"
+    game = Path("games/veillees")
+    for root, title in ((source, "Port"), (dest, "Bac")):
+        (root / game).mkdir(parents=True)
+        (root / game / "game.json").write_text('{"title":"' + title + '"}')
+        (root / game / "game.py").write_text(title)
+    (source / "catalogue.py").write_text("nouveau")
+    function = _read("install-pi.sh").split("copy_games() {", 1)[1].split("\n}", 1)[0]
+    script = "sudo() { shift 2; \"$@\"; }\nnote() { :; }\ncopy_games() {" + function + "\n}\ncopy_games"
+    env = dict(os.environ, DIR=str(tmp_path), GAMES=str(dest), USER_NAME="test")
+    subprocess.run(["sh", "-ec", script], env=env, check=True)
+    assert (dest / "catalogue.py").read_text() == "nouveau"
+    assert (dest / game / "game.py").read_text() == "Bac"
+    (source / game / "game.json").write_text('{"title":"Bac"}')
+    subprocess.run(["sh", "-ec", script], env=env, check=True)
+    assert (dest / game / "game.py").read_text() == "Port"
