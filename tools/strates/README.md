@@ -4,6 +4,10 @@ Jeu de survie et de construction en 3D pour NUM sur NumWorks N0110 et Raspberry 
 
 **État du projet** — Le moteur, le simulateur et le firmware du slot A sont compilés. Le jeu et la coopération ont été testés sur Mac. Les 15 images/s sur la vraie calculatrice restent à mesurer. Aucun appareil n’a été flashé lors du développement.
 
+## Veillées
+
+Le même catalogue propose [Veillées · Le port des lucioles](games/veillees/README.md), un jeu de rôle 2D indépendant. `deploy-pi.sh` l'installe avec Strates dans `~/NUM-jeux/games/veillees` et compile `build/veillees.so` (le `make all` du catalogue compile les deux moteurs). Le simulateur le lance directement avec `./Jouer.command --veillees`. Les sauvegardes des deux jeux restent séparées.
+
 ## Installation et mise à jour
 
 Ferme la partie sur la calculatrice pour enregistrer le monde. Depuis la racine du dépôt NUM sur le Mac, la commande d'installation habituelle du Pi suffit ; pour la coopération, mets à jour les deux Pi.

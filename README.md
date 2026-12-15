@@ -4,6 +4,12 @@
 
 Projet perso à deux : une version modifiée d'**Upsilon** pour la calculatrice **NumWorks N0110**, avec à terme un module matériel qui permet aux calculatrices de communiquer entre elles et d'accéder au Wi-Fi.
 
+## Veillées · Le port des lucioles
+
+Jeu de rôle en vue de dessus de **Labo → Jeux → Jeux du Pi**, à côté de Strates. Le [guide de Veillées](tools/strates/games/veillees/README.md) couvre les quatre temples, la pêche, les voyages sauvegardés et le serveur multijoueur local.
+
+Depuis la racine du dépôt, lance `tools/strates/Jouer.command --veillees` sur le Mac. `scripts/deploy-pi.sh` l'installe sur le Pi avec Strates (`~/NUM-jeux`) ; `tools/strates/tools/install-veillees.sh utilisateur@num-xxxx.local` l'ajoute seul sans toucher aux parties de Strates.
+
 ## Jeux du Pi et Strates
 
 Cette branche ajoute **Labo → Jeux → Jeux du Pi** sur la N0110. Le Raspberry Pi exécute Strates, un jeu de construction et de survie en 3D pour un ou deux joueurs. La calculatrice reçoit les images et transmet les touches via NUM Link.
