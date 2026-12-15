@@ -1007,6 +1007,18 @@ def build_parser() -> argparse.ArgumentParser:
                                "interrompu si la mémoire disponible passe sous 100 Mo)")
     checking.add_argument("--video", metavar="FICHIER",
                           help="mesurer la conversion sur cette vidéo au lieu d'une vidéo de test générée")
+    testing = sub.add_parser("test", help="piloter l'app Banc de test de la calculatrice (num test liste|tout|…)")
+    testing.add_argument("quoi", nargs="?", default="liste",
+                         help="liste, tout, info, ping, bench, discussion, fichiers, notifications, volume, "
+                              "ecran, pairs, video, strates, veillees, calibrage")
+    testing.add_argument("nom", nargs="?", help="video : nom de la vidéo dans la bibliothèque")
+    testing.add_argument("--json", action="store_true", help="résultat en JSON")
+    testing.add_argument("--canal", type=int, choices=range(4), help="bench : un seul canal (0 à 3)")
+    testing.add_argument("--lien", default="usb", choices=("usb", "wifi", "ble"), help="bench : lien (usb)")
+    testing.add_argument("--son", action="store_true", help="video : avec le son (casque du Pi)")
+    testing.add_argument("--duree", type=int, default=None, help="video, jeux, tout : secondes (10 ou 15)")
+    testing.add_argument("--vers", metavar="NUM-xxxx", help="discussion : autre module")
+    testing.add_argument("--volume", type=int, default=40, help="volume : pourcentage envoyé (40)")
     return parser
 
 
@@ -1190,6 +1202,13 @@ def _dispatch(args) -> int:
         return fastconv.profile(args.file, formats, args.fps, args.seconds, args.workers, _log)
     if args.command == "prepare":
         return run_prepare(args)
+    if args.command == "test":
+        from . import banc
+        options = {"canal": args.canal, "lien": args.lien, "son": args.son, "vers": args.vers,
+                   "nom": args.nom, "volume": args.volume}
+        if args.duree is not None:
+            options["duree"] = args.duree
+        return banc.command(args.quoi, {k: v for k, v in options.items() if v is not None}, args.json)
     if args.command == "selftest":
         from . import selftest
         return selftest.run(_log, workers=args.workers, seconds=args.seconds, quick=args.rapide, source=args.video,

@@ -239,7 +239,8 @@ bool FileService::handleOffer(const uint8_t * data, size_t length) {
     abortReceive();           // un seul transfert à la fois : le nouveau gagne
   }
   char name[k_maxNameLength + 1];
-  if (!readName(data, length, 10, name) || !ScriptNameCompliant(name)) {
+  if (!readName(data, length, 10, name) || !ScriptNameCompliant(name)
+      || (m_writeFilter != nullptr && !m_writeFilter(name))) {
     reply(k_refuse, id, k_refuseRefused);
     return true;
   }
@@ -431,7 +432,8 @@ bool FileService::handleDelete(const uint8_t * data, size_t length) {
   char name[k_maxNameLength + 1];
   Record record;
   if (readName(data, length, 1, name) && strcmp(name, k_temporaryName) != 0
-      && !(m_rxActive && m_rxInPlace && strcmp(name, m_rxName) == 0)) {
+      && !(m_rxActive && m_rxInPlace && strcmp(name, m_rxName) == 0)
+      && (m_writeFilter == nullptr || m_writeFilter(name))) {
     record = Storage::sharedStorage()->recordNamed(name);
   }
   bool found = !record.isNull();

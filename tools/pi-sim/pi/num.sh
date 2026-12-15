@@ -12,6 +12,7 @@
 #   num erreurs    erreurs depuis le dernier démarrage, et celui d'avant
 #   num redemarrer redémarre le service num-link
 #   num selftest   vérification complète (pisim selftest)
+#   num test       pilote l'app Banc de test (Labo > Outils) : liste, tout, bench…
 #   num banc       banc vidéo sur les échantillons (calculatrice branchée,
 #                  service arrêté le temps du banc)
 #   num bluetooth [marche|arret]   Bluetooth (BLE) allumé ou éteint, tout de suite et au démarrage
@@ -81,6 +82,8 @@ Casque audio (son des vidéos ; aussi : Labo > Connexions > Casque audio)
   num audio volume N    volume par défaut (%) ; num audio decalage MS (son plus tôt si positif)
 
 Vérifications
+  num test [liste|tout|info|bench --canal N|video NOM --son --duree S|…] [--json]
+                        tests pilotés sur la calculatrice (app Banc de test ouverte) ; rapport ~/NUM-tests
   num selftest          vérification complète (ok / !! / --) ; --complet : pic d'une conversion 1080p (long, arrêté sous 100 Mo libres)
   num banc              banc vidéo (calculatrice branchée ; service suspendu)
   num version           version de pi-sim et de Python
@@ -330,6 +333,7 @@ case "$command" in
     son) son "$@" ;;
     audio|casque) pisim audio "$@" ;;
     selftest) pisim selftest "$@" ;;
+    test) pisim test "$@" ;;
     demarrage|démarrage|boot) demarrage ;;
     lecture-seule) lecture_seule ;;
     banc|bench)

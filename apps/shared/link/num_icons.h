@@ -13,7 +13,8 @@ namespace NumIcons {
 enum class Icon : uint8_t {
   None, Usb, Wifi, Link, Headphones, Module, Share, Gear, Bluetooth, Power,
   Refresh, Key, Forget, Chat, Files, Game, Video, Tools, Flash, Hide, Pulse,
-  Warning, Plug, Search, Bell, Board   // Board : le Pi (carte), Module : la calculatrice
+  Warning, Plug, Search, Bell, Board,  // Board : le Pi (carte), Module : la calculatrice
+  Test                                 // Banc de test : liste cochée
 };
 
 constexpr int k_size = 14;

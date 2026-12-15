@@ -158,7 +158,7 @@ enum class Entry : uint8_t {
   Chat, Files, Pong, Strates, Video, Diagnostic, Hide,
   Flash, Internet, ChatGPT, YouTube,
   WirelessNetworks, WirelessModules, WirelessBluetooth, WirelessPiState, WirelessAudio,
-  Notices
+  Notices, Testbench
 };
 
 enum class Tab : uint8_t { Link, Games, Media, Wireless, Tools };
@@ -188,6 +188,7 @@ constexpr MenuItem k_menuItems[] = {
   {Tab::Wireless, Entry::WirelessBluetooth, false},
   {Tab::Tools, Entry::Diagnostic, true},
   {Tab::Tools, Entry::Notices, true},
+  {Tab::Tools, Entry::Testbench, true},
   {Tab::Tools, Entry::Flash, true},
   {Tab::Tools, Entry::Hide, true},
 };

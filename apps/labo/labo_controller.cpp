@@ -298,6 +298,7 @@ void LaboController::open(Entry entry) {
     case Entry::Strates: app = I18n::Message::StratesApp; break;
     case Entry::Pong: app = I18n::Message::PongApp; break;
     case Entry::Video: app = I18n::Message::VideoApp; break;
+    case Entry::Testbench: app = I18n::Message::TestbenchApp; break;
     case Entry::WirelessNetworks:
     case Entry::WirelessModules:
     case Entry::WirelessBluetooth:

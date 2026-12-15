@@ -94,6 +94,11 @@ public:
   }
   // Nom de script valide : ([a-z_][a-z0-9_]*)\.py, comme l'application Python
   static bool ScriptNameCompliant(const char * name);
+  /* Noms que le Pi peut créer, remplacer ou effacer (nullptr : tous). Le Banc
+   * de test n'autorise que ses fichiers de test : jamais un script de
+   * l'utilisateur. La lecture reste permise. */
+  typedef bool (*NameFilter)(const char * name);
+  void setWriteFilter(NameFilter filter) { m_writeFilter = filter; }
 
 private:
   enum class TxState : uint8_t {
@@ -147,6 +152,7 @@ private:
   bool m_listFirst;
   int m_listIndex;
   char m_listFilter[16];
+  NameFilter m_writeFilter = nullptr;
 };
 
 }

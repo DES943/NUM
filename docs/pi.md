@@ -556,3 +556,39 @@ Ressources attendues sur le Pi Zero 2 W (416 Mo de mémoire, 4 × Cortex-A53 à 
 
 Avec le swap zram rétabli (point 24, `free -m` : environ 400 Mo de swap), il reste de la marge ; sans lui, une vidéo en cache (64 Mo) plus une partie approchent de la limite. À mesurer pendant une partie d'une minute en rotation puis en jeu normal : `journalctl -fu num-link` (lignes « Strates | … i/s envoyees | … | calcul … ms | ecran … i/s »), `top -H -p $(systemctl show -p MainPID --value num-link)` (processeur par fil), `free -m` (mémoire disponible et swap), `vcgencmd measure_temp` et `vcgencmd get_throttled` (température, bridage : 0x0 attendu), et le compteur d'images affiché par la calculatrice.
 
+
+## 11. Banc de test : `num test`
+
+Ouvrir sur la calculatrice **Labo > Outils > Banc de test** (écran « Piloté
+par le Pi ») et ne plus y toucher. N'importe quelle touche arrête le
+pilotage. Ensuite, par SSH sur le Pi :
+
+| Commande | Ce qui est testé |
+|---|---|
+| `num test liste` | les tests disponibles |
+| `num test info` | batterie, mémoire libre, version, module, notifications |
+| `num test ping` | latence du canal 2 (moyenne, max, pertes) |
+| `num test bench [--canal 0-3] [--duree S]` | canaux 0 à 3 en USB (latence, fichier, débits) ; `--lien wifi\|ble` : à lancer depuis le Mac (`pisim bench --link wifi`) |
+| `num test discussion` | message Pi → calculatrice puis calculatrice → Pi |
+| `num test fichiers` | envoi, relecture et effacement de `banc_test.py` |
+| `num test notifications` | NOTIFY reçue et gardée par la calculatrice |
+| `num test volume [--volume N]` | VOLUME de la calculatrice reçu par le Pi |
+| `num test ecran` | capture d'écran PNG dans `~/NUM-tests` |
+| `num test pairs` | appairages du module, jamais vers lui-même |
+| `num test video [NOM] [--son] [--duree S]` | lecture affichée sur la calculatrice, i/s mesurées par elle |
+| `num test strates [--duree S]`, `num test veillees` | Jeux du Pi : images reçues et i/s |
+| `num test tout [--duree S]` | toute la campagne ; rapport `~/NUM-tests/rapport-DATE.txt` et `.json`, résultats aussi dans le journal |
+
+`--json` donne le résultat en JSON. Code de sortie : 0 tout va bien, 1 un
+échec, 2 app non ouverte (« Ouvre Banc de test sur la calculatrice »).
+
+Sécurité : le pilotage n'existe que pendant que l'app est ouverte et au
+premier plan (elle envoie PRÉSENT chaque seconde). Aucun ordre ne flashe ni
+ne touche au bootloader, au slot B ou aux réglages. Le Pi ne peut écrire
+ou effacer que `banc_*.py` et `numbench.py` (`FileService::setWriteFilter`).
+Ce qui demande un humain n'est pas automatisé : écouter le son, le
+calibrage, regarder l'écran, débrancher.
+
+Protocole : port 24 (ORDRE 0x01, RÉSULTAT 0x81 « clé=valeur;… », PRÉSENT
+0x82 ; capture sur le canal 1), `apps/testbench/orders.h` et
+`tools/pi-sim/pisim/banc.py`.

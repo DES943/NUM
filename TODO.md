@@ -5,6 +5,20 @@ Statut : **à faire**, **en cours** ou **fait**.
 
 ## En cours et à venir
 
+### Retours du 15 décembre 2026 (lots 0 à 7)
+- [x] Lot 0 : Strates fusionné, Veillées intégré comme Strates.
+- [x] Lot 1 : son ouvert une fois par lecture, essais espacés ; vidéo sans son sur l'horloge système (« sans son ») ; .son.mka lu ; message de lecture clair ; nom + miniature.
+- [x] Lot 2 : volume un cran par appui ; Calibrer au volume réglé ; calibrage numéroté sans ambiguïté.
+- [x] Lot 3 : un module s'exclut partout ; pont espacé, « connecté » seulement établi ; notifications Wi-Fi stables 10 s ; num-wifi ne touche que ses profils ; moins de bruit sudo.
+- [x] Lot 4 : Discussion sans messages système, livraison dans l'ordre ; Maj+OK rafraîchit ; Fichiers envoie ses scripts.
+- [x] Lot 5 : icône du Labo après rallumage ; icônes centrées.
+- [x] Lot 6 : « branché, batterie pleine » stable. Pas de limite à 90 % : aucune broche ne commande la puce de charge.
+- [x] Lot 7 : app Banc de test + `num test` (docs/pi.md §11).
+- [x] Jeux du Pi : Retour jeu → catalogue → menu ; multijoueur résilient (60 s) ; scripts Windows (`tools/windows`).
+- [ ] **À vérifier sur le vrai matériel** : liste ordonnée dans le compte rendu du 15 décembre ; coupure SSH pendant le son (journal du Pi non consulté : Pi injoignable).
+- [ ] Banc de test : bench Wi-Fi/BLE et `discussion --vers` depuis le Banc (aujourd'hui : depuis le Mac, Discussion ouverte).
+- [ ] Scripts Windows : à essayer sur un vrai PC Windows (seulement vérifiés sur Mac).
+
 ### P0 — Corrections rapides (retours de tests sur la vraie calculatrice)
 - [x] **Applications externes** (A1) — fait. Réglage « Afficher » désactivé : plus aucune icône, la grille se recalcule sans trou. Réglage activé : affichées, sélectionnables et ouvrables. Le changement est pris en compte en revenant à l'Accueil, sans redémarrer (`apps/home/grid.h`).
 - [x] **Flèches plus lentes** (A2) — fait. Dans les apps NUM, la répétition d'une touche tenue passe à 125 ms au lieu de 50 (100 ms d'abord, puis 25 % plus lent après test sur la calculatrice) ; le délai avant la première répétition reste de 200 ms. Les apps d'origine d'Upsilon ne changent pas (`App::Descriptor::slowKeyRepeat`).

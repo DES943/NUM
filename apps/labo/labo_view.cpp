@@ -21,6 +21,7 @@ static I18n::Message EntryName(Entry entry) {
     case Entry::ChatGPT: return I18n::Message::LaboChatGPT;
     case Entry::YouTube: return I18n::Message::LaboYouTube;
     case Entry::Notices: return I18n::Message::LaboNotices;
+    case Entry::Testbench: return I18n::Message::TestbenchApp;
     case Entry::WirelessNetworks: return I18n::Message::LaboWirelessNetworks;
     case Entry::WirelessModules: return I18n::Message::LaboWirelessModules;
     case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetooth;
@@ -49,6 +50,7 @@ static I18n::Message EntryHelp(Entry entry) {
     case Entry::ChatGPT: return I18n::Message::LaboChatGPTHelp;
     case Entry::YouTube: return I18n::Message::LaboYouTubeHelp;
     case Entry::Notices: return I18n::Message::LaboNoticesHelp;
+    case Entry::Testbench: return I18n::Message::TestbenchHelp;
   }
   return I18n::Message::LaboDiagnosticHelp;
 }
@@ -73,6 +75,7 @@ static NumIcons::Icon EntryIcon(Entry entry) {
     case Entry::WirelessPiState: return Icon::Board;
     case Entry::WirelessAudio: return Icon::Headphones;
     case Entry::Notices: return Icon::Bell;
+    case Entry::Testbench: return Icon::Test;
   }
   return Icon::None;
 }
