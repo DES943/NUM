@@ -225,6 +225,12 @@ class Bridge:
         return self.remote_link.peer_name
 
     @property
+    def peer_ident(self):
+        """Identifiant de l'autre module (liaison établie), sinon celui visé."""
+        conn = self.remote_link.conn
+        return conn.ident if conn is not None else self.remote_link.want_id
+
+    @property
     def connected(self) -> bool:
         """Échange réellement établi : liaison chiffrée ouverte ET session
         (HELLO) ouverte avec l'autre module."""

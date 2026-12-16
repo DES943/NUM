@@ -489,3 +489,32 @@ def test_bridge_that_stood_down_is_forgotten_silently(tmp_path):
     assert service.bridge is None
     assert not any(m[0] == ws.REP_RESULT for m in session.sent)
     assert dict((n, e) for _, n, e in store.pairs())["NUM-0F0F"]["relie"] is True
+
+
+def test_duplicate_module_pairs_tidied_at_start_and_link_noted_by_ident(tmp_path):
+    """Diagnostic du 16/12 (output/diag-20261216/A/etat-initial.txt:137-151) :
+    deux fiches « NUM-061C » sur A (ancienne identité du 14/12 en 10.42.0.1,
+    identité actuelle), toutes deux « relie ». Au démarrage, la plus récente
+    reste ; deux Mac du même nom ne sont pas touchés ; « relie » est noté
+    sur l'identifiant relié, plus sur tous les pairs du nom."""
+    session, service, store = _service(tmp_path, make_bridge=FakeBridge)
+    old, new = bytes.fromhex("f5553cb55de97bab59fa1c8c649a12c9"), bytes.fromhex("f2f71148b4a6a7cb050b74e05d18739e")
+    mac1, mac2 = b"\x01" * 16, b"\x02" * 16
+    for ident, name in ((old, "NUM-061C"), (new, "NUM-061C"), (mac1, "mac"), (mac2, "mac")):
+        store.remember(ident, name, b"k" * 32)
+    store.data["pairs"][old.hex()].update(vu="2026-12-14 08:27", relie=True, adresse="10.42.0.1")
+    store.data["pairs"][new.hex()].update(vu="2026-12-16 22:41", relie=True)
+    store._save()
+    assert service.resume_link()
+    assert service.bridge.args[1] == new
+    idents = {i for i, _, _ in store.pairs()}
+    assert old not in idents and {new, mac1, mac2} <= idents
+    # Relié : seul cet identifiant est « relie »
+    store.remember(old, "NUM-061C", b"k" * 32)
+    store.note(old, relie=False)
+    service.bridge.connected = True
+    service.bridge.peer_ident = new
+    service.bridge.peer_name = "NUM-061C"
+    service.poll()
+    flags = {i: e.get("relie") for i, _, e in store.pairs()}
+    assert flags[new] is True and not flags[old]

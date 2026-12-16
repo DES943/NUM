@@ -622,20 +622,23 @@ class PairStore:
     def _recent(entry) -> str:
         return entry.get("vu") or entry.get("depuis") or ""
 
-    def tidy(self, stale_days: float = None, now: float = None) -> list:
+    def tidy(self, stale_days: float = None, now: float = None, modules_only: bool = False) -> list:
         """Oublie les pairs qui ne servent plus -> [(identifiant hex, nom)] :
         plusieurs pairs du même nom (appairé à nouveau après une
         réinstallation) : le plus récent est gardé ; avec stale_days, aussi
         un pair pas vu depuis stale_days jours quand un autre a été vu
         depuis (un Pi qui a changé d'identifiant, NUM-2423 à côté de
         NUM-5B12, ou qui n'existe plus). Le pair vu en dernier reste
-        toujours."""
+        toujours. modules_only : seulement les doublons des modules (noms
+        NUM-…, uniques : tirés du numéro de série) ; deux Mac peuvent porter
+        le même nom."""
         best = {}
         ordered = sorted(self.data["pairs"].items(), key=lambda item: self._recent(item[1]), reverse=True)
         for ident, entry in ordered:
             best.setdefault(entry.get("nom"), ident)
         gone = [(ident, entry.get("nom")) for ident, entry in self.data["pairs"].items()
-                if best.get(entry.get("nom")) != ident]
+                if best.get(entry.get("nom")) != ident
+                and (not modules_only or str(entry.get("nom", "")).startswith("NUM-"))]
         if stale_days is not None and ordered:
             newest = self._recent(ordered[0][1])
             limit = time.strftime("%Y-%m-%d %H:%M", time.localtime((now or time.time()) - stale_days * 86400))

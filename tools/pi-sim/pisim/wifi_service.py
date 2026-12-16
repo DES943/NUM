@@ -427,7 +427,7 @@ class WirelessService:
                 self._close_bridge()
             elif self.bridge.connected and not getattr(self.bridge, "reported", False):
                 self.bridge.reported = True
-                self._remember_link(self.bridge.peer_name, True)
+                self._remember_link(self.bridge.peer_name, True, getattr(self.bridge, "peer_ident", None))
                 if not getattr(self.bridge, "resumed", False):
                     self._reply(encode_result(REQ_LINK, RESULT_OK, f"relié à « {self.bridge.peer_name} »"))
             if self.bridge is not None and self.wifi is not None and hasattr(self.wifi, "busy") \
@@ -1045,6 +1045,10 @@ class WirelessService:
         (point 10). False s'il n'y en a pas."""
         if self.relay is None or self.bridge is not None:
             return False
+        # Fiches en double d'un module (ancienne identité, diagnostic du
+        # 16/12) : la plus récente reste, la reprise ne vise plus l'ancienne
+        for ident, name in self.store.tidy(modules_only=True):
+            self._log(f"sans-fil : ancienne fiche de « {name} » oubliée ({ident[:8]}…)")
         for ident, name, entry in self.store.pairs():
             if entry.get("relie") and self.store.key_for(ident) is not None and not self.store.is_self(ident, name):
                 if self._held_by(ident, name):
@@ -1055,10 +1059,12 @@ class WirelessService:
                 return True
         return False
 
-    def _remember_link(self, name, linked):
+    def _remember_link(self, name, linked, peer_ident=None):
+        """peer_ident connu : seul ce pair est « relie » (une fiche en double
+        du même nom, ancienne identité, ne l'est plus)."""
         for ident, known, _ in self.store.pairs():
             if name is None or known == name:
-                self.store.note(ident, relie=linked)
+                self.store.note(ident, relie=linked if peer_ident is None or not linked else ident == peer_ident)
 
     def _mark_busy(self):
         try:
