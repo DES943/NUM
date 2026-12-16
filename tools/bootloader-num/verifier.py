@@ -24,6 +24,8 @@ TRAMPOLINES = 0xE000            # table appelée par les slots : adresse fixe
 CUSTOM_TRAMPOLINES = FLASH_SIZE - 64
 VERSION_PREFIX = b"Version 1.1.4"
 NUM_MARK = b" NUM"              # « Version 1.1.4 NUM1 - … »
+BOOT_MARK_OFFSET = CUSTOM_TRAMPOLINES + 8   # 0xFFC8 : mot lu par NUM (bootloader/num_boot.h du patch)
+BOOT_MARK = 0x4E554D31          # « NUM1 » : ce bootloader lit la demande « slot A »
 
 
 def word(data: bytes, offset: int) -> int:
@@ -81,6 +83,9 @@ def inspect(data: bytes):
     if not text.encode().startswith(VERSION_PREFIX):
         problems.append(f"version inattendue : « {text or 'absente'} » (attendu : Version 1.1.4…)")
     facts["num"] = NUM_MARK in text.encode()
+    facts["marque"] = size >= BOOT_MARK_OFFSET + 4 and word(data, BOOT_MARK_OFFSET) == BOOT_MARK
+    if facts["marque"] != facts["num"]:
+        problems.append("marque du bootloader de NUM (0xFFC8) et texte de version en désaccord")
     facts["trampolines"] = trampoline_count(data, TRAMPOLINES, CUSTOM_TRAMPOLINES)
     facts["trampolines_perso"] = trampoline_count(data, CUSTOM_TRAMPOLINES, min(size, FLASH_SIZE))
     if facts["trampolines"] == 0:

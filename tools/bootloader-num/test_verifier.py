@@ -11,7 +11,7 @@ verifier = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(verifier)
 
 
-def image(version=b"Version 1.1.4 - RECOVER.26.4.1", size=65480, stack=0x200083D8, reset=0x0020A3C9):
+def image(version=b"Version 1.1.4 - RECOVER.26.4.1", size=65480, stack=0x200083D8, reset=0x0020A3C9, mark=False):
     data = bytearray(b"\xff" * size)
     data[0:4] = stack.to_bytes(4, "little")
     data[4:8] = reset.to_bytes(4, "little")
@@ -23,7 +23,12 @@ def image(version=b"Version 1.1.4 - RECOVER.26.4.1", size=65480, stack=0x200083D
     data[0xE000 + 52:0xE000 + 56] = bytes(4)
     for i in range(2):
         data[0xFFC0 + 4 * i:0xFFC4 + 4 * i] = (0x002051F5 + 4 * i).to_bytes(4, "little")
+    if mark:
+        data += verifier.BOOT_MARK.to_bytes(4, "little")
     return bytes(data)
+
+
+NUM_VERSION = b"Version 1.1.4 NUM1 - RECOVER.26.4.1"
 
 
 def test_official_image_is_plausible():
@@ -35,9 +40,17 @@ def test_official_image_is_plausible():
 
 
 def test_num_variant_is_recognised():
-    problems, facts = verifier.inspect(image(b"Version 1.1.4 NUM1 - RECOVER.26.4.1"))
+    problems, facts = verifier.inspect(image(NUM_VERSION, mark=True))
     assert problems == []
-    assert facts["num"] is True
+    assert facts["num"] is True and facts["marque"] is True
+
+
+def test_mark_and_version_must_agree():
+    # La marque lue par NUM (0xFFC8) et le texte « NUM1 » vont ensemble
+    assert any("marque" in p for p in verifier.inspect(image(NUM_VERSION))[0])
+    assert any("marque" in p for p in verifier.inspect(image(mark=True))[0])
+    # Une lecture de la flash (64 Ko, fin à FF) d'un bootloader officiel n'a pas la marque
+    assert verifier.inspect(image() + b"\xff" * 56)[0] == []
 
 
 def test_slot_image_and_garbage_are_refused():

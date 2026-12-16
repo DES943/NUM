@@ -12,10 +12,10 @@ index 9e24dc238..75b61c46e 100644
    //USB NAMES
    constexpr static const char * usbUpsilonBootloader = "NumWorks Calculator";
 diff --git a/bootloader/main.cpp b/bootloader/main.cpp
-index d05f24db8..15fe8573f 100644
+index d05f24db8..7d9fedcef 100644
 --- a/bootloader/main.cpp
 +++ b/bootloader/main.cpp
-@@ -7,9 +7,33 @@
+@@ -7,9 +7,38 @@
  #include <bootloader/slots/slot.h>
  #include <bootloader/slots/slot_exam_mode.h>
  #include <bootloader/recovery.h>
@@ -23,6 +23,9 @@ index d05f24db8..15fe8573f 100644
  #include <ion/src/device/shared/drivers/flash.h>
  #include <ion/src/device/shared/drivers/reset.h>
  
++// NUM: ion/src/device/n0110/drivers/cache.h (its own includes are not in the path here)
++namespace Ion { namespace Device { namespace Cache { void cleanDCache(); } } }
++
 +// NUM: the keys named in num_boot.h are the ones of this keyboard
 +static_assert(NUMBoot::k_onOffKey == static_cast<uint64_t>(1) << static_cast<uint8_t>(Ion::Keyboard::Key::OnOff), "On/Off key");
 +static_assert(NUMBoot::k_testKey4 == static_cast<uint64_t>(1) << static_cast<uint8_t>(Ion::Keyboard::Key::Four), "4 key");
@@ -35,6 +38,8 @@ index d05f24db8..15fe8573f 100644
 +    return false;
 +  }
 +  *request = 0;
++  // The data cache is on: make sure the erased word reaches the RAM
++  Ion::Device::Cache::cleanDCache();
 +  return true;
 +}
 +
@@ -49,7 +54,7 @@ index d05f24db8..15fe8573f 100644
  __attribute__ ((noreturn)) void ion_main(int argc, const char * const argv[]) {
    uint64_t scan = Ion::Keyboard::scan();
    // Reset+6 => Launch STM32 system bootloader (ROM DFU)
-@@ -17,6 +41,9 @@ __attribute__ ((noreturn)) void ion_main(int argc, const char * const argv[]) {
+@@ -17,6 +46,9 @@ __attribute__ ((noreturn)) void ion_main(int argc, const char * const argv[]) {
      Ion::Device::Reset::jumpToSTBootloader();
    }
  
@@ -59,7 +64,7 @@ index d05f24db8..15fe8573f 100644
    // Clear the screen
    Ion::Display::pushRectUniform(KDRect(0,0,320,240), KDColorBlack);
  
-@@ -63,6 +90,23 @@ __attribute__ ((noreturn)) void ion_main(int argc, const char * const argv[]) {
+@@ -63,6 +95,23 @@ __attribute__ ((noreturn)) void ion_main(int argc, const char * const argv[]) {
      Bootloader::Recovery::recoverData();
    }
  
@@ -85,10 +90,10 @@ index d05f24db8..15fe8573f 100644
    // Boot the firmware
 diff --git a/bootloader/num_boot.h b/bootloader/num_boot.h
 new file mode 100644
-index 000000000..c6201ba8d
+index 000000000..3979e01e9
 --- /dev/null
 +++ b/bootloader/num_boot.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,82 @@
 +#ifndef BOOTLOADER_NUM_BOOT_H
 +#define BOOTLOADER_NUM_BOOT_H
 +
@@ -119,6 +124,12 @@ index 000000000..c6201ba8d
 + * probability 2^-32. */
 +constexpr uint32_t k_requestAddress = 0x2003FFFC;
 +constexpr uint32_t k_slotARequest = 0x4E554D41; // "NUMA"
++
++/* Word stored in internal flash right after the two custom trampolines (the
++ * official bootloader leaves 0xFFFFFFFF there): NUM only leaves a request,
++ * and only resets on its own, when it reads this mark. */
++constexpr uint32_t k_bootloaderMarkAddress = 0x0800FFC8;
++constexpr uint32_t k_bootloaderMark = 0x4E554D31; // "NUM1"
 +
 +constexpr uint64_t k_onOffKey = static_cast<uint64_t>(1) << 8; // Ion::Keyboard::Key::OnOff (N0110 layout)
 +
@@ -165,3 +176,39 @@ index 000000000..c6201ba8d
 +}
 +
 +#endif
+diff --git a/bootloader/trampoline.cpp b/bootloader/trampoline.cpp
+index 1465ddf3f..0aa4e096e 100644
+--- a/bootloader/trampoline.cpp
++++ b/bootloader/trampoline.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <bootloader/trampoline.h>
+ #include <bootloader/boot.h>
++#include <bootloader/num_boot.h>
+ 
+ namespace Bootloader {
+ 
+@@ -40,7 +41,9 @@ void* CustomTrampolines[CUSTOM_TRAMPOLINES_COUNT]
+  = {
+   (void*) Bootloader::Boot::mode,
+   // This function doesn't do anything ...
+-  (void*) Bootloader::Boot::setMode
++  (void*) Bootloader::Boot::setMode,
++  // NUM: tells a slot that this bootloader reads the slot A request
++  (void*) NUMBoot::k_bootloaderMark
+ };
+ 
+ }
+diff --git a/bootloader/trampoline.h b/bootloader/trampoline.h
+index 0bff7a6d2..1f8b572b9 100644
+--- a/bootloader/trampoline.h
++++ b/bootloader/trampoline.h
+@@ -6,7 +6,7 @@ namespace Bootloader {
+ #define TRAMPOLINES_COUNT 13
+ extern void* Trampolines[TRAMPOLINES_COUNT];
+ 
+-#define CUSTOM_TRAMPOLINES_COUNT 2
++#define CUSTOM_TRAMPOLINES_COUNT 3 // NUM: the third entry is a mark, not a function
+ extern void* CustomTrampolines[CUSTOM_TRAMPOLINES_COUNT];
+ 
+ }
