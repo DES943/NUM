@@ -145,7 +145,14 @@ static void resetIntoSlotA(bool afterFlash) {
     return;
   }
   *reinterpret_cast<volatile uint32_t *>(Ion::USB::k_updateBootFlagAddress) = afterFlash ? Ion::USB::k_updateBootFlagMagic : 0;
-  // Le reset oublie le cache de données : le mot doit être en RAM avant
+  /* Le stockage de l'ancien NUM est encore en RAM : sans cela le bootloader
+   * afficherait « crash détecté » et recopierait ce stockage dans le nouveau
+   * NUM (16 décembre 2026). */
+  uint32_t storageMark = DFUGuard::StorageMarkAddress(reinterpret_cast<const uint32_t *>(DFUGuard::k_slotAStart + DFUGuard::k_userlandHeaderOffset));
+  if (storageMark != 0) {
+    *reinterpret_cast<volatile uint32_t *>(storageMark) = 0;
+  }
+  // Le reset oublie le cache de données : les mots doivent être en RAM avant
   Cache::cleanDCache();
   Reset::coreToSlotA();
 }

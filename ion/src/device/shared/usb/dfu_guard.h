@@ -57,6 +57,29 @@ constexpr bool BootableSlot(const uint32_t * words) {
       && words[9] >= k_slotAStart + 0x28 && words[9] < k_slotAEnd;
 }
 
+/* Marque du stockage. L'en-tête « userland » du slot (+0x10000 : mot
+ * magique, version sur 8 octets, puis adresse du stockage en RAM) dit au
+ * bootloader où chercher 0xEE0BDDBA au démarrage : s'il l'y trouve, il
+ * affiche « crash détecté » et attend une touche, car un reset garde la RAM.
+ * Avant un reset voulu par NUM, ce mot est donc effacé à l'adresse que le
+ * bootloader lira. Renvoie 0 si l'en-tête n'est pas plausible. */
+constexpr uint32_t k_userlandHeaderOffset = 0x10000;
+constexpr uint32_t k_userlandMagic = 0xDEC0EDFE;
+constexpr uint32_t StorageMarkAddress(const uint32_t * userland) {
+  return userland[0] == k_userlandMagic
+      && userland[3] >= k_ramStart && userland[3] <= k_ramStart + 0x40000 - 4 && (userland[3] & 3) == 0
+      ? userland[3] : 0;
+}
+namespace StorageMarkTest {
+constexpr uint32_t k_real[4] = {0xDEC0EDFE, 0x352E3531, 0x0000302E, 0x20000950};
+constexpr uint32_t k_noHeader[4] = {0xFFFFFFFF, 0, 0, 0x20000950};
+constexpr uint32_t k_flashAddress[4] = {0xDEC0EDFE, 0, 0, 0x90000950};
+constexpr uint32_t k_unaligned[4] = {0xDEC0EDFE, 0, 0, 0x20000951};
+static_assert(StorageMarkAddress(k_real) == 0x20000950, "adresse lue dans l'en-tete");
+static_assert(StorageMarkAddress(k_noHeader) == 0 && StorageMarkAddress(k_flashAddress) == 0
+           && StorageMarkAddress(k_unaligned) == 0, "en-tete refuse");
+}
+
 /* Barre de progression : pixels remplis pour done octets sur total.
  * total nul : pas de barre. done est borné à total. Calcul en Ko et sur
  * 32 bits (pas de division 64 bits dans le code copié en RAM) : la barre

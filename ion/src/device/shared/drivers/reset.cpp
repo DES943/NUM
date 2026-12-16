@@ -4,6 +4,7 @@
 #include <drivers/board.h>
 #include <drivers/external_flash.h>
 #include "slot_a_request.h"
+#include "../usb/dfu_guard.h"
 
 namespace Ion {
 namespace Device {
@@ -26,6 +27,12 @@ void coreToSlotA() {
 #if NUM_DFU_SLOT_A_ONLY // MODEL=bootloader : NUM dans le slot A
   if (SlotARequest::BootloaderReadsIt()) {
     *reinterpret_cast<volatile uint32_t *>(SlotARequest::k_address) = SlotARequest::k_magic;
+    /* Reset voulu : le bootloader ne doit pas prendre le stockage resté en
+     * RAM pour un plantage (écran « crash détecté », touche attendue). */
+    uint32_t storageMark = USB::DFUGuard::StorageMarkAddress(reinterpret_cast<const uint32_t *>(USB::DFUGuard::k_slotAStart + USB::DFUGuard::k_userlandHeaderOffset));
+    if (storageMark != 0) {
+      *reinterpret_cast<volatile uint32_t *>(storageMark) = 0;
+    }
     // Le reset oublie le cache de données : le mot doit être en RAM avant
     Ion::Device::Cache::cleanDCache();
   }
