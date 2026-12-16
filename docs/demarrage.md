@@ -13,6 +13,44 @@ firmware d'un slot), `ion/src/device/shared/usb/` (le DFU de NUM),
 
 Ce qui n'a pas pu être vérifié sans la calculatrice est marqué **à mesurer**.
 
+## 0. Ce qui est en place depuis le 16 décembre 2026
+
+L'étude ci-dessous décrit le bootloader officiel 1.1.4. La calculatrice du
+module A porte depuis le **bootloader de NUM** (1.1.4 « NUM1 »,
+[bootloader-num.md](bootloader-num.md)), installé par la ROM de ST et essayé
+sur la calculatrice. Celle du module B garde le bootloader officiel.
+
+| Geste | Bootloader de NUM | Bootloader officiel |
+|---|---|---|
+| reset seul | **Epsilon (slot B)**, sans menu | menu |
+| **4** tenu + reset | menu (1 = NUM, 3 = Epsilon, 4 = installation) | menu |
+| **6** tenu + reset | ROM de ST (`0483:df11`), par le matériel | pareil |
+| fin de `num flash`, reset demandé par une application externe | **NUM (slot A)**, sans menu ni touche | menu (touche 1) |
+| mode examen actif dans un slot | ce slot, sans menu | pareil |
+
+Séquence du bootloader de NUM, dans l'ordre : touche 6 (ROM de ST, avant tout
+le reste), lecture puis effacement de la demande « slot A » en RAM, modes
+examen des deux slots, stockage resté en RAM (écran de récupération),
+puis `NUMBoot::Decide` : touche 4 = menu ; demande présente et slot A
+valide = slot A ; sinon slot B s'il est valide ; sinon menu. Le démarrage
+automatique passe par `Boot::bootSlot`, comme le menu : mêmes verrous de la
+flash interne et de l'autre slot.
+
+Côté NUM, la demande (`0x4E554D41` en `0x2003FFFC`) n'est posée que si le
+bootloader porte la marque `0x4E554D31` en `0x0800FFC8`, et seulement avant
+un reset voulu par NUM. Un plantage, le bouton reset ou un câble retiré
+pendant une écriture mènent donc à Epsilon : pour revenir dans NUM, **4 +
+reset, puis 1**.
+
+Secours, du plus simple au plus lourd :
+
+1. NUM ne démarre plus : 4 + reset, puis 4 et 1 (DFU des slots), et
+   `num flash` ou webDFU sur le slot A.
+2. Le menu ne s'affiche plus : 6 + reset (ROM de ST), puis remise du
+   bootloader officiel sauvegardé :
+   `./tools/bootloader-num/restaurer.sh ~/NUM-sauvegardes/bootloader/bootloader-20261216-212408-rom-a1edfd6383da.bin --pi UTILISATEUR@MODULE`
+   (phrase `RESTAURER`). Ce chemin a tourné en vrai le 16 décembre 2026.
+
 ## 1. Carte mémoire
 
 ### Flash interne (STM32F730V8, 64 Ko) : le bootloader
@@ -143,10 +181,17 @@ antérieures). Le DFU de NUM construit pour le bootloader
   refusé, erreur DFU sinon (`dfu_guard.h`, pur, testé dans
   `ion/test/dfu_guard.cpp`). La lecture reste libre : c'est elle qui sert à
   `num flash --etat` ;
-- **relancé à chaud** : `:leave` à `0x90000000` avec un slot A valide
-  (`BootableSlot`) fait ce que fait `Slot::boot()` du bootloader
-  (`Device::warmBootSlotA`) ; toute autre adresse, ou un slot A invalide,
-  donne un reset du cœur, donc le menu. Plus de saut dans le vide ;
+- **terminé par un vrai reset** : `:leave` à `0x90000000` avec un slot A
+  valide (`BootableSlot`) pose le mot « mise à jour terminée », efface la
+  marque du stockage en RAM, pose la demande « slot A » si le bootloader de
+  NUM est là, puis fait un reset du cœur ; toute autre adresse, ou un slot A
+  invalide, donne un reset sans demande. Plus de saut dans le vide. Le
+  démarrage à chaud prévu au départ (saut dans le slot A sans reset) a été
+  retiré sans avoir jamais tourné sur une calculatrice ;
+- **fin du DFU** : un DNLOAD sans données n'est jamais lu comme une commande
+  DfuSe. Avant, la fin envoyée par `num flash` (`wValue` 0) était prise pour
+  une commande d'adresse et la calculatrice restait en DFU jusqu'au bouton
+  reset ;
 - **relu sans cache** : le cache de données est vidé avant une lecture qui
   suit une écriture, sinon la relecture comparerait d'anciennes données ;
 - **bavard** : avec une taille annoncée par le module, il dessine la barre
@@ -161,6 +206,12 @@ sommet de la pile, que `start()` ne remet pas à zéro) ;
 `Ion::USB::takeUpdateBootFlag()` le lit et l'efface, et `AppsContainer`
 ouvre alors le Labo sur « Mise à jour terminée ». Le code DFU occupe 11 Ko
 au lieu de 9 en haut de la pile (`dfu.ld`).
+
+Un reset garde la RAM : le bootloader (officiel ou de NUM) qui retrouve
+`0xEE0BDDBA` à l'adresse du stockage annoncée par le slot affiche « crash
+détecté », attend une touche et recopie l'ancien stockage dans le slot
+démarré. Avant un reset voulu, NUM efface donc ce mot à l'adresse lue dans
+l'en-tête du slot A (`DFUGuard::StorageMarkAddress`).
 
 ## 4. Mode examen
 
@@ -188,16 +239,17 @@ prévu par le bootloader, **(3)** seulement en le modifiant.
 | 5 | Flash du slot A depuis le Pi, puis redémarrage sur A | **(1)** | moyenne |
 | 6 | Menu « Mise à jour » dans le Labo | **(1)** | moyenne |
 
-État : les objectifs 1 (par 1a), 5 et 6 sont codés (phase 2, `docs/pi.md`
-§12) ; à essayer sur la calculatrice après un premier flash à la main de
-l'image qui les contient. Les objectifs 2 et 4 attendent un GO écrit.
+État au 16 décembre 2026 : les six objectifs sont atteints et essayés sur la
+calculatrice du module A, l'objectif 1 par 1c (demande en RAM) et non par
+1a. Voir la section 0.
 
 ### Objectif 1 — redémarrer sur le slot A sans menu
 
 Il n'existe **aucun réglage** pour cela dans le bootloader (pas de (2)) : ni
 registre de sauvegarde, ni mot en RAM, ni option. Trois mécanismes possibles.
 
-**a. Redémarrage à chaud, sans le bootloader — retenu.** Le code DFU en RAM
+**a. Redémarrage à chaud, sans le bootloader — codé puis retiré, jamais
+exécuté sur une calculatrice.** Le code DFU en RAM
 (ou NUM lui-même) fait ce que fait `Slot::boot()` : il vérifie le magique
 `0xDEC00DF0` en `0x90000008`, lit la pile et `start()` en `0x90000020`, coupe
 les interruptions et les périphériques, puis saute. L'état de la machine est
@@ -220,7 +272,7 @@ récupération par 6 + reset ; de plus `examFetch15` du bootloader, quand le
 tampon est épuisé, appelle `EraseSector` avec une adresse à la place d'un
 numéro de secteur, ce qui peut effacer un bloc ailleurs dans la flash.
 
-**c. Demande en RAM lue par le bootloader — (3).** Même schéma que
+**c. Demande en RAM lue par le bootloader — (3), en place.** Même schéma que
 `STBootloaderRequest` : NUM écrit un mot magique en RAM, fait un reset du
 cœur, et le bootloader modifié démarre A. Propre, vrai reset, mais demande de
 remplacer le bootloader.
@@ -258,7 +310,7 @@ image` sur le DFU de NUM. Ce qui manque, et qui est du code NUM ou Pi :
    de Labo > Outils > Flash à la main) ;
 2. un filtre logiciel dans le DFU de NUM : écriture et effacement seulement
    dans `0x90000000`–`0x903FFFFF`, effacement total refusé ;
-3. le redémarrage à chaud de l'objectif 1a à la fin ;
+3. le redémarrage à la fin (objectif 1c : demande en RAM, puis reset) ;
 4. côté Pi : contrôles avant (taille, en-têtes « NUM », mode examen du slot
    B, verrous), relecture après, journal.
 
@@ -370,8 +422,11 @@ la modifie pas). Aucun code de NumBlocks (GPL-3) n'est repris.
    `num flash --etat` lit les octets d'option et sauvegarde le bootloader.
 2. **Mesurer** `OPTCR1` et `OPTCR` sur les deux calculatrices : Labo >
    Outils > Flash, puis `num flash --etat --sauver-bootloader` sur le Pi.
-3. **Bootloader** (phase 3, sur GO écrit, seulement si le secours matériel est
-   confirmé) : objectifs 2 et 4, et le vrai reset de l'objectif 1c. Préparé
-   dans la branche locale `bootloader-num`, à partir des sources 1.1.4.
-   Préparation, scripts et procédure : [bootloader-num.md](bootloader-num.md).
-4. Tant que le GO n'est pas donné : reset → menu → 1 ou 3, comme aujourd'hui.
+3. **Bootloader** (phase 3, faite le 16 décembre 2026 sur la calculatrice du
+   module A, après un GO écrit) : objectifs 2 et 4, et le vrai reset de
+   l'objectif 1c. Sources, scripts et procédure dans `tools/bootloader-num/`
+   et [bootloader-num.md](bootloader-num.md) ; étiquette git
+   `bootloader-num-v1`.
+4. Une calculatrice restée au bootloader officiel (module B) : reset → menu
+   → 1 ou 3. Y installer le bootloader de NUM demande les mêmes mesures, les
+   mêmes sauvegardes et un GO écrit propre à cette calculatrice.

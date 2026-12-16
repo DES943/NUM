@@ -721,12 +721,16 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 
 ## 5. Sécurité
 
-- **Démarrer, flasher, secourir** (bootloader Upsilon 1.1.4, vérifié sur
-  la calculatrice) :
+- **Démarrer, flasher, secourir** (vérifié sur la calculatrice). Avec le
+  bootloader de NUM (calculatrice du module A depuis le 16 décembre 2026) :
+  reset seul démarre Epsilon, **4 tenu + reset** donne le menu, et NUM
+  redémarre seul après une mise à jour. Avec le bootloader Upsilon 1.1.4
+  officiel, tout reset donne le menu.
 
 | Geste | Résultat |
 |---|---|
-| reset (bouton au dos) | menu du bootloader |
+| reset (bouton au dos) | bootloader de NUM : Epsilon (slot B) ; officiel : menu du bootloader |
+| 4 tenu + reset | menu du bootloader |
 | menu, puis 1 | NUM (slot A) |
 | menu, puis 3 | Epsilon (slot B, examens) |
 | menu, puis 4, puis 1 | mode flash des slots (Flash Slots), quand NUM ne démarre plus |
@@ -737,7 +741,7 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
   **Jamais 4 puis 2** (Flash Bootloader) : le mode de secours dépend du
   bootloader.
 - **Flasher seulement le slot A** : Labo > Outils > Flash (ou, si NUM ne
-  démarre plus, reset, 4, 1 dans le menu du bootloader), brancher, puis le
+  démarre plus, 4 tenu + reset, puis 4 et 1 dans le menu du bootloader), brancher, puis le
   webDFU de TI-Planet dans Chrome ou Edge, à l'adresse 0x90000000, avec le
   fichier `builds/device/slotA/epsilon.A.bin`. Brancher un PC n'ouvre plus
   ce mode tout seul : la calculatrice charge et continue.

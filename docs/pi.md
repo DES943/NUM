@@ -672,8 +672,8 @@ marquée `bug`.
    demande par la liaison (service « Mise à jour », port 25) et la
    calculatrice y passe seule. Sinon la commande explique quoi faire et
    attend 2 minutes : ouvrir le Labo, ou Labo > Outils > Flash, ou, si NUM
-   ne démarre plus, bouton reset puis **4** et **1** dans le menu du
-   bootloader.
+   ne démarre plus, **4** tenu + reset (menu du bootloader), puis **4** et
+   **1**.
 4. **Contrôles sur la calculatrice** (lectures DFU) : en-têtes des deux
    slots, mode examen de chacun, lu comme le lit le bootloader. Mode examen
    actif : refus, rien n'est écrit.
@@ -682,11 +682,13 @@ marquée `bug`.
    relecture).
 6. **Relecture** complète du slot et comparaison octet par octet ; un
    nouvel essai en cas d'écart, puis échec.
-7. **Redémarrage** : le DFU de NUM relance le slot A à chaud, sans passer par
-   le menu du bootloader, et NUM rouvre le Labo sur « Mise à jour
-   terminée ». Avec le DFU d'un NUM plus ancien ou celui du bootloader, la
-   commande fait un reset et affiche « Choisis le slot A sur la calculatrice
-   (touche 1), puis ouvre le Labo ».
+7. **Redémarrage** : le DFU de NUM fait un vrai reset. Avec le bootloader de
+   NUM (`docs/bootloader-num.md`), il laisse une demande en RAM et le
+   bootloader redémarre NUM seul, sans menu ni touche (une seconde mesurée
+   sur la calculatrice du module A) ; NUM rouvre le Labo sur « Mise à jour
+   terminée ». Avec le bootloader officiel, son menu s'affiche : touche
+   **1**. Avec le DFU du bootloader, la commande fait un reset et affiche
+   « Choisis le slot A sur la calculatrice (touche 1), puis ouvre le Labo ».
 8. **Vérification** : le module attend 2 minutes que NUM réponde en USB et
    compare sa version et son commit à ceux de l'image.
 
@@ -729,7 +731,7 @@ Aucune option ne les lève.
   est dans `~/NUM-firmware/dernier-flash.log`.
 
 Quand NUM ne tourne pas et que le mode mise à jour vient du **bootloader**
-(reset, 4, 1), les deux slots sont déverrouillés par le bootloader : seule
+(4 + reset, puis 4 et 1), les deux slots sont déverrouillés par le bootloader : seule
 l'adresse fixe de `num flash` protège alors le slot B.
 
 ### 12.4 Depuis la calculatrice : Labo > Outils > Mise à jour
@@ -779,6 +781,15 @@ mode examen et l'écran de fin.
 - La première fois, l'image qui apporte ces fonctions se flashe à la main
   (webDFU depuis Windows) : un NUM plus ancien ne connaît pas le service
   Mise à jour, et son DFU ne sait pas relancer le slot A.
+- Un NUM d'avant le 16 décembre 2026 (images jusqu'à `2fd7319`) avec un
+  pi-sim de la même époque ne quitte pas le DFU à la fin du flash : l'écran
+  reste sur le mode mise à jour alors que l'image est écrite et relue.
+  Bouton reset, puis démarrer NUM (4 + reset et 1 avec le bootloader de
+  NUM, 1 au menu avec le bootloader officiel). Un écran « crash détecté »
+  du bootloader peut suivre ce premier reset : OK. Les flashs suivants
+  n'ont plus ce défaut.
+- Avec le bootloader de NUM, **le bouton reset démarre Epsilon** (slot B),
+  pas le menu : 4 tenu + reset pour le menu, puis 1 pour NUM.
 
 ### 12.6 Secours
 
@@ -788,24 +799,31 @@ mode mise à jour** : relancer la même commande `num flash`.
 **NUM ne démarre plus (écran figé ou noir après la mise à jour)** : le slot
 B et le bootloader sont intacts.
 
-1. Bouton **reset** (au dos) : le menu du bootloader s'affiche.
+1. Tenir **4** et appuyer sur **reset** (au dos) : le menu du bootloader
+   s'affiche. Avec le bootloader officiel, reset seul suffit.
 2. Touche **4** (installation), puis **1** (mode flash des slots).
 3. Au choix : `num flash IMAGE` depuis le Pi, avec une image qui marchait
    (les précédentes restent dans `~/NUM-firmware/`) ; ou, depuis Windows,
    webDFU de TI-Planet dans Chrome ou Edge, `epsilon.A.bin` dans le **slot
    A** uniquement.
-4. Reset, puis **1** pour démarrer NUM.
+4. NUM redémarre seul après un `num flash` ; sinon 4 + reset, puis **1**.
 
-Pour un examen, rien de tout cela n'est nécessaire : reset, puis **3**
-démarre Epsilon (slot B).
+Pour un examen, rien de tout cela n'est nécessaire : reset seul démarre
+Epsilon (slot B) avec le bootloader de NUM ; reset, puis **3**, avec le
+bootloader officiel.
 
 **Le menu du bootloader lui-même ne s'affiche plus** (cas qui ne peut pas
 venir de `num flash`, qui n'écrit jamais la flash interne) : tenir **6**,
 appuyer sur **reset**, relâcher. La calculatrice démarre la ROM de ST
-(`0483:df11`, écran noir). Depuis Windows, dans Chrome ou Edge, ouvrir le
-webDFU de TI-Planet en mode récupération : il charge son outil en RAM, qui
-permet de réinstaller le bootloader Upsilon ; reflasher ensuite le slot A
-comme ci-dessus. Attention : **6 + reset ne permet pas, seul, d'écrire le
+(`0483:df11`, écran noir). Calculatrice du module A (bootloader de NUM) :
+depuis le Mac, `./tools/bootloader-num/restaurer.sh
+~/NUM-sauvegardes/bootloader/bootloader-20261216-212408-rom-a1edfd6383da.bin
+--pi UTILISATEUR@MODULE` remet le bootloader officiel sauvegardé (phrase
+`RESTAURER`) ; `installer.sh` remet celui de NUM
+(`docs/bootloader-num.md`). Sinon, depuis Windows, dans Chrome ou Edge,
+ouvrir le webDFU de TI-Planet en mode récupération : il charge son outil en
+RAM, qui permet de réinstaller le bootloader Upsilon. Le slot A n'est pas
+touché par ces opérations. Attention : **6 + reset ne permet pas, seul, d'écrire le
 slot A** ; la ROM de ST ne connaît que la flash interne
 (`docs/demarrage.md` §6). `num flash` le dit s'il trouve la calculatrice
 dans ce mode.

@@ -361,8 +361,30 @@ la flash interne** (demarrage.md §6).
 | Le Pi ou le Mac manque au moment de restaurer | la calculatrice attend dans la ROM, sans limite | Windows : `dfu-util` ou TI-Planet |
 
 Ce déroulé est un raisonnement sur le code et la documentation de ST et de
-NumWorks : **aucune de ces pannes n'a été provoquée**, et aucun script
-d'écriture n'a été lancé.
+NumWorks : aucune de ces pannes n'a été provoquée exprès. La ligne
+« relecture différente » s'est produite une fois, le 16 décembre 2026, et
+s'est déroulée comme écrit.
+
+### Résultat du 16 décembre 2026 (calculatrice du module A)
+
+Second essai, fichier complété à 64 Ko : relecture identique, deux fois
+(sha256 des 65 484 octets `11c45ded…25d4b75f`, 52 octets `FF` ensuite ;
+64 Ko entiers : `78b138fa…64b3a486`). Octets d'option inchangés, aucun n'a
+été écrit.
+
+| Essai | Résultat |
+|---|---|
+| reset seul | Epsilon (slot B), sans menu |
+| 4 + reset | menu, « NUM1 » dans la version ; 1 → NUM |
+| 6 + reset | ROM de ST vue par le module (`0483:df11`), flash et octets d'option relus identiques ; reset → Epsilon |
+| `num flash` | NUM `3fe38f4` répond une seconde après la fin du DFU, sans touche, version vérifiée |
+| mode examen activé dans Epsilon, reset | Epsilon en mode examen ; désactivé, reset : Epsilon |
+| restauration | faite en vrai lors du premier essai (sauvegarde remise et relue) |
+
+Trois défauts de NUM et du module, sans rapport avec le bootloader, ont été
+trouvés et corrigés pendant l'essai de `num flash` : fin du DFU lue comme
+une commande d'adresse, démarrage à chaud retiré, écran « crash détecté »
+après un reset voulu (`docs/demarrage.md` §3).
 
 ## 7. Ce qui n'est pas vérifié
 
