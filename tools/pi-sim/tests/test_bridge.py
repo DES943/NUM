@@ -35,6 +35,7 @@ class Module:
         self.relay.inner = TcpServerLink(self.relay, "127.0.0.1", 0, log=log)
         self.calc = FakeCalculator(port=self.relay.inner.address[1], log=lambda m: log(f"calc {name}: {m}"))
         self.calc.connect()
+        self.relay.extra_pump = self.calc.poll      # envoi bloquant d'un script (réception en arrière-plan)
 
     def pump(self):
         self.relay.poll()
@@ -366,3 +367,108 @@ def test_crossed_bridges_settle_on_a_single_one(pair):
     finally:
         bridge_a.close()
         bridge_b.close()
+
+
+# --- Réception en arrière-plan (point 8, capacités 8 et 9) ---
+
+def _enter_labo(module, inbox=True):
+    """La calculatrice quitte Discussion pour le Labo (avec la boîte de
+    réception, ou sans : firmware d'avant)."""
+    from pisim.session import CAP_INBOX_CHAT, CAP_INBOX_FILES
+    hello = module.calc.session.local_hello
+    hello.name = "NUM Labo"
+    if inbox:
+        hello.capabilities |= CAP_INBOX_CHAT | CAP_INBOX_FILES
+    module.calc._drop()
+
+
+def _back_to_discussion(pair, module):
+    from pisim.session import CAP_INBOX_CHAT, CAP_INBOX_FILES
+    hello = module.calc.session.local_hello
+    hello.name = "NUM"
+    hello.capabilities &= ~(CAP_INBOX_CHAT | CAP_INBOX_FILES)
+    module.calc._drop()
+    pair.until(lambda: not module.relay.calc_up)
+    module.calc.connect()
+
+
+def test_guest_calculator_in_labo_receives_messages_and_files(pair):
+    """B (pont) est dans le Labo : le message et le script de A lui sont
+    remis tout de suite par son propre Pi, avec la notification ; rien
+    n'est remis une seconde fois à l'ouverture de Discussion."""
+    from pisim.presence import N_MESSAGE
+    _link_with_code(pair)
+    _enter_labo(pair.b)
+    pair.until(lambda: not pair.b.relay.calc_up)
+    pair.b.calc.connect()
+    pair.until(lambda: pair.b.relay.calc_up and not pair.bridge.local.ready and pair.b.session.connected)
+    assert pair.a.calc.session.send_chat("Coucou B")
+    pair.until(lambda: "Coucou B" in pair.b.calc.chat)
+    pair.until(lambda: any(n[0] == N_MESSAGE and "Coucou B" in n[1] for n in pair.b.calc.session.notices))
+    script = b"print('au Labo')\n" * 50
+    pair.a.calc.files.files["labo.py"] = script
+    assert pair.a.calc.session.send_chat("/envoyer labo.py")
+    pair.until(lambda: pair.b.calc.files.files.get("labo.py") == script)
+    assert not pair.bridge.mailbox and not pair.bridge.pending_files
+    _back_to_discussion(pair, pair.b)
+    pair.until(lambda: pair.bridge.local.ready)
+    assert pair.a.calc.session.send_chat("suite")
+    pair.until(lambda: "suite" in pair.b.calc.chat)
+    assert pair.b.calc.chat.count("Coucou B") == 1
+
+
+def test_host_calculator_in_labo_receives_through_its_pi(pair):
+    """A (hôte, sans pont) est dans le Labo : le pont de B passe le message
+    et le script au Pi A (REC_INBOX), qui les remet à sa calculatrice et
+    accuse réception ; rien n'est remis deux fois."""
+    _link_with_code(pair)
+    _enter_labo(pair.a)
+    pair.until(lambda: not pair.a.relay.calc_up)
+    pair.a.calc.connect()
+    pair.until(lambda: pair.a.relay.calc_up and not pair.bridge.remote.ready and pair.a.session.connected)
+    assert pair.b.calc.session.send_chat("Tu es au Labo ?")
+    pair.until(lambda: "Tu es au Labo ?" in pair.a.calc.chat)
+    pair.until(lambda: not pair.bridge.outbox[id(pair.bridge.remote)])
+    script = b"x = 1\n" * 200
+    pair.b.calc.files.files["vers_a.py"] = script
+    assert pair.b.calc.session.send_chat("/envoyer vers_a.py")
+    pair.until(lambda: pair.a.calc.files.files.get("vers_a.py") == script)
+    pair.until(lambda: not pair.bridge.pending_files)
+    _back_to_discussion(pair, pair.a)
+    pair.until(lambda: pair.bridge.remote.ready)
+    assert pair.b.calc.session.send_chat("re")
+    pair.until(lambda: "re" in pair.a.calc.chat)
+    assert pair.a.calc.chat.count("Tu es au Labo ?") == 1
+
+
+def test_old_firmware_or_old_pi_keeps_messages_for_discussion(pair, monkeypatch):
+    """Compatibilité : un Labo sans la boîte (firmware d'avant) ne reçoit
+    rien en arrière-plan ; un Pi hôte d'avant ignore REC_INBOX (le pont
+    abandonne après 3 essais sans réponse). Le message attend Discussion,
+    comme avant, et arrive une fois."""
+    _link_with_code(pair)
+    _enter_labo(pair.b, inbox=False)
+    pair.until(lambda: not pair.b.relay.calc_up)
+    pair.b.calc.connect()
+    pair.until(lambda: pair.b.relay.calc_up and pair.b.session.connected)
+    assert pair.a.calc.session.send_chat("attends")
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:
+        pair.pump()
+    assert "attends" not in pair.b.calc.chat and pair.bridge.mailbox
+    _back_to_discussion(pair, pair.b)
+    pair.until(lambda: "attends" in pair.b.calc.chat)
+    assert pair.b.calc.chat.count("attends") == 1
+    # Pi hôte d'avant : REC_INBOX ignoré
+    monkeypatch.setattr(wireless, "INBOX_RETRY_S", 0.1)
+    monkeypatch.setattr(wireless.RelayLink, "_inbox_record", lambda self, peer, data: None)
+    _enter_labo(pair.a)
+    pair.until(lambda: not pair.a.relay.calc_up)
+    pair.a.calc.connect()
+    pair.until(lambda: pair.a.relay.calc_up and not pair.bridge.remote.ready)
+    assert pair.b.calc.session.send_chat("pour plus tard")
+    pair.until(lambda: pair.bridge.inbox_mute)
+    assert "pour plus tard" not in pair.a.calc.chat
+    _back_to_discussion(pair, pair.a)
+    pair.until(lambda: "pour plus tard" in pair.a.calc.chat)
+    assert pair.a.calc.chat.count("pour plus tard") == 1

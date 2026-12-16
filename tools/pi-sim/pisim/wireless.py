@@ -27,9 +27,10 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass
 
-from . import secure
+from . import files, secure
 from .frame import CRC_SIZE, HEADER_SIZE, LARGE_MTU, Channel, Decoder, Frame, Type, encode
-from .session import CAP_MODULE, CAP_NOTIFY, CAP_PAIRING_NOTICE, ROLE_CALCULATOR, Hello
+from .session import (CAP_INBOX_CHAT, CAP_INBOX_FILES, CAP_MODULE, CAP_NOTIFY, CAP_PAIRING_NOTICE, PORT_CHAT,
+                      ROLE_CALCULATOR, Hello)
 
 SERVICE_TYPE = "_numlink._tcp.local."
 DEFAULT_PORT = 5560
@@ -68,6 +69,10 @@ BRIDGE_RETRY_MAX_S = 60.0   # pont Pi ↔ Pi : essais espacés (2, 4, 8… 60 s)
 CROSSED_REASON = "pont croisé : l'autre module tient la liaison"
 WIFI_BACK_S = 20.0          # « auto » replié en Bluetooth : le Wi-Fi est réessayé à cet intervalle
 RETIRE_S = 3.0              # ancienne liaison (Bluetooth) gardée après le passage en Wi-Fi, le temps que le Pi la remplace
+INBOX_RETRY_S = 3.0         # REC_INBOX sans réponse, ou « pas maintenant » : nouvel essai
+INBOX_TRIES = 3             # sans aucune réponse : Pi hôte d'avant, on attend Discussion comme avant
+INBOX_FILE_MAX = 16000      # script envoyé d'un seul enregistrement (secure.MAX_RECORD) ; plus gros : attend
+INBOX_OK, INBOX_LATER, INBOX_REFUSED = 0, 1, 2
 SHORT_LINK_S = 5.0          # liaison fermée par le pair aussi vite : l'essai suivant attend (refus, pont croisé)
 ADVERTISE_RETRY_S = 5.0     # Pi : avahi-publish arrêté, relancé
 # Contre-pression : au-delà de EVENT_QUEUE enregistrements reçus et pas encore
@@ -1006,6 +1011,9 @@ class RelayLink:
         self.relayed_fast = 0
         self.extra = []                     # à fermer avec le relais (ble.BluetoothSwitch)
         self.services = []                  # servis à chaque poll (wifi_service.WirelessService et son pont)
+        self._inbox_jobs = deque()          # REC_INBOX reçus, traités après les événements du pair
+        self._inbox_done = deque(maxlen=64)  # n° déjà remis (accusé perdu : pas de doublon)
+        self.extra_pump = None              # essais (tout dans un fil) : fait avancer la fausse calculatrice
         self.wifi_report = lambda: {}         # REC_WIFI : borne, fixee, bascules (presence.ModuleWatcher)
         # Notifications (NOTIFY) et état du module (MODULE) : envoyés par le
         # relais lui-même, même quand un pair tient la session de la calculatrice
@@ -1225,6 +1233,8 @@ class RelayLink:
                             self._hold_fast(frame, credit=False)
             elif kind == secure.REC_WIFI:
                 peer.send(secure.REC_WIFI, json.dumps(self.wifi_report()).encode("utf-8"))
+            elif kind == secure.REC_INBOX and len(data) >= 5:
+                self._inbox_record(peer, bytes(data))
             elif kind == secure.REC_NOTICE and len(data) >= 2:
                 # Lot 2 : message, fichier ou invitation de l'autre module pendant
                 # que cette calculatrice est ailleurs que dans Discussion
@@ -1237,6 +1247,7 @@ class RelayLink:
             elif kind in (secure.REC_BYE, None):
                 self._detach(f"« {peer.name} » parti" if kind == secure.REC_BYE else f"« {peer.name} » : {data}")
                 return
+        self._run_inbox_jobs()
         self._push_fast()
         self._return_credits()
         if not peer.tick():
@@ -1411,6 +1422,66 @@ class RelayLink:
             self.inner.send(encode(Frame(Channel.CONTROL, Type.PAIRING_NOTICE, payload=notice.payload)))
             notice.retry_at = now + PAIRING_RETRY
 
+    # --- Réception en arrière-plan (point 8) ---
+
+    def inbox(self) -> int:
+        """Capacités CAP_INBOX_… de l'app ouverte sur la calculatrice, quand
+        c'est la session de ce Pi qui la sert (Labo, Vidéo…) ; 0 sinon (app
+        confiée au pair, firmware d'avant, pas de calculatrice)."""
+        hello = self._calc_hello
+        if self._relaying or not self.calc_up or hello is None or not getattr(self.local, "connected", False):
+            return 0
+        return hello.capabilities & (CAP_INBOX_CHAT | CAP_INBOX_FILES)
+
+    def deliver_chat(self, payload: bytes) -> bool:
+        """Message de Discussion pour la calculatrice, rangé par son app
+        (inbox.h) ; False : pas maintenant (il attend Discussion)."""
+        return bool(self.inbox() & CAP_INBOX_CHAT) and self.local.send_normal(PORT_CHAT, bytes(payload))
+
+    def deliver_file(self, name: str, data: bytes) -> bool:
+        """Script pour la calculatrice, par le service fichiers de son app
+        (bloquant : la liaison USB est servie pendant l'envoi)."""
+        if not self.inbox() & CAP_INBOX_FILES or not files.script_name_ok(name):
+            return False
+
+        def pump():
+            self.inner.poll()
+            self.local.tick()
+            if self.extra_pump is not None:
+                self.extra_pump()
+        try:
+            files.FileClient(self.local, pump).send(name, data)
+        except (files.FileError, OSError, TimeoutError) as error:
+            self.log(f"réception en arrière-plan : {name} non remis ({error})")
+            return False
+        self.log(f"réception en arrière-plan : {name} remis ({len(data)} octets)")
+        return True
+
+    def _inbox_record(self, peer, data: bytes) -> None:
+        self._inbox_jobs.append((peer, data))
+
+    def _run_inbox_jobs(self) -> None:
+        """REC_INBOX du pont de l'autre module : remis ici, puis accusé."""
+        while self._inbox_jobs:
+            peer, data = self._inbox_jobs.popleft()
+            number, op, body = data[:4], data[4], data[5:]
+            if number in self._inbox_done:
+                state = INBOX_OK                # déjà remis, l'accusé s'est perdu
+            elif op == 1:
+                state = INBOX_OK if self.deliver_chat(body) else INBOX_LATER
+            elif op == 2 and len(body) >= 1 and len(body) >= 1 + body[0]:
+                name = body[1:1 + body[0]].decode("utf-8", "replace")
+                if not files.script_name_ok(name):
+                    state = INBOX_REFUSED
+                else:
+                    state = INBOX_OK if self.deliver_file(name, body[1 + body[0]:]) else INBOX_LATER
+            else:
+                state = INBOX_REFUSED
+            if state == INBOX_OK:
+                self._inbox_done.append(number)
+            if not peer.closed:
+                peer.send(secure.REC_INBOX_ACK, number + bytes([state]))
+
     @staticmethod
     def _crossed(bridge, incoming) -> bool:
         """bridge (LocalPeer du pont de ce module) et incoming (connexion
@@ -1551,6 +1622,7 @@ class WifiClientLink:
         self._short_lost = False            # liaison fermée vite par le pair : attendre avant le prochain essai
         self._wifi_tried_at = time.monotonic()  # « auto » en Bluetooth : dernier essai du Wi-Fi
         self._retiring = None               # (liaison Bluetooth, fermée à cet instant) après le passage en Wi-Fi
+        self.inbox_acks = deque()           # (n°, état) des REC_INBOX_ACK (pont : réception en arrière-plan)
         self._reopen_at = None
         self.always_active = False
         self.timeouts = 0
@@ -1706,6 +1778,8 @@ class WifiClientLink:
                     self.session.feed_datagram(data)
             elif kind == secure.REC_UDP:
                 connection.start_udp_client()
+            elif kind == secure.REC_INBOX_ACK and len(data) >= 5:
+                self.inbox_acks.append((bytes(data[:4]), data[4]))
             elif kind == secure.REC_WIFI:
                 try:
                     self.wifi_report = json.loads(bytes(data).decode("utf-8"))

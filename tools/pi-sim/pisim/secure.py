@@ -59,6 +59,12 @@ REC_WIFI = 8                # Mac -> Pi : demande vide ; Pi -> Mac : JSON {borne
 # quand sa Discussion (ou Pong) est fermée : genre u8 + texte UTF-8. Un Pi
 # d'avant l'ignore (enregistrement inconnu).
 REC_NOTICE = 9
+# Pont -> Pi hôte : n° u32, op u8 (1 message de Discussion, 2 script : nom u8 +
+# nom + octets), pour sa calculatrice hors de Discussion (réception en
+# arrière-plan) ; réponse REC_INBOX_ACK : n° u32 + état u8 (0 remis, 1 pas
+# maintenant, 2 refusé). Un Pi d'avant ignore les deux.
+REC_INBOX = 10
+REC_INBOX_ACK = 11
 
 MAX_RECORD = 16384
 DMAGIC = b"NWD1"            # datagramme UDP (DatagramCipher)

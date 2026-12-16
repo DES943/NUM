@@ -24,7 +24,8 @@ from collections import deque
 
 from . import files, secure
 from .pong import PADDLE, PORT_GAME, STATE, STATE_SIZE
-from .session import (CAP_CHAT, CAP_FILES, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW, Hello, Session)
+from .session import (CAP_CHAT, CAP_FILES, CAP_INBOX_CHAT, CAP_RELAY, PORT_CHAT, WIRELESS_WINDOW, Hello,
+                      Session)
 
 INVITE_EVERY_S = 60.0      # invitation à Pong : au plus une par minute
 HOST_TIMEOUT = 3.0         # s sans ÉTAT de l'hôte de Pong : l'autre peut mener
@@ -206,6 +207,12 @@ class Bridge:
         # place ; annoncés par une notification sinon. Rien n'est jeté.
         self.outbox = {id(self.local): deque(), id(self.remote): deque()}
         # Notifications pour l'autre calculatrice (à travers son Pi)
+        # Point 8 : réception en arrière-plan chez l'autre module (REC_INBOX)
+        self._inbox_seq = 0
+        self._inbox_wait = None          # (n°, envoyé à, genre, objet) en attente d'accusé
+        self._inbox_retry_at = 0.0
+        self._inbox_silent = 0           # essais de suite sans aucune réponse
+        self._inbox_mute = None          # liaison dont le Pi ignore REC_INBOX (Pi d'avant)
         from .presence import Notifier
         self.remote_notifier = Notifier(clock=clock)
         remote_session.on_notify_ack = self.remote_notifier.acked
@@ -330,16 +337,43 @@ class Bridge:
             hello = side.session.remote_hello
         return side.ready and (hello is None or hello.name == DISCUSSION_NAME)
 
+    def _takes_chat(self, side) -> bool:
+        """La calculatrice de ce côté lit le chat maintenant : Discussion, ou
+        une app relayée avec la boîte de réception (Fichiers, Pong ;
+        inbox.h côté calculatrice)."""
+        if self._discussion_open(side):
+            return True
+        if not side.ready:
+            return False
+        hello = getattr(self.relay, "_calc_hello", None) if side is self.local else side.session.remote_hello
+        return hello is not None and bool(hello.capabilities & CAP_INBOX_CHAT)
+
+    @property
+    def inbox_mute(self) -> bool:
+        """Le Pi de l'autre module ignore REC_INBOX (Pi d'avant)."""
+        return self._inbox_mute is not None and self._inbox_mute is self.remote_link.conn
+
     def _deliver_mailbox(self) -> None:
         """Remise dans l'ordre ; un message ne quitte la file qu'une fois
-        accepté par le canal 2 (fiable : accusé, renvoi, sans doublon)."""
+        accepté par le canal 2 (fiable : accusé, renvoi, sans doublon), ou
+        accusé par le Pi de l'autre module (réception en arrière-plan)."""
         for side in (self.local, self.remote):
             waiting = self.outbox[id(side)]
-            while waiting and self._discussion_open(side):
+            if side is self.remote and self._inbox_wait is not None:
+                continue                     # un envoi REC_INBOX attend son accusé
+            while waiting and self._takes_chat(side):
                 if not side.session.send_normal(PORT_CHAT, waiting[0]):
                     break                    # file pleine : au prochain tour
                 waiting.popleft()
                 self.forwarded["chat"] += 1
+        # Calculatrice de ce Pi hors des apps relayées (Labo, Vidéo…) : son
+        # Pi la sert lui-même, si son app a la boîte de réception
+        deliver = getattr(self.relay, "deliver_chat", None)
+        local = self.outbox[id(self.local)]
+        while local and not self.local.ready and deliver is not None and deliver(local[0]):
+            local.popleft()
+            self.forwarded["chat"] += 1
+        self._remote_inbox()
         if self.remote.ready:
             payload = self.remote_notifier.due()
             if payload is not None:
@@ -353,6 +387,69 @@ class Bridge:
                 if self.remote_link.conn.send(secure.REC_NOTICE, payload[4:]):
                     self.remote_notifier.acked(payload[:4])
         self._send_pending_files()
+
+    def _remote_inbox(self) -> None:
+        """Calculatrice de l'autre module hors des apps relayées : le message
+        en tête (puis un script en attente) part à son Pi (REC_INBOX), qui
+        le lui remet s'il peut ; retiré d'ici à l'accusé « remis »."""
+        from . import wireless
+        conn = self.remote_link.conn
+        now = self._clock()
+        acks = self.remote_link.inbox_acks if hasattr(self.remote_link, "inbox_acks") else ()
+        while acks:
+            number, state = acks.popleft()
+            wait = self._inbox_wait
+            if wait is None or number != wait[0]:
+                continue
+            self._inbox_wait, self._inbox_silent = None, 0
+            if state == wireless.INBOX_OK:
+                self._inbox_delivered(wait[2], wait[3])
+            else:
+                self._inbox_retry_at = now + wireless.INBOX_RETRY_S
+        if conn is None or self.remote.ready:
+            if self._inbox_wait is not None and now - self._inbox_wait[1] >= wireless.INBOX_RETRY_S:
+                self._inbox_wait = None      # l'autre calculatrice est revenue : chemin habituel
+            return
+        if self._inbox_wait is not None:
+            if now - self._inbox_wait[1] < wireless.INBOX_RETRY_S:
+                return
+            self._inbox_wait = None
+            self._inbox_silent += 1
+            if self._inbox_silent >= wireless.INBOX_TRIES:
+                self._inbox_mute = conn
+                self._log("pont : le Pi de l'autre module ne reçoit pas en arrière-plan (pi-sim d'avant) ; "
+                          "les messages attendent Discussion")
+        if self.inbox_mute or now < self._inbox_retry_at:
+            return
+        waiting = self.outbox[id(self.remote)]
+        if waiting:
+            kind, item, body = "chat", waiting[0], bytes([1]) + waiting[0]
+        else:
+            item = next((f for f in self.pending_files if f[0] is self.remote
+                         and len(f[2]) <= wireless.INBOX_FILE_MAX), None)
+            if item is None:
+                return
+            name = item[1].encode("utf-8")[:255]
+            kind, body = "file", bytes([2, len(name)]) + name + item[2]
+        from . import secure
+        self._inbox_seq = (self._inbox_seq + 1) & 0xFFFFFFFF
+        number = self._inbox_seq.to_bytes(4, "little")
+        if conn.send(secure.REC_INBOX, number + body):
+            self._inbox_wait = (number, now, kind, item)
+
+    def _inbox_delivered(self, kind, item) -> None:
+        if kind == "chat":
+            waiting = self.outbox[id(self.remote)]
+            if waiting and waiting[0] is item:
+                waiting.popleft()
+                self.forwarded["chat"] += 1
+            return
+        if item in self.pending_files:
+            self.pending_files.remove(item)
+            self.transfers += 1
+            if self.local.ready:
+                self.local.session.send_chat((f"[module] {item[1]} remis à l'autre calculatrice "
+                                              f"({len(item[2])} octets)")[:CHAT_MAX])
 
     def _announce(self, side, text: str) -> None:
         """Message arrivé pour une calculatrice où Discussion est fermée."""
@@ -421,6 +518,20 @@ class Bridge:
             return
         target, name, data = self.pending_files[0]
         if not target.ready:
+            # Point 8 : calculatrice de ce Pi dans une app avec la boîte (Labo) :
+            # son Pi la sert ; celle de l'autre module passe par _remote_inbox
+            deliver = getattr(self.relay, "deliver_file", None)
+            if target is self.local and deliver is not None and self.relay.inbox():
+                self._busy = True
+                try:
+                    if deliver(name, data):
+                        self.pending_files.popleft()
+                        self.transfers += 1
+                        if self.remote.ready:
+                            self.remote.session.send_chat((f"[module] {name} remis à l'autre calculatrice "
+                                                           f"({len(data)} octets)")[:CHAT_MAX])
+                finally:
+                    self._busy = False
             return
         self.pending_files.popleft()
         self._busy = True
@@ -462,10 +573,10 @@ class Bridge:
             finally:
                 self._busy = False
             self.pending_files.append((target, name, data))
-            say(source, f"{name} partira quand l'autre calculatrice ouvrira Discussion ou Fichiers")
+            say(source, f"{name} partira dès que l'autre calculatrice pourra le recevoir")
             from .presence import N_MESSAGE
             sender = self.peer_name if target is self.local else self.store.name
-            text = f"{sender or 'Module'} vous envoie {name} : ouvrez Discussion"
+            text = f"{sender or 'Module'} vous envoie {name}"
             if target is self.local:
                 notify = getattr(self.relay, "notify", None)
                 if notify is not None:

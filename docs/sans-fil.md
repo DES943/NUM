@@ -698,6 +698,23 @@ calculatrice A ─USB─ Pi A (relais habituel) ══Wi-Fi ou BLE══ Pi B (p
   NOM.py ») et pour l'invitation à Pong (au plus une par minute, dans les
   deux sens). Un Pi d'avant ignore `REC_NOTICE` : les deux modules
   doivent être à jour.
+- **Réception en arrière-plan** (point 8) : une app NUM qui l'annonce dans
+  son HELLO (capacités 8 chat et 9 fichiers, `apps/shared/link/inbox.h` :
+  Labo chat + fichiers, Fichiers chat + fichiers, Vidéo, Pong, Sans-fil,
+  Jeux du Pi chat) reçoit tout de suite messages et scripts : sa session
+  range le chat dans l'historique de Discussion (même correspondant), son
+  FileService écrit le script ; la notification part comme avant. Côté
+  pont (B), le relais de B les remet lui-même (`RelayLink.deliver_chat`,
+  `deliver_file`) ; côté hôte (A), le pont envoie `REC_INBOX` (10 : n° u32,
+  op u8 : 1 message, 2 script nom u8 + nom + octets, ≤ 16 000 octets) et
+  le relais de A répond `REC_INBOX_ACK` (11 : n° u32 + état : 0 remis,
+  1 pas maintenant, 2 refusé) ; le message ne quitte le pont qu'à
+  l'accusé « remis » (n° déjà remis : pas de doublon). Les apps relayées
+  avec la boîte (Fichiers, Pong) reçoivent le chat directement du pont.
+  Compatibilité : firmware d'avant (pas de capacité 8) ou Pi hôte d'avant
+  (aucun accusé après 3 essais, `inbox_mute`) : le message attend
+  Discussion, comme avant. Un script de plus de 16 000 octets pour A
+  attend aussi Discussion ou Fichiers.
 - **Appairage** : le code à 4 chiffres est tiré au hasard par le Pi A et
   affiché sur la calculatrice A (avis d'appairage, dans Discussion ou
   Sans-fil) ; on le tape sur la calculatrice B (Labo > Sans-fil > Modules
