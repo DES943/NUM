@@ -1789,32 +1789,37 @@ session est celle du Labo (HELLO « NUM Labo »), ouverte tant que son menu
 est à l'écran. Calculatrice : `apps/labo/update.h` (pur, testé dans
 `apps/labo/test/update.cpp`) ; module : `pisim/maj.py`. Les entiers sont
 petit-boutistes, les textes en UTF-8 terminés par `00`. Un message fait au
-plus 160 octets.
+plus 254 octets (256 côté calculatrice).
 
 Calculatrice → module :
 
 | Code | Message | Contenu |
 |---|---|---|
-| `0x01` | LISTE | rien. Envoyée à l'ouverture de l'écran, une fois la session établie |
+| `0x01` | LISTE | version `00`, commit `00` de NUM installé (rien chez un Labo d'avant les notes). Envoyée à l'ouverture de l'écran, une fois la session établie ; le module note la version dans `~/NUM-firmware/installee.json` |
 | `0x02` | INSTALLER | nom du fichier (≤ 39 octets) + `00` |
 | `0x03` | ÉTAT | drapeaux u8 (bit 0 : mode examen actif dans le slot B ; bit 1 : NUM vient de démarrer après une mise à jour), version `00` (« 1.0.0 »), commit `00` |
 | `0x04` | PRÊT | code u8 : `0` la calculatrice passe en DFU, `1` refus (mode examen), `2` occupée |
+| `0x05` | NOTER | nom du fichier `00`, statut u8 (`1` stable, `2` test, `3` bug, `4` obsolète), note `00` (≤ 60 caractères). Le module écrit `IMAGE.json` et renvoie la liste (ou RÉSULTAT `1`) |
 
 Module → calculatrice :
 
 | Code | Message | Contenu |
 |---|---|---|
-| `0x81` | IMAGE | rang u8, total u8, drapeaux u8 (bit 0 : image acceptée), taille u32, version `00`, commit `00`, date `00` (« JJ/MM/AAAA HH:MM »), nom `00` |
-| `0x82` | FIN DE LISTE | total u8, drapeaux u8 (bit 0 : `dfu-util` présent sur le module) |
+| `0x81` | IMAGE | rang u8, total u8, drapeaux u8 (bit 0 : image acceptée), taille u32, version `00`, commit `00`, date `00` (« JJ/MM/AAAA HH:MM »), nom `00`, puis statut u8 (`0` aucun, `1` stable, `2` test, `3` bug, `4` obsolète) et note `00` (≤ 96 octets). Un Labo plus ancien ignore ces deux derniers champs |
+| `0x82` | FIN DE LISTE | total u8, drapeaux u8 (bit 0 : `dfu-util` présent sur le module ; bit 1 : le module garde statut et note, NOTER accepté) |
 | `0x83` | RÉSULTAT | code u8, texte `00` (≤ 90 octets). Codes : `0` version vérifiée, `1` image refusée, `2` mode examen, `3` `dfu-util` absent, `4` écriture ou relecture en échec, `5` NUM a redémarré dans une autre version, `6` mise à jour déjà en cours |
 | `0x90` | ÉTAT ? | rien ; la calculatrice répond ÉTAT |
 | `0x91` | FLASH | taille de l'image u32 ; la calculatrice répond PRÊT, puis passe en DFU |
 
 Déroulement :
 
-- **Liste** : LISTE → au plus 4 IMAGE (les plus récentes de
-  `~/NUM-firmware/`), puis FIN DE LISTE. Sans réponse en 4 s, la calculatrice
-  affiche « Le module ne répond pas » (pi-sim d'avant ce service).
+- **Liste** : LISTE → au plus 8 IMAGE de `~/NUM-firmware/` dans l'ordre du
+  Labo (les stables d'abord, la plus récente en tête, puis les autres par
+  date, les obsolètes en dernier), puis FIN DE LISTE. Sans réponse en 4 s, la
+  calculatrice affiche « Le module ne répond pas » (pi-sim d'avant ce
+  service).
+- **Statut et note** : NOTER → le module écrit les notes de l'image, puis
+  renvoie IMAGE… FIN DE LISTE ; la calculatrice garde la même image choisie.
 - **Installation depuis le Labo** : INSTALLER → le module revérifie l'image
   (RÉSULTAT `1`, `3` ou `6` s'il refuse), puis FLASH. La calculatrice relit
   le mode examen du slot B, répond PRÊT, attend que PRÊT soit confirmé

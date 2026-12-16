@@ -425,7 +425,7 @@ def make_service(tmp_path, session=None, tool=True):
 
 
 def test_service_lists_images_most_recent_first(tmp_path):
-    for i in range(6):
+    for i in range(10):
         path = tmp_path / f"image{i}.bin"
         path.write_bytes(make_image(patch=f"{i}{i}{i}{i}{i}{i}{i}".encode()))
         os.utime(path, (1_700_000_000 + i, 1_700_000_000 + i))
@@ -435,12 +435,12 @@ def test_service_lists_images_most_recent_first(tmp_path):
     messages = [data for port, data in session.sent if port == maj.PORT]
     assert [m[0] for m in messages] == [maj.IMAGE] * maj.MAX_IMAGES + [maj.END_OF_LIST]
     first = messages[0]
-    assert first[1] == 0 and first[2] == 6 and first[3] == maj.IMAGE_VALID
+    assert first[1] == 0 and first[2] == 10 and first[3] == maj.IMAGE_VALID
     assert int.from_bytes(first[4:8], "little") == 0x12000
     strings = first[8:].split(b"\0")
-    assert strings[0] == b"1.2.3" and strings[1] == b"5555555" and strings[3] == b"image5.bin"
+    assert strings[0] == b"1.2.3" and strings[1] == b"9999999" and strings[3] == b"image9.bin"
     assert len(strings[2]) == 16                                # « 14/11/2023 22:13 »
-    assert messages[-1] == bytes([maj.END_OF_LIST, 6, maj.LIST_TOOL])
+    assert messages[-1] == bytes([maj.END_OF_LIST, 10, maj.LIST_TOOL | maj.LIST_NOTES])
 
 
 def test_service_install_checks_then_asks_for_dfu(tmp_path):
@@ -590,10 +590,136 @@ def test_messages_match_the_calculator_layout():
     message = maj.image_message(0, 2, entry)
     assert message[:8] == bytes([0x81, 0, 2, 1]) + (1260860).to_bytes(4, "little")
     assert message[8:].split(b"\0")[:2] == [b"1.0.0", b"5692c7b"]
-    assert message.endswith(b"epsilon.A.bin\0")
+    assert message.endswith(b"epsilon.A.bin\0" + bytes([0]) + b"\0")     # sans notes : statut 0, note vide
+    noted = flash.Entry(entry.path, entry.name, entry.size, 0, entry.info, "", "bug", "écran figé")
+    assert maj.image_message(0, 2, noted).endswith(b"epsilon.A.bin\0" + bytes([3]) + "écran figé".encode() + b"\0")
     assert maj.flash_message(0x133D3C) == bytes([0x91, 0x3C, 0x3D, 0x13, 0x00])
     assert maj.result_message(3, "dfu-util") == bytes([0x83, 3]) + b"dfu-util\0"
     # Texte long : coupé sans casser un caractère
     long = maj.result_message(4, "é" * 200)
     assert len(long) <= 2 + maj.TEXT_MAX + 1 and long.endswith(b"\0")
     long[2:-1].decode("utf-8")
+
+
+# ---------- Notes des images ----------
+
+def _images(tmp_path, specs):
+    """specs : (nom, commit, âge en secondes, statut ou None)."""
+    now = 1_800_000_000
+    for name, patch, age, status in specs:
+        path = tmp_path / name
+        path.write_bytes(make_image(patch=patch.encode()))
+        os.utime(path, (now - age, now - age))
+        if status:
+            flash.write_notes(path, status, f"note {name}")
+
+
+def test_notes_round_trip(tmp_path):
+    image = tmp_path / "epsilon.A-abc1234.bin"
+    image.write_bytes(make_image())
+    assert flash.read_notes(image) == {}
+    record = flash.write_notes(image, "obsolète", "  vieille   version  ", "abc1234")
+    assert record["statut"] == "obsolete" and record["note"] == "vieille version"
+    data = json.loads((tmp_path / "epsilon.A-abc1234.json").read_text(encoding="utf-8"))
+    assert data["statut"] == "obsolete" and data["commit"] == "abc1234" and len(data["date"]) == 16
+    flash.write_notes(image, "Stable")                          # note gardée
+    assert flash.read_notes(image)["note"] == "vieille version"
+    with pytest.raises(ValueError):
+        flash.write_notes(image, "testé")
+    with pytest.raises(ValueError):
+        flash.write_notes(image, "test", "x" * 61)
+    flash.write_notes(image, "test", "é" * 60)                  # 60 caractères, accents compris
+    (tmp_path / "epsilon.A-abc1234.json").write_text("pas du json")
+    assert flash.read_notes(image) == {}
+    assert not list(tmp_path.glob(".*.part"))
+
+
+def test_labo_order_puts_stables_first_and_obsoletes_last(tmp_path):
+    _images(tmp_path, [("a.bin", "aaaaaaa", 10, None), ("b.bin", "bbbbbbb", 20, "stable"),
+                       ("c.bin", "ccccccc", 5, "obsolete"), ("d.bin", "ddddddd", 30, "stable"),
+                       ("e.bin", "eeeeeee", 1, "bug")])
+    order = [e.name for e in flash.labo_order(flash.list_images(tmp_path))]
+    assert order == ["b.bin", "d.bin", "e.bin", "a.bin", "c.bin"]
+    entry = flash.list_images(tmp_path)[0]
+    assert entry.name == "e.bin" and entry.status == "bug" and entry.note == "note e.bin"
+
+
+def test_cleanup_keeps_installed_stables_and_five_most_recent(tmp_path):
+    specs = [(f"r{i}.bin", f"{i}{i}{i}{i}{i}{i}{i}", 100 + i, None) for i in range(9)]
+    specs[7] = ("r7.bin", "7777777", 107, "stable")
+    _images(tmp_path, specs)
+    flash.record_installed("1.2.3", "8888888", folder=tmp_path)
+    keep, drop = flash.cleanup_plan(flash.list_images(tmp_path), flash.read_installed(tmp_path))
+    assert sorted(e.name for e in keep) == ["r0.bin", "r1.bin", "r2.bin", "r3.bin", "r4.bin", "r7.bin", "r8.bin"]
+    assert sorted(e.name for e in drop) == ["r5.bin", "r6.bin"]
+
+
+def test_clean_asks_then_deletes_images_and_notes(tmp_path):
+    _images(tmp_path, [(f"r{i}.bin", f"{i}{i}{i}{i}{i}{i}{i}", 100 + i, "test") for i in range(7)])
+    lines = []
+    assert flash.clean_images(lines.append, confirm=lambda q: "n", folder=tmp_path) == 1
+    assert len(list(tmp_path.glob("*.bin"))) == 7
+    asked = []
+    assert flash.clean_images(lines.append, confirm=lambda q: asked.append(q) or "o", folder=tmp_path) == 0
+    assert asked and sorted(p.name for p in tmp_path.glob("*.bin")) == [f"r{i}.bin" for i in range(5)]
+    assert not (tmp_path / "r6.json").exists() and (tmp_path / "r0.json").exists()
+    assert flash.clean_images(lines.append, confirm=lambda q: pytest.fail("rien à demander"), folder=tmp_path) == 0
+
+
+def test_note_command_and_listing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PISIM_FIRMWARE_DIR", str(tmp_path))
+    _images(tmp_path, [("epsilon.A-abc1234.bin", "abc1234", 10, None), ("old.bin", "0000000", 50, None)])
+    lines = []
+    assert flash.note_image("epsilon.A-abc1234.bin", "bug", "écran noir au réveil", lines.append) == 0
+    assert flash.note_image("absente.bin", "test", None, lines.append) == 1
+    assert flash.note_image("old.bin", "pas-un-statut", None, lines.append) == 1
+    flash.record_installed("1.2.3", "abc1234")
+    lines.clear()
+    flash.show_images(lines.append)
+    text = "\n".join(lines)
+    assert "* epsilon.A-abc1234.bin" in text and "bug" in text and "écran noir au réveil" in text
+    assert "installée : NUM 1.2.3 (abc1234)" in text
+
+
+def test_cli_note_options(tmp_path, monkeypatch):
+    import base64
+    from pisim.__main__ import main
+    monkeypatch.setenv("PISIM_FIRMWARE_DIR", str(tmp_path))
+    _images(tmp_path, [("epsilon.A-abc1234.bin", "abc1234", 10, None)])
+    note = "l'essai « ok »"
+    encoded = base64.b64encode(note.encode()).decode()
+    assert main(["flash", "--noter", "epsilon.A-abc1234.bin", "--statut", "stable", "--note-base64", encoded]) == 0
+    assert flash.read_notes(tmp_path / "epsilon.A-abc1234.bin")["note"] == note
+    assert main(["flash", "--noter", "epsilon.A-abc1234.bin"]) == 2
+    assert main(["flash", "--statut", "test"]) == 2
+
+
+def test_service_sends_status_note_and_learns_installed(tmp_path):
+    _images(tmp_path, [("a.bin", "aaaaaaa", 10, None), ("b.bin", "bbbbbbb", 20, "stable")])
+    service, session, _ = make_service(tmp_path)
+    session.from_calculator(bytes([maj.LIST]) + b"1.2.3\0aaaaaaa\0")
+    service.service()
+    assert flash.read_installed(tmp_path) == ("1.2.3", "aaaaaaa")
+    images = [data for port, data in session.sent if data[0] == maj.IMAGE]
+    assert images[0][8:].split(b"\0")[3] == b"b.bin"                       # la stable d'abord
+    assert images[0].endswith(bytes([1]) + b"note b.bin\0")
+    assert images[1].endswith(b"a.bin\0" + bytes([0]) + b"\0")
+    # Un Labo plus ancien envoie LISTE sans rien : liste quand même, rien d'appris
+    flash.record_installed("0", "x", folder=tmp_path)
+    session.from_calculator(bytes([maj.LIST]))
+    assert flash.read_installed(tmp_path) == ("0", "x")
+
+
+def test_service_note_from_the_labo(tmp_path):
+    _images(tmp_path, [("a.bin", "aaaaaaa", 10, None)])
+    service, session, _ = make_service(tmp_path)
+    session.from_calculator(bytes([maj.NOTE]) + b"a.bin\0" + bytes([3]) + "plante au réveil".encode() + b"\0")
+    service.service()
+    assert flash.read_notes(tmp_path / "a.bin")["statut"] == "bug"
+    assert [d[0] for p, d in session.sent] == [maj.IMAGE, maj.END_OF_LIST]   # liste renvoyée
+    session.sent.clear()
+    session.from_calculator(bytes([maj.NOTE]) + b"absente.bin\0" + bytes([1]) + b"\0")
+    session.from_calculator(bytes([maj.NOTE]) + b"a.bin\0" + bytes([9]) + b"\0")
+    service.service()
+    assert [d[:2] for p, d in session.sent] == [bytes([maj.RESULT, maj.R_IMAGE])] * 2
+    assert flash.read_notes(tmp_path / "a.bin")["statut"] == "bug"

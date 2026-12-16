@@ -576,7 +576,11 @@ noté dans `~/NUM-firmware/journal.jsonl`.
 | Option                | Effet                                                        |
 |-----------------------|--------------------------------------------------------------|
 | `--oui`               | pas de question avant d'écrire                               |
-| `--liste`             | images de `~/NUM-firmware`                                   |
+| `--liste`             | images de `~/NUM-firmware`, statut et note (`*` : installée) |
+| `--noter IMAGE`       | statut et note d'une image, avec `--statut` et `--note`      |
+| `--statut S`          | `stable`, `test`, `bug` ou `obsolète`                         |
+| `--note TEXTE`        | courte description, 60 caractères au plus                    |
+| `--nettoyer`          | supprime les vieilles images : garde l'installée, les stables et les 5 plus récentes (demande confirmation) |
 | `--etat`              | slots, mode examen, octets d'option, bootloader (lecture seule) |
 | `--sauver-bootloader` | avec `--etat` : copie du bootloader dans `~/NUM-firmware/sauvegardes` |
 
@@ -584,12 +588,16 @@ noté dans `~/NUM-firmware/journal.jsonl`.
 pisim flash epsilon.A.bin
 pisim flash epsilon.A.bin --oui
 pisim flash --liste
+pisim flash --noter epsilon.A-2fd7319.bin --statut stable --note "liaison USB sans WFI"
+pisim flash --nettoyer
 pisim flash --etat
 pisim flash --etat --sauver-bootloader
 ```
 
 Sur la calculatrice : **Labo > Outils > Mise à jour** liste les mêmes images
-et lance la même installation.
+(stables d'abord, pastille verte stable, orange test, rouge bug, grise
+obsolète), lance la même installation, propose « Revenir à la dernière
+stable » et permet de changer statut et note (touche →).
 
 ## 3. Ce qui s'affiche
 

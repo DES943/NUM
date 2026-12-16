@@ -96,7 +96,9 @@ Vérifications
 Mise à jour de NUM sur la calculatrice (slot A seulement ; docs/pi.md, section 12)
   num flash IMAGE       écrit l'image (nom dans ~/NUM-firmware, ou chemin), la relit, redémarre NUM
                         et vérifie sa version ; Labo ouvert sur la calculatrice (sinon la commande guide)
-  num flash --liste     images de ~/NUM-firmware
+  num flash --liste     images de ~/NUM-firmware, statut et note (* : installée)
+  num flash --noter IMAGE --statut stable|test|bug|obsolète [--note "TEXTE"]
+  num flash --nettoyer  supprime les vieilles images (garde l'installée, les stables, les 5 plus récentes)
   num flash --etat      calculatrice en mode mise à jour : slots, mode examen, octets d'option (lecture seule)
   num flash --etat --sauver-bootloader   copie du bootloader dans ~/NUM-firmware/sauvegardes
 

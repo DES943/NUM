@@ -30,6 +30,7 @@ installée et le signale dans son résumé.
 .\deploy-pi.ps1 -Essai C:\temp\essai  # ne se connecte pas : montre ce qui partirait
 .\deploy-pi.ps1 -Options --selftest   # options passées à install-pi.sh
 .\deploy-pi.ps1 -Flash                # puis envoie builds\device\slotA\epsilon.A.bin et lance « num flash »
+.\deploy-pi.ps1 -Flash -Statut stable -Note "liaison USB sans WFI"   # statut (test par défaut) et note de l'image
 #>
 param(
     [string]$Pi = '',
@@ -40,7 +41,11 @@ param(
     [string[]]$Options = @(),
     # Après la mise à jour du Pi : l'image du slot A part dans ~/NUM-firmware/
     # et « num flash » l'écrit (slot A seulement, docs/pi.md §12)
-    [switch]$Flash
+    [switch]$Flash,
+    # Avec -Flash : statut et courte description (60 caractères) notés à côté de l'image
+    [ValidateSet('stable', 'test', 'bug', 'obsolete', 'obsolète')]
+    [string]$Statut = 'test',
+    [string]$Note = ''
 )
 
 . (Join-Path $PSScriptRoot 'commun.ps1')
@@ -54,6 +59,9 @@ if (-not (Test-Path (Join-Path $PiSim 'pisim\__main__.py'))) {
 # inscrit dans l'en-tête de l'image, en +0x14, doit être dans son historique)
 $image = Join-Path $NumRoot 'builds\device\slotA\epsilon.A.bin'
 $imageCommit = ''
+if (-not $Flash -and ($PSBoundParameters.ContainsKey('Statut') -or $Note)) { throw "-Statut et -Note vont avec -Flash" }
+if ($Note.Length -gt 60) { throw "-Note : 60 caractères au plus" }
+if ($Statut -eq 'obsolète') { $Statut = 'obsolete' }
 if ($Flash) {
     if (-not (Test-Path $image)) { throw "-Flash : image absente ($image)" }
     $octets = [IO.File]::ReadAllBytes($image)
@@ -209,6 +217,10 @@ try {
         Invoke-Natif scp @('-q', $image, "${cible}:NUM-firmware/.envoi.part")
         & ssh $cible "mv NUM-firmware/.envoi.part NUM-firmware/$nomImage"
         if ($LASTEXITCODE -ne 0) { throw "image impossible à ranger sur $cible" }
+        # Statut et note ; la note voyage en base64 (aucun guillemet à protéger)
+        $note64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Note))
+        & ssh $cible "num flash --noter $nomImage --statut $Statut --note-base64 '$note64'"
+        if ($LASTEXITCODE -ne 0) { throw "statut et note non écrits sur $cible (code $LASTEXITCODE)" }
         & ssh -t $cible "num flash $nomImage --oui"
         if ($LASTEXITCODE -ne 0) { throw "num flash a échoué sur $cible (code $LASTEXITCODE)" }
     }

@@ -640,8 +640,25 @@ démarrage, carte mémoire et raisons de chaque choix : `docs/demarrage.md`.
 
 `deploy-pi.sh --flash` met d'abord pi-sim à jour sur le Pi, puis envoie
 `builds/device/slotA/epsilon.A.bin` dans `~/NUM-firmware/` sous le nom
-`epsilon.A-COMMIT.bin` et lance `num flash … --oui`. Il refuse une image
-dont le commit (lu dans son en-tête) n'est pas dans `upsilon-dev`.
+`epsilon.A-COMMIT.bin`, note son statut et sa description (`--statut S`,
+`test` par défaut, `--note "TEXTE"` ; `-Statut`, `-Note` pour
+`deploy-pi.ps1`) et lance `num flash … --oui`. Il refuse une image dont le
+commit (lu dans son en-tête) n'est pas dans `upsilon-dev`.
+
+### Notes des images
+
+Chaque image peut avoir à côté d'elle un fichier de même nom en `.json` :
+
+```json
+{"statut": "stable", "note": "Liaison USB sans WFI", "date": "2026-12-16 21:05", "commit": "2fd7319"}
+```
+
+Statuts : `stable` (pastille verte dans le Labo), `test` (orange), `bug`
+(rouge), `obsolete` (gris ; « obsolète » est accepté). La version installée
+sur la calculatrice est notée dans `~/NUM-firmware/installee.json` quand le
+Labo ouvre Mise à jour, et après chaque flash vérifié ; `--nettoyer` s'en
+sert pour garder l'image installée. `num flash IMAGE` avertit si l'image est
+marquée `bug`.
 
 ### 12.2 Ce que fait `num flash IMAGE`
 
@@ -681,7 +698,9 @@ Autres formes :
 
 | Commande | Effet |
 |---|---|
-| `num flash --liste` | images de `~/NUM-firmware/` (version, commit, date, taille, ou la raison du refus) |
+| `num flash --liste` | images de `~/NUM-firmware/` dans l'ordre du Labo (version, commit, date, taille, statut et note, ou la raison du refus ; `*` = installée) |
+| `num flash --noter IMAGE --statut S [--note "TEXTE"]` | statut (`stable`, `test`, `bug`, `obsolète`) et courte description (60 caractères au plus) de l'image, dans `IMAGE.json` à côté |
+| `num flash --nettoyer [--oui]` | supprime les images (et leurs notes) sauf l'installée, toutes les stables et les 5 plus récentes ; montre la liste et demande confirmation |
 | `num flash --etat` | lecture seule, calculatrice déjà en mode mise à jour (Labo > Outils > Flash) : slots, mode examen, `FLASH_OPTCR`/`OPTCR1`, empreinte du bootloader. Finir par Retour sur la calculatrice |
 | `num flash --etat --sauver-bootloader` | en plus, copie des 64 Ko du bootloader dans `~/NUM-firmware/sauvegardes/bootloader-DATE-SHA.bin` (+ `.sha256`) |
 
@@ -715,9 +734,18 @@ l'adresse fixe de `num flash` protège alors le slot B.
 
 ### 12.4 Depuis la calculatrice : Labo > Outils > Mise à jour
 
-Le Labo demande au module la liste de `~/NUM-firmware/` (les 4 images les
-plus récentes : version et commit, fichier, date, taille ; une image refusée
-est grisée), montre la version installée, puis demande confirmation.
+Le Labo demande au module la liste de `~/NUM-firmware/` (8 images au plus,
+dans l'ordre de `--liste` : stables d'abord ; 4 rangées à l'écran, la liste
+défile). Chaque rangée : pastille du statut (vert stable, orange test, rouge
+bug, gris obsolète, gris clair sans statut), version et commit, « (installée) »
+pour l'image en place, puis la note (ou, sans note, fichier, date et
+taille) ; une image refusée est grisée. En tête, « Revenir à la dernière
+stable » désigne la stable la plus récente quand elle n'est pas installée.
+OK demande confirmation ; une image marquée `bug` affiche un avertissement
+puis une seconde confirmation. **→** sur une image ouvre « Statut et note » :
+Gauche/Droite change le statut, Bas passe à la note (alpha pour les
+lettres, ⌫ efface, Maj+⌫ vide), OK enregistre sur le module (NOTER), qui
+renvoie la liste.
 OK : le module vérifie l'image, la calculatrice passe en mode mise à jour
 (écran « MISE À JOUR DE NUM », barre de progression), le module
 écrit, relit et relance NUM, qui s'ouvre sur « Mise à jour terminée », puis
@@ -727,7 +755,8 @@ L'entrée n'apparaît qu'avec le module branché. Elle refuse en mode examen,
 si le module ne répond pas (pi-sim trop ancien : « Mettez d'abord le module
 à jour »), si `dfu-util` manque sur le Pi, ou si l'image n'est pas un slot A
 de NUM. Captures : `docs/captures/labo-outils-maj.png`, `labo-maj-liste.png`,
-`labo-maj-confirmer.png`, `labo-maj-examen.png`, `labo-maj-terminee.png`,
+`labo-maj-confirmer.png`, `labo-maj-bug.png`, `labo-maj-bug-confirmer.png`,
+`labo-maj-statut.png`, `labo-maj-examen.png`, `labo-maj-terminee.png`,
 `labo-maj-module-muet.png`.
 
 Essais sans calculatrice : `PISIM_FLASH=simule PISIM_FIRMWARE_DIR=DOSSIER

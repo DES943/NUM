@@ -1035,6 +1035,14 @@ def build_parser() -> argparse.ArgumentParser:
                                "du bootloader (lecture seule)")
     flashing.add_argument("--sauver-bootloader", action="store_true",
                           help="avec --etat : copie du bootloader (64 Ko) dans ~/NUM-firmware/sauvegardes")
+    flashing.add_argument("--noter", metavar="IMAGE",
+                          help="statut et note d'une image (fichier IMAGE.json à côté) : avec --statut et --note")
+    flashing.add_argument("--statut", help="stable, test, bug ou obsolète (avec --noter)")
+    flashing.add_argument("--note", help="courte description, 60 caractères au plus (avec --noter)")
+    flashing.add_argument("--note-base64", help=argparse.SUPPRESS)   # deploy-pi : note sans guillemets à protéger
+    flashing.add_argument("--nettoyer", action="store_true",
+                          help="supprimer les vieilles images : garde l'installée, les stables et les 5 plus "
+                               "récentes (demande confirmation, sauf --oui)")
     flashing.add_argument("--depuis-labo", action="store_true", help=argparse.SUPPRESS)
     return parser
 
@@ -1245,6 +1253,24 @@ def _dispatch(args) -> int:
         from . import flash
         if args.liste:
             return flash.show_images(print)
+        if args.nettoyer:
+            return flash.clean_images(print, assume_yes=args.oui)
+        if args.noter:
+            note = args.note
+            if args.note_base64 is not None:
+                import base64
+                try:
+                    note = base64.b64decode(args.note_base64, validate=True).decode("utf-8")
+                except (ValueError, UnicodeDecodeError):
+                    _log("--note-base64 : texte illisible")
+                    return 2
+            if not args.statut:
+                _log("--noter IMAGE --statut stable|test|bug|obsolète [--note TEXTE]")
+                return 2
+            return flash.note_image(args.noter, args.statut, note, print)
+        if args.statut or args.note is not None:
+            _log("--statut et --note vont avec --noter IMAGE")
+            return 2
         if args.etat or args.sauver_bootloader:
             return flash.show_state(print, save_bootloader=args.sauver_bootloader)
         if not args.image:

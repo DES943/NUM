@@ -304,6 +304,15 @@ agi. **À mesurer avant tout GO** : lire `FLASH_OPTCR1` (`0x40023C18`) et
 - Niveau RDP (octet 1 de `OPTCR`) : `0xAA` = aucune protection en lecture,
   attendu. Autre valeur : la ROM refuserait de lire et d'écrire la flash.
 
+**Mesuré le 16 décembre 2026** (calculatrice du module A, `num flash --etat`
+sous NUM) : `FLASH_OPTCR1 = 0x00400080` (`BOOT_ADD1` d'usine : le secours
+matériel existe), `FLASH_OPTCR = 0xC0F0AAFD` (RDP `0xAA`). Le `nWRP = 0xF0`
+(secteurs 0 à 3 protégés) est celui du **registre** : `Boot::lockInternal()`
+le pose au démarrage d'un slot sans `OPTSTRT`, donc sans rien programmer, et
+le reset suivant recharge la valeur permanente. Seule une lecture par la ROM
+(6 + reset, alt 1 en `0x1FFF0000`) donne cette valeur ; détails et scripts
+dans la branche `bootloader-num` (`docs/bootloader-num.md`).
+
 La ROM de ST n'écrit que la flash interne (et la RAM). Pour refaire un slot
 depuis la ROM, il faut d'abord remettre un bootloader, ou charger en RAM
 l'outil de récupération de TI-Planet.

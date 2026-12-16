@@ -32,6 +32,9 @@
 #                     seulement ; Labo ouvert sur la calculatrice, sinon la
 #                     commande dit quoi faire). Refusé si l'image ne vient
 #                     pas d'un commit de upsilon-dev. Voir docs/pi.md §12.
+#   --statut S        avec --flash : statut noté à côté de l'image (stable,
+#                     test, bug, obsolète ; test par défaut)
+#   --note "TEXTE"    avec --flash : courte description (60 caractères au plus)
 #   -- …              options passées à install-pi.sh (--demarrage-rapide,
 #                     --garder-nom-hote, --selftest…)
 #   --installer, --incremental : anciens noms, acceptés (c'est le défaut)
@@ -57,6 +60,8 @@ RESTART_ONLY=0
 DEST="NUM/tools/pi-sim"
 TRIAL=""
 FLASH=0
+STATUT=test
+NOTE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --installer|--incremental) shift ;;
@@ -66,6 +71,8 @@ while [ $# -gt 0 ]; do
         --dossier) DEST=$2; shift 2 ;;
         --essai) TRIAL=$2; shift 2 ;;
         --flash) FLASH=1; shift ;;
+        --statut) STATUT=$2; shift 2 ;;
+        --note) NOTE=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
         -*) echo "option inconnue : $1" >&2; usage >&2; exit 2 ;;
@@ -267,7 +274,15 @@ install_remote() {
 # commit inscrit dans l'image (en-tête, +0x14) doit être dans son historique.
 IMAGE="$ROOT/builds/device/slotA/epsilon.A.bin"
 check_image() {
+    if [ "$FLASH" = 0 ] && { [ "$STATUT" != test ] || [ -n "$NOTE" ]; }; then
+        echo "--statut et --note vont avec --flash" >&2; exit 2
+    fi
     [ "$FLASH" = 1 ] || return 0
+    case "$STATUT" in
+        stable|test|bug|obsolete|obsolète) ;;
+        *) echo "--statut : stable, test, bug ou obsolète (pas « $STATUT »)" >&2; exit 2 ;;
+    esac
+    [ "$(printf '%s' "$NOTE" | wc -m | tr -d ' ')" -le 60 ] || { echo "--note : 60 caractères au plus" >&2; exit 2; }
     [ -f "$IMAGE" ] || { echo "--flash : image absente ($IMAGE) ; ./scripts/build-device.sh d'abord" >&2; exit 1; }
     IMAGE_COMMIT=$(dd if="$IMAGE" bs=1 skip=20 count=8 2>/dev/null | tr -cd '0-9a-f')
     [ -n "$IMAGE_COMMIT" ] || { echo "--flash : pas de commit dans l'en-tête de l'image" >&2; exit 1; }
@@ -283,6 +298,10 @@ flash_remote() {
     # Écrite sous un nom provisoire : le Labo ne liste jamais une image à moitié copiée
     # (le nom ne contient que des chiffres hexadécimaux : pas de guillemets à protéger)
     ssh_pi "$next_target" "mkdir -p \"\$HOME/NUM-firmware\" && cat > \"\$HOME/NUM-firmware/.envoi.part\" && mv \"\$HOME/NUM-firmware/.envoi.part\" \"\$HOME/NUM-firmware/$name\"" < "$IMAGE"
+    # Statut et note à côté de l'image ; la note voyage en base64 (aucun guillemet à protéger)
+    [ "$STATUT" = obsolète ] && STATUT=obsolete
+    note64=$(printf '%s' "$NOTE" | base64 | tr -d '\n')
+    ssh_pi "$next_target" "num flash --noter $name --statut $STATUT --note-base64 '$note64'"
     ssh_pi -t "$next_target" "num flash $name --oui"
 }
 check_image
