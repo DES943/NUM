@@ -1006,6 +1006,33 @@ def start_notify_with_retry(run, start, attempts=NOTIFY_ATTEMPTS, timeouts=NOTIF
         "(appairage d'un casque, autre liaison) ; réessayer, sinon sudo systemctl restart bluetooth sur l'autre Pi")
 
 
+async def negotiated_sizes(client, characteristic):
+    """(écriture, notification) en octets utiles pour ce lien. bleak sous
+    BlueZ rend mtu_size = 23 (avec un avertissement) tant que _acquire_mtu()
+    n'a pas été appelé : le Pi en face notifiait alors 20 octets par paquet
+    (~1 Ko/s, diagnostic du 16/12). MTU encore inconnu : celui des écritures,
+    le MTU ATT est le même dans les deux sens."""
+    import warnings
+    write_size = getattr(characteristic, "max_write_without_response_size", 0) or MIN_PACKET
+    backend = getattr(client, "_backend", None)
+    mtu = None
+    if hasattr(backend, "_mtu_size"):           # BlueZ
+        mtu = backend._mtu_size
+        acquire = getattr(backend, "_acquire_mtu", None)
+        if mtu is None and acquire is not None:
+            try:
+                await acquire()
+                mtu = backend._mtu_size
+            except Exception:
+                mtu = None
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mtu = getattr(client, "mtu_size", None)
+    notify_size = mtu - 3 if mtu and mtu > 23 else write_size
+    return max(MIN_PACKET, write_size), max(MIN_PACKET, notify_size)
+
+
 def connect_central(timeout=10.0, name=None, log=print):
     """Mac : trouve un Pi qui annonce le service NUM Link (celui nommé name
     s'il est donné), s'y connecte et ouvre une liaison. -> (PacketPipe,
@@ -1054,8 +1081,7 @@ def connect_central(timeout=10.0, name=None, log=print):
         await client.connect()
         holder["client"] = client
         characteristic = client.services.get_characteristic(RX_UUID)
-        write_size = getattr(characteristic, "max_write_without_response_size", MIN_PACKET) or MIN_PACKET
-        notify_size = max(MIN_PACKET, (getattr(client, "mtu_size", 23) or 23) - 3)
+        write_size, notify_size = await negotiated_sizes(client, characteristic)
         return device, client, write_size, notify_size
 
     try:

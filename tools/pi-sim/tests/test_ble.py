@@ -1060,3 +1060,48 @@ def test_peripheral_powers_the_adapter_back_on(monkeypatch):
         assert any("adaptateur éteint" in line for line in logs)
     finally:
         peripheral.close()
+
+
+def test_central_notify_size_is_not_the_default_mtu_under_bluez():
+    """Diagnostic du 16/12 (output/diag-20261216/mesures/lien-ble/journal-B.txt:7,10) :
+    pont B → A en Bluetooth, « paquets de 514 octets vers le Pi, 20 vers le
+    Mac » : bleak sous BlueZ rend mtu_size = 23 tant que _acquire_mtu() n'a
+    pas été appelé ; le Pi A notifiait 20 octets par paquet (~1 Ko/s)."""
+    import asyncio
+    import warnings
+
+    class Characteristic:
+        max_write_without_response_size = 514
+
+    class BluezBackend:
+        def __init__(self, acquired):
+            self._mtu_size = None
+            self.acquired = acquired
+
+        async def _acquire_mtu(self):
+            if self.acquired is None:
+                raise RuntimeError("AcquireNotify refusé")
+            self._mtu_size = self.acquired
+
+    class Client:
+        def __init__(self, backend, mtu=None):
+            self._backend, self._mtu = backend, mtu
+
+        @property
+        def mtu_size(self):
+            if self._mtu is None:
+                warnings.warn("Using default MTU value.")
+                return 23
+            return self._mtu
+
+    def sizes(client):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            return asyncio.run(ble.negotiated_sizes(client, Characteristic()))
+
+    assert sizes(Client(BluezBackend(517))) == (514, 514)             # MTU obtenu
+    assert sizes(Client(BluezBackend(None))) == (514, 514)            # inconnu : taille d'écriture
+    assert sizes(Client(object(), mtu=185)) == (514, 182)              # macOS : mtu_size juste
+    small = Characteristic()
+    small.max_write_without_response_size = 0
+    assert asyncio.run(ble.negotiated_sizes(Client(BluezBackend(None)), small)) == (ble.MIN_PACKET, ble.MIN_PACKET)
