@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Octets d'option du STM32F730 (32 octets lus par la ROM de ST en 0x1FFF0000).
+"""Octets d'option du STM32F730 (48 octets lus par la ROM de ST en 0x1FFF0000).
 
     options.py controler OPTIONS.bin [--optcr 0x… --optcr1 0x…]
     options.py lever OPTIONS.bin SORTIE.bin
@@ -8,18 +8,23 @@
 Fichiers seulement : ce script ne parle à aucune calculatrice. Il sert à
 commun.sh, avant et après toute écriture de la flash interne.
 
-Disposition (RM0431, « Option bytes organization », un mot de 64 bits par
-ligne, seuls les 16 bits bas comptent) :
+Disposition (RM0431, « Option bytes organization »), confirmée par la
+lecture du 16 décembre 2026 (ROM de ST, alt 1 « Option Bytes /0x1FFF0000/
+01*048 e ») : six lignes de 8 octets, chacune faite de deux octets utiles,
+de leurs compléments, puis des quatre mêmes octets répétés.
 
     octet 0      USER : nRST_STDBY, nRST_STOP, IWDG_SW, WWDG_SW, BOR_LEV (bits 7..2)
     octet 1      RDP  : 0xAA = niveau 0 (lecture libre)
     octet 8      nWRP : bit i à 0 = secteur i protégé en écriture
-    octet 9      IWDG_STOP, IWDG_STDBY (bits 7, 6)
+    octet 9      IWDG_STOP, IWDG_STDBY (bits 7, 6 ; les autres, inutilisés, restent à 1)
     octets 16-17 BOOT_ADD0 (adresse >> 14)
     octets 24-25 BOOT_ADD1 (adresse >> 14) : 0x0040 = ROM de ST, valeur d'usine
+    octet 32     PCROP par secteur ; octet 41, bit 7 : PCROP_RDP (FLASH_OPTCR2)
 
-FLASH_OPTCR vaut octet9 << 24 | nWRP << 16 | RDP << 8 | USER (+ OPTSTRT,
-OPTLOCK en bits 1, 0) et FLASH_OPTCR1 BOOT_ADD1 << 16 | BOOT_ADD0 : les
+    lu : ff aa 00 55 | ff ff 00 00 | 80 00 7f ff | 40 00 bf ff | 00 ff ff 00 | ff 7f 00 80
+
+FLASH_OPTCR vaut (octet9 & 0xC0) << 24 | nWRP << 16 | RDP << 8 | USER (+ OPTSTRT,
+OPTLOCK en bits 1, 0 ; les bits 29 à 24 du registre sont réservés et lus à 0) et FLASH_OPTCR1 BOOT_ADD1 << 16 | BOOT_ADD0 : les
 registres que lit « num flash --etat » se comparent donc à ces octets.
 Attention : le bootloader Upsilon, au démarrage d'un slot, met nWRP à 0xF0
 dans le REGISTRE (sans OPTSTRT : rien n'est programmé) ; seule la lecture par
@@ -36,11 +41,12 @@ en permanence ; 1 refus ; 2 fichier illisible.
 import argparse
 import sys
 
-SIZE = 32
+SIZE = 48
+LINE = 8                           # deux octets utiles, leurs compléments, puis la répétition
 RDP_LEVEL0 = 0xAA
 BOOT_ADD1_ROM = 0x0040
 BOOTLOADER_SECTORS = 0x0F          # secteurs 0 à 3 : les 64 Ko du bootloader
-MEANINGFUL = (0, 1, 8, 9, 16, 17, 24, 25)
+MEANINGFUL = (0, 1, 8, 9, 16, 17, 24, 25, 32, 33, 40, 41)
 OPTCR_SESSION_MASK = 0x00FF0003    # nWRP (posé pour la session), OPTSTRT, OPTLOCK
 
 
@@ -54,7 +60,7 @@ def fields(data: bytes) -> dict:
 def registers(data: bytes):
     """(OPTCR, OPTCR1) équivalents, sans OPTSTRT ni OPTLOCK."""
     f = fields(data)
-    optcr = f["iwdg"] << 24 | f["nwrp"] << 16 | f["rdp"] << 8 | (f["user"] & 0xFC)
+    optcr = (f["iwdg"] & 0xC0) << 24 | f["nwrp"] << 16 | f["rdp"] << 8 | (f["user"] & 0xFC)
     return optcr, f["boot_add1"] << 16 | f["boot_add0"]
 
 
@@ -64,6 +70,9 @@ def problems(data: bytes, optcr=None, optcr1=None):
         return [f"{len(data)} octets au lieu de {SIZE}"]
     f = fields(data)
     found = []
+    if not well_formed(data):
+        found.append("structure inattendue (compléments ou répétition absents) : ce ne sont pas des octets "
+                     "d'option lus par la ROM, ou la disposition n'est pas celle attendue")
     if f["rdp"] != RDP_LEVEL0:
         found.append(f"RDP 0x{f['rdp']:02X} au lieu de 0xAA : protection en lecture, ne rien écrire")
     if f["boot_add1"] != BOOT_ADD1_ROM:
@@ -76,6 +85,15 @@ def problems(data: bytes, optcr=None, optcr1=None):
         if optcr1 is not None and optcr1 != mine1:
             found.append(f"FLASH_OPTCR1 0x{optcr1:08X} ≠ 0x{mine1:08X} lu par la ROM")
     return found
+
+
+def well_formed(data: bytes) -> bool:
+    """Chaque ligne : a, b, ~a, ~b, puis les mêmes quatre octets."""
+    for start in range(0, SIZE, LINE):
+        a, b, na, nb = data[start:start + 4]
+        if na != a ^ 0xFF or nb != b ^ 0xFF or data[start + 4:start + 8] != data[start:start + 4]:
+            return False
+    return True
 
 
 def protected(data: bytes) -> bool:
@@ -91,9 +109,12 @@ def lifted(data: bytes) -> bytes:
         raise ValueError("; ".join(found))
     out = bytearray(data)
     out[8] |= BOOTLOADER_SECTORS
+    out[10] = out[8] ^ 0xFF                  # complément
+    out[12:16] = out[8:12]                   # répétition
     out = bytes(out)
     changed = [i for i in range(SIZE) if out[i] != data[i]]
-    assert changed in ([], [8]), changed
+    assert changed in ([], [8, 10, 12, 14]), changed
+    assert well_formed(out)
     assert fields(out)["rdp"] == RDP_LEVEL0 and not protected(out)
     assert (fields(out)["boot_add0"], fields(out)["boot_add1"]) == (fields(data)["boot_add0"], fields(data)["boot_add1"])
     return out
@@ -104,7 +125,7 @@ def differences(expected: bytes, read: bytes):
     if len(expected) != SIZE or len(read) != SIZE:
         return ["taille"]
     names = {0: "USER", 1: "RDP", 8: "nWRP", 9: "IWDG", 16: "BOOT_ADD0", 17: "BOOT_ADD0",
-             24: "BOOT_ADD1", 25: "BOOT_ADD1"}
+             24: "BOOT_ADD1", 25: "BOOT_ADD1", 32: "PCROP", 33: "PCROP", 40: "PCROP_RDP", 41: "PCROP_RDP"}
     return sorted({names[i] for i in MEANINGFUL if expected[i] != read[i]})
 
 

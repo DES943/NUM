@@ -38,7 +38,7 @@ if present "$ROM"; then
     MODE=rom
     dire "Calculatrice dans la ROM de ST (6 + reset)."
     lire "$ROM" 0 "$INTERNE" "$TAILLE_INTERNE" "$TMP/bootloader.bin" || erreur "Lecture de la flash interne incomplète."
-    if lire "$ROM" 1 0x1FFF0000 32 "$TMP/options.bin"; then
+    if lire "$ROM" 1 "$ADRESSE_OPTIONS" "$TAILLE_OPTIONS" "$TMP/options.bin"; then
         dire "Octets d'option :"
         code=0
         controler_options "$TMP/options.bin" || code=$?

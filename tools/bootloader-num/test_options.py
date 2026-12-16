@@ -16,14 +16,36 @@ _spec.loader.exec_module(options)
 OPTCR, OPTCR1 = 0xC0F0AAFD, 0x00400080
 
 
-def block(user=0xFC, rdp=0xAA, nwrp=0xFF, iwdg=0xC0, add0=0x0080, add1=0x0040):
-    """32 octets comme les rendrait la ROM ; les réservés valent ici 0x55
-    pour vérifier qu'ils sont recopiés sans être interprétés."""
-    data = bytearray(b"\x55" * 32)
-    data[0], data[1], data[8], data[9] = user, rdp, nwrp, iwdg
-    data[16:18] = add0.to_bytes(2, "little")
-    data[24:26] = add1.to_bytes(2, "little")
+# Lus par la ROM de ST sur la même calculatrice (6 + reset, alt 1, 48 octets)
+REAL = bytes.fromhex("ffaa0055ffaa0055" "ffff0000ffff0000" "80007fff80007fff"
+                     "4000bfff4000bfff" "00ffff0000ffff00" "ff7f0080ff7f0080")
+
+
+def block(user=0xFF, rdp=0xAA, nwrp=0xFF, iwdg=0xFF, add0=0x0080, add1=0x0040):
+    """48 octets comme les rend la ROM : par ligne, deux octets utiles, leurs
+    compléments, puis la répétition."""
+    pairs = [(user, rdp), (nwrp, iwdg), tuple(add0.to_bytes(2, "little")), tuple(add1.to_bytes(2, "little")),
+             (0x00, 0xFF), (0xFF, 0x7F)]
+    data = bytearray()
+    for a, b in pairs:
+        data += bytes((a, b, a ^ 0xFF, b ^ 0xFF)) * 2
     return bytes(data)
+
+
+def test_real_option_bytes_match_the_registers_read_under_num():
+    assert block() == REAL
+    assert options.problems(REAL, OPTCR, OPTCR1) == []
+    assert not options.protected(REAL)
+    assert options.registers(REAL) == (0xC0FFAAFC, 0x00400080)
+
+
+def test_malformed_read_is_refused():
+    broken = bytearray(REAL)
+    broken[2] ^= 1                              # complément faux
+    assert options.problems(bytes(broken))
+    assert options.problems(REAL[:32])          # ancienne taille supposée
+    with pytest.raises(ValueError):
+        options.lifted(bytes(broken))
 
 
 def test_registers_match_num_flash_etat():
@@ -57,7 +79,8 @@ def test_protected():
 def test_lifted_changes_only_nwrp_low_bits():
     before = block(nwrp=0xF0)
     after = options.lifted(before)
-    assert [i for i in range(32) if after[i] != before[i]] == [8]
+    assert [i for i in range(48) if after[i] != before[i]] == [8, 10, 12, 14]    # nWRP, son complément, leur répétition
+    assert options.well_formed(after)
     assert after[8] == 0xFF
     assert after[1] == 0xAA and after[16:18] == before[16:18] and after[24:26] == before[24:26]
     assert options.lifted(block(nwrp=0x30))[8] == 0x3F       # secteurs 4 à 7 laissés tels quels

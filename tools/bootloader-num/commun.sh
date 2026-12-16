@@ -76,11 +76,12 @@ empreinte() { shasum -a 256 "$1" | cut -d' ' -f1; }
 # octet FICHIER POSITION : valeur décimale d'un octet
 octet() { od -An -tu1 -j "$2" -N 1 "$1" | tr -d ' '; }
 
-# Octets d'option : 32 octets lus par la ROM en 0x1FFF0000 (alt 1). Toute
+# Octets d'option : 48 octets lus par la ROM en 0x1FFF0000 (alt 1). Toute
 # la logique est dans options.py (testé) ; ici, seulement la lecture et
 # l'écriture DFU.
 OPTIONS="$ICI/options.py"
 ADRESSE_OPTIONS=0x1FFF0000
+TAILLE_OPTIONS=48
 OPTIONS_LEVEES=0
 
 # controler_options FICHIER : 0 rien n'interdit d'écrire ; 3 bon, mais flash
@@ -93,8 +94,8 @@ controler_options() {
 
 # alt_options : l'alt 1 de la ROM est bien « Option Bytes » (refus sinon)
 alt_options() {
-    dfu_util -l 2>/dev/null | grep -i "\[$ROM\]" | grep -i "alt=1" | grep -qi "option" \
-        || erreur "L'alt 1 de la ROM n'est pas « Option Bytes » (dfu-util -l) : rien n'a été écrit."
+    dfu_util -l 2>/dev/null | grep -i "\[$ROM\]" | grep -i "alt=1" | grep -qi "option bytes */0x1FFF0000/01\*048 e" \
+        || erreur "L'alt 1 de la ROM n'est pas « Option Bytes /0x1FFF0000/01*048 e » (dfu-util -l) : rien n'a été écrit."
 }
 
 # ecrire_options FICHIER : SECOND et dernier endroit où ces scripts écrivent.
@@ -102,7 +103,7 @@ alt_options() {
 # quitte la ROM : il faut refaire 6 + reset pour la suite).
 ecrire_options() {
     present "$ROM" || erreur "La calculatrice n'est plus dans la ROM de ST (6 + reset)."
-    [ "$(wc -c < "$1" | tr -d ' ')" = 32 ] || erreur "Octets d'option : 32 octets attendus."
+    [ "$(wc -c < "$1" | tr -d ' ')" = "$TAILLE_OPTIONS" ] || erreur "Octets d'option : $TAILLE_OPTIONS octets attendus."
     alt_options
     dire "Écriture des octets d'option par la ROM de ST (la calculatrice redémarre)…"
     if [ -n "$PI" ]; then
@@ -119,7 +120,7 @@ relire_options() {
     sleep 3
     dire "Tenir 6, appuyer sur reset, relâcher (écran noir). J'attends la ROM de ST (2 min)…"
     attendre "$ROM" 120 || erreur "La calculatrice n'est pas revenue dans la ROM de ST."
-    lire "$ROM" 1 "$ADRESSE_OPTIONS" 32 "$2/$3" || erreur "Octets d'option illisibles après l'écriture."
+    lire "$ROM" 1 "$ADRESSE_OPTIONS" "$TAILLE_OPTIONS" "$2/$3" || erreur "Octets d'option illisibles après l'écriture."
     python3 "$OPTIONS" comparer "$1" "$2/$3"
 }
 
@@ -128,7 +129,7 @@ relire_options() {
 # protection des secteurs 0 à 3 est levée (et elle seule : RDP, BOOT_ADD0 et
 # BOOT_ADD1 recopiés et contrôlés), puis relue. OPTIONS_LEVEES=1 alors.
 preparer_options() {
-    lire "$ROM" 1 "$ADRESSE_OPTIONS" 32 "$1/options-avant.bin" \
+    lire "$ROM" 1 "$ADRESSE_OPTIONS" "$TAILLE_OPTIONS" "$1/options-avant.bin" \
         || erreur "Octets d'option illisibles par la ROM : rien n'a été écrit (docs/bootloader-num.md, « Octets d'option »)."
     dire "Octets d'option :"
     code=0
@@ -183,7 +184,7 @@ confirmer() {
 # options_inchangees DOSSIER : relit les octets d'option après l'écriture de
 # la flash (lecture seule) et les compare à ceux d'avant
 options_inchangees() {
-    lire "$ROM" 1 "$ADRESSE_OPTIONS" 32 "$1/options-apres.bin" || { dire "!! octets d'option illisibles après l'écriture"; return 1; }
+    lire "$ROM" 1 "$ADRESSE_OPTIONS" "$TAILLE_OPTIONS" "$1/options-apres.bin" || { dire "!! octets d'option illisibles après l'écriture"; return 1; }
     dire "Octets d'option après l'écriture :"
     python3 "$OPTIONS" controler "$1/options-apres.bin" || true
     python3 "$OPTIONS" comparer "$1/options-avant.bin" "$1/options-apres.bin"
