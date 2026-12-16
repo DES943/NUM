@@ -153,6 +153,15 @@ Dans l'ordre, pour **chaque** calculatrice :
    `FLASH_OPTCR1 = 0x00400080`, sha256 `a1edfd6383da4e2290f0f7b4c60f6a6f
    fa51481ab6c071b7b80591e62db3bd66`.
 2. Deuxième lecture, par la ROM de ST : procédure détaillée ci-dessous.
+   *Fait le 16/12/2026 sur la calculatrice du module A* : `0483:df11`,
+   flash interne lue deux fois, sha256 `a1edfd63…62db3bd66` (identique à la
+   lecture par le DFU de NUM) ; octets d'option `ff aa 00 55 | ff ff 00 00 |
+   80 00 7f ff | 40 00 bf ff | 00 ff ff 00 | ff 7f 00 80` (chaque groupe
+   répété) : RDP `0xAA`, **nWRP `0xFF`** (aucune protection permanente),
+   `BOOT_ADD0 0x0080`, `BOOT_ADD1 0x0040`, pas de PCROP ; `options.py
+   controler … --optcr 0xC0F0AAFD --optcr1 0x00400080` : conforme.
+   Sauvegardes dans `~/NUM-sauvegardes/bootloader/` (`…-rom-a1edfd6383da.bin`,
+   `.sha256`, `.options.bin`).
 3. `./tools/bootloader-num/construire.sh --comparer LA_SAUVEGARDE.bin`
    (fait : voir section 2).
 4. Copier la sauvegarde, son `.sha256` et ses octets d'option ailleurs (clé
@@ -178,14 +187,15 @@ dans une copie de travail de la branche `bootloader-num`.
    ssh martindespinay@num-5b12.local 'sudo dfu-util -l'
    ```
    Attendu : des lignes `[0483:df11]`, dont `alt=0, name="@Internal Flash
-   /0x08000000/…"` et `alt=1, name="@Option Bytes  /0x1FFF0000/01*032 e"`.
+   /0x08000000/…"` et `alt=1, name="@Option Bytes  /0x1FFF0000/01*048 e"`
+   (48 octets : la région porte aussi PCROP).
    Si l'alt 1 n'est pas « Option Bytes », s'arrêter et me donner la sortie.
 4. Lire :
 
    ```bash
    ./tools/bootloader-num/sauvegarder.sh --pi martindespinay@num-5b12.local
    ```
-   Le script ne fait que `dfu-util -U` (64 Ko en `0x08000000`, 32 octets en
+   Le script ne fait que `dfu-util -U` (64 Ko en `0x08000000`, 48 octets en
    `0x1FFF0000`). Attendu :
    - « Calculatrice dans la ROM de ST (6 + reset). » ;
    - octets d'option : RDP `0xAA`, **nWRP `0xFF` (aucun secteur protégé en
@@ -204,7 +214,7 @@ Sans le Mac, la même lecture depuis le Pi seul :
 
 ```bash
 sudo dfu-util -d 0483:df11 -a 0 -s 0x08000000:65536 -U ~/rom-bootloader.bin
-sudo dfu-util -d 0483:df11 -a 1 -s 0x1FFF0000:32 -U ~/rom-options.bin
+sudo dfu-util -d 0483:df11 -a 1 -s 0x1FFF0000:48 -U ~/rom-options.bin
 sha256sum ~/rom-bootloader.bin; od -An -tx1 ~/rom-options.bin
 ```
 
@@ -230,8 +240,9 @@ il faut réécrire les octets d'option (alt 1), après quoi la puce redémarre.
 `installer.sh` et `restaurer.sh` (`commun.sh`, `options.py`, testé dans
 `test_options.py`) :
 
-- lisent les 32 octets par la ROM et refusent si RDP ≠ `0xAA` ou
-  `BOOT_ADD1` ≠ `0x0040` ;
+- lisent les 48 octets par la ROM et refusent si RDP ≠ `0xAA`, si
+  `BOOT_ADD1` ≠ `0x0040`, ou si la lecture n'a pas la structure attendue
+  (deux octets, leurs compléments, puis la répétition, sur chaque ligne) ;
 - si les secteurs 0 à 3 sont protégés **en permanence** : phrase « LEVER LA
   PROTECTION », écriture d'une copie où seuls les bits nWRP0 à nWRP3 passent
   à 1 (RDP, `BOOT_ADD0`, `BOOT_ADD1` et le reste recopiés, contrôlés avant
@@ -331,19 +342,19 @@ d'écriture n'a été lancé.
 
 ## 7. Ce qui n'est pas vérifié
 
-- Calculatrice du module A : `BOOT_ADD1`, RDP mesurés sous NUM ; nWRP
-  permanent, lecture par la ROM et seconde empreinte à faire (section 3).
-  Calculatrice du module B : rien de mesuré.
+- Calculatrice du module A : tout est mesuré, par les deux chemins
+  (section 3). Calculatrice du module B : rien de mesuré.
 - La référence construite ici est identique au bootloader installé
   (section 2) : ce point est levé.
-- La lecture des octets d'option par la ROM (`-a 1 -s 0x1FFF0000:32`) et
-  leur disposition (RDP octet 1, nWRP octet 8, `BOOT_ADD1` octets 24–25) :
-  à confronter, à la lecture par la ROM, aux registres lus par `num flash
-  --etat` (`options.py controler … --optcr … --optcr1 …`). Si la ROM ne les
-  donne pas, `installer.sh` refuse.
+- La disposition des octets d'option (RDP octet 1, nWRP octet 8,
+  `BOOT_ADD1` octets 24–25) est confirmée par la lecture de la ROM et par
+  les registres lus sous NUM.
 - L'écriture des octets d'option par la ROM (`-a 1 -s 0x1FFF0000:will-reset
-  -D`) n'a jamais été faite ; elle ne sert que si nWRP est protégé en
-  permanence.
+  -D`, 48 octets) n'a jamais été faite, et rien ne dit que la ROM accepte
+  ce format tel quel. Elle ne sert que si nWRP est protégé en permanence, ce
+  qui n'est pas le cas de la calculatrice du module A ; elle demande sa
+  propre phrase (« LEVER LA PROTECTION »). Sur une calculatrice où elle
+  serait nécessaire : s'arrêter et étudier d'abord.
 - Le bootloader de NUM n'a jamais tourné. Points à regarder en premier :
   lecture du clavier juste après le reset (touche 4), démarrage du slot B
   sans passer par l'écran du menu, réveil par On/Off.
