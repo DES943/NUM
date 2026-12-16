@@ -11,7 +11,9 @@ Fichiers servis : .numv (préparés, aucun décodeur), GIF, PNG animés, WebP
 (Pillow), vidéos (PyAV, sinon ffmpeg). Une seule source par film suffit :
 LIRE porte les réglages de la calculatrice (taille, couleurs, images/s,
 delta, tramage) et pi-sim convertit à la demande, en mémoire (convert.py,
-cache --cache-mo). Un .numv part tel quel, dans son format. Calculatrice
+cache --cache-mo). Un .numv part tel quel si la calculatrice demande son
+format, sinon il est converti comme une vidéo (images recomposées à partir
+de ses tuiles). Calculatrice
 d'avant les réglages : format écrit dans le nom (« -160x120-256c »,
 « -320x240-16bits »…), sinon --format (160x120-palette par défaut),
 converti en direct comme avant.
@@ -453,8 +455,8 @@ class Server:
                 fmt_name = video.format_from_name(os.path.basename(item.path)) or settings.format_name
                 delta, fps, dither = self.delta, self.fps, self.library.dither
                 tiles = video.open_tiles(item.path, None if prepared else fmt_name, delta, self.log, dither)
-                how = "conversion en direct"
-            elif prepared:
+                how = f".numv tel quel ({tiles.fmt.name})" if prepared else "conversion en direct"
+            elif prepared and settings.format_name == item.fmt.name:
                 delta, fps = settings.delta, settings.fps
                 tiles = video.open_tiles(item.path, None, delta, self.log)
                 how = f".numv tel quel ({tiles.fmt.name})"
@@ -474,7 +476,7 @@ class Server:
             self._send(error_message("Vidéo illisible : choisissez-en une autre"))
             self.log(f"LIRE {name} : illisible ({error})")
             return True
-        self.log(play_description(item, settings, tiles, how, prepared))
+        self.log(play_description(item, settings, tiles, how, prepared and how.startswith(".numv")))
         if self.precalc is not None:
             self.precalc.remember(settings)     # précalculés ensuite pour toute la bibliothèque
         streamer = Streamer(self.link, self.session, self.log, tiles.fmt, delta, fps)

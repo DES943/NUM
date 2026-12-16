@@ -607,6 +607,39 @@ static void BuildName(char * out, size_t size, const char * version, const char 
   }
 }
 
+// Couleur de la pastille d'un statut (gris clair : pas de statut)
+static KDColor StatusColor(Update::Status status) {
+  switch (status) {
+    case Update::Status::Stable: return NumIcons::k_good;
+    case Update::Status::Test: return NumIcons::k_accent;
+    case Update::Status::Bug: return KDColor::RGB24(0xD32F2F);
+    case Update::Status::Obsolete: return KDColor::RGB24(0x8A8A8A);
+    default: return KDColor::RGB24(0xD8D8D8);
+  }
+}
+
+static I18n::Message StatusMessage(Update::Status status) {
+  switch (status) {
+    case Update::Status::Stable: return I18n::Message::LaboUpdateStatusStable;
+    case Update::Status::Test: return I18n::Message::LaboUpdateStatusTest;
+    case Update::Status::Bug: return I18n::Message::LaboUpdateStatusBug;
+    case Update::Status::Obsolete: return I18n::Message::LaboUpdateStatusObsolete;
+    default: return I18n::Message::LaboUpdateStatusNone;
+  }
+}
+
+// Pastille ronde de 9 pixels, centrée sur (cx, cy), peinte une seule fois par pixel
+static void DrawDot(KDContext * ctx, KDCoordinate cx, KDCoordinate cy, KDColor color, KDColor background) {
+  constexpr int k_halfWidths[9] = {2, 3, 4, 4, 4, 4, 4, 3, 2};
+  for (int dy = 0; dy < 9; dy++) {
+    int h = k_halfWidths[dy];
+    KDCoordinate y = cy - 4 + dy;
+    ctx->fillRect(KDRect(cx - 4, y, 4 - h, 1), background);
+    ctx->fillRect(KDRect(cx - h, y, 2 * h + 1, 1), color);
+    ctx->fillRect(KDRect(cx + h + 1, y, 4 - h, 1), background);
+  }
+}
+
 void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
   constexpr KDCoordinate k_rowsTop = 54;
   constexpr KDCoordinate k_updateRowHeight = 34;
@@ -622,7 +655,9 @@ void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
   I18n::Message titleMessage = step == Update::Step::Failed ? I18n::Message::LaboUpdateFailedTitle
                              : (step == Update::Step::Done ? I18n::Message::LaboUpdateDoneTitle
                              : (step == Update::Step::Confirm ? I18n::Message::LaboUpdateConfirmTitle
-                             : I18n::Message::LaboUpdate));
+                             : (step == Update::Step::ConfirmBug ? I18n::Message::LaboUpdateBugTitle
+                             : (step == Update::Step::Edit ? I18n::Message::LaboUpdateEditTitle
+                             : I18n::Message::LaboUpdate))));
   KDRect title(0, 2, width, 28);
   ctx->fillRect(KDRect(0, 0, width, 2).intersectedWith(rect), background);
   if (rect.intersects(title)) {
@@ -640,43 +675,136 @@ void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
   I18n::Message keysMessage = I18n::Message::LaboUpdateBackKeys;
 
   if (step == Update::Step::List && model->count() > 0) {
-    // Images du module : version et commit, puis fichier, date et taille
-    keysMessage = I18n::Message::LaboUpdateListKeys;
-    for (int i = 0; i < model->count(); i++) {
+    /* Rangées : « Revenir à la dernière stable » éventuel, puis les images
+     * (stables d'abord) ; pastille du statut, version et commit, puis la note
+     * (ou fichier, date et taille). La liste défile (k_visibleRows). */
+    keysMessage = model->notesSupported() ? I18n::Message::LaboUpdateListKeysNotes : I18n::Message::LaboUpdateListKeys;
+    int first = model->firstVisibleRow();
+    int last = model->rowCount() < first + Update::k_visibleRows ? model->rowCount() : first + Update::k_visibleRows;
+    for (int row = first; row < last; row++) {
       KDRect r(0, y, width, k_updateRowHeight);
       y += k_updateRowHeight;
       if (!rect.intersects(r)) {
         continue;
       }
-      const Update::Image * image = model->image(i);
-      bool selected = i == model->selected();
+      bool rollback = model->isRollbackRow(row);
+      const Update::Image * image = model->image(model->imageIndexOfRow(row));
+      bool selected = row == model->selected();
       KDColor bg = selected ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
       char first[k_textSize];
-      if (image->valid()) {
+      char raw[k_textSize];
+      raw[0] = 0;
+      if (rollback) {
+        strlcpy(first, I18n::translate(I18n::Message::LaboUpdateRollback), sizeof(first));
+        BuildName(raw, sizeof(raw), image->version, image->patch);
+        if (image->note[0] != 0) {
+          strlcat(raw, " - ", sizeof(raw));
+          strlcat(raw, image->note, sizeof(raw));
+        }
+      } else if (image->valid()) {
         BuildName(first, sizeof(first), image->version, image->patch);
-        if (Update::SameBuild(image, m_screen->installedVersion, m_screen->installedPatch)) {
+        if (model->installed(image)) {
           strlcat(first, I18n::translate(I18n::Message::LaboUpdateCurrent), sizeof(first));
         }
       } else {
         strlcpy(first, I18n::translate(I18n::Message::LaboUpdateInvalid), sizeof(first));
       }
-      char raw[k_textSize];
-      raw[0] = 0;
-      strlcat(raw, image->name, sizeof(raw));
-      strlcat(raw, "  ", sizeof(raw));
-      strlcat(raw, image->date, sizeof(raw));
-      strlcat(raw, "  ", sizeof(raw));
-      AppendNumber(raw, sizeof(raw), static_cast<int>((image->size + 1023) / 1024));
-      strlcat(raw, I18n::translate(I18n::Message::LaboKilobytes), sizeof(raw));
-      char second[k_textSize + 32];
-      Link::DrawableText(raw, second, sizeof(second));
+      if (!rollback) {
+        if (image->note[0] != 0) {
+          strlcat(raw, image->note, sizeof(raw));
+        } else {
+          strlcat(raw, image->name, sizeof(raw));
+          strlcat(raw, "  ", sizeof(raw));
+          strlcat(raw, image->date, sizeof(raw));
+          strlcat(raw, "  ", sizeof(raw));
+          AppendNumber(raw, sizeof(raw), static_cast<int>((image->size + 1023) / 1024));
+          strlcat(raw, I18n::translate(I18n::Message::LaboKilobytes), sizeof(raw));
+        }
+      }
+      // TinyFont a les lettres accentuées précomposées : la note s'affiche telle quelle
       char fitted[k_textSize + 32];
-      FitText(fitted, sizeof(fitted), second, (width - 24) / KDFont::TinyFont->glyphSize().width());
-      DrawLine(ctx, KDRect(0, r.y(), width, 19), first, KDFont::SmallFont,
-               image->valid() ? Palette::PrimaryText : Palette::SecondaryText, bg, false, 12);
-      DrawLine(ctx, KDRect(0, r.y() + 19, width, r.height() - 20), fitted, KDFont::TinyFont, Palette::SecondaryText, bg, false, 12);
+      FitText(fitted, sizeof(fitted), raw, (width - 30) / KDFont::TinyFont->glyphSize().width());
+      constexpr KDCoordinate k_textLeft = 24;
+      KDRect dotBand(0, r.y(), k_textLeft, 19);
+      FillExcept(ctx, dotBand, KDRect(k_textLeft - 14, r.y() + 5, 9, 9), bg);
+      DrawDot(ctx, k_textLeft - 10, r.y() + 9, StatusColor(rollback ? Update::Status::Stable : image->status), bg);
+      DrawLine(ctx, KDRect(k_textLeft, r.y(), width - k_textLeft, 19), first, KDFont::SmallFont,
+               image->valid() ? Palette::PrimaryText : Palette::SecondaryText, bg, false, 0);
+      DrawLine(ctx, KDRect(0, r.y() + 19, width, r.height() - 20), fitted, KDFont::TinyFont,
+               Palette::SecondaryText, bg, false, k_textLeft);
       ctx->fillRect(KDRect(0, r.bottom(), width, 1), Palette::ListCellBorder);
     }
+    // Indication de défilement : il reste des rangées au-dessus ou en dessous
+    KDRect more(0, y, width, 4);
+    ctx->fillRect(more.intersectedWith(rect), background);
+    if (last < model->rowCount()) {
+      ctx->fillRect(KDRect(width / 2 - 6, y + 1, 13, 2).intersectedWith(rect), Palette::SecondaryText);
+    }
+    y += 4;
+  } else if (step == Update::Step::Edit) {
+    // Statut (pastille + nom, Gauche/Droite) et note (texte tapé), champ choisi surligné
+    keysMessage = I18n::Message::LaboUpdateEditKeys;
+    const Update::Image * image = model->targetImage();
+    char line[k_textSize];
+    BuildName(line, sizeof(line), image->version, image->patch);
+    KDRect nameLine(0, y, width, k_lineHeight);
+    if (rect.intersects(nameLine)) {
+      DrawLine(ctx, nameLine, line, KDFont::SmallFont, NumIcons::k_accent, background, true);
+    }
+    y += k_lineHeight;
+    ctx->fillRect(KDRect(0, y, width, 6).intersectedWith(rect), background);
+    y += 6;
+    for (int field = 0; field < 2; field++) {
+      KDRect r(0, y, width, k_updateRowHeight);
+      y += k_updateRowHeight;
+      if (!rect.intersects(r)) {
+        continue;
+      }
+      KDColor bg = field == model->editField() ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
+      char text[k_textSize + 32];
+      if (field == 0) {
+        strlcpy(text, I18n::translate(I18n::Message::LaboUpdateStatusLabel), sizeof(text));
+        strlcat(text, "< ", sizeof(text));
+        strlcat(text, I18n::translate(StatusMessage(model->editStatus())), sizeof(text));
+        strlcat(text, " >", sizeof(text));
+        KDCoordinate cy = r.y() + r.height() / 2;
+        FillExcept(ctx, KDRect(0, r.y(), 24, r.height()), KDRect(10, cy - 4, 9, 9), bg);
+        DrawDot(ctx, 14, cy, StatusColor(model->editStatus()), bg);
+        DrawLine(ctx, KDRect(24, r.y(), width - 24, r.height()), text, KDFont::SmallFont, Palette::PrimaryText, bg, false, 0);
+      } else {
+        // Note : une ligne en TinyFont (accents précomposés), curseur « _ » quand le champ est choisi
+        strlcpy(text, model->editNote(), sizeof(text));
+        if (field == model->editField()) {
+          strlcat(text, "_", sizeof(text));
+        }
+        char fitted[k_textSize + 32];
+        int maxGlyphs = (width - 30) / KDFont::TinyFont->glyphSize().width();
+        int glyphs = Update::GlyphCount(text);
+        const char * shown = text;
+        while (glyphs > maxGlyphs) {          // la fin reste visible pendant la frappe
+          shown++;
+          while ((static_cast<uint8_t>(*shown) & 0xC0) == 0x80) {
+            shown++;
+          }
+          glyphs--;
+        }
+        strlcpy(fitted, shown, sizeof(fitted));
+        DrawLine(ctx, KDRect(0, r.y(), width, 17), I18n::translate(I18n::Message::LaboUpdateNoteLabel),
+                 KDFont::SmallFont, Palette::PrimaryText, bg, false, 12);
+        DrawLine(ctx, KDRect(0, r.y() + 17, width, r.height() - 17), fitted, KDFont::TinyFont,
+                 Palette::PrimaryText, bg, false, 12);
+      }
+      ctx->fillRect(KDRect(0, r.bottom(), width, 1), Palette::ListCellBorder);
+    }
+    char help[k_textSize];
+    strlcpy(help, I18n::translate(model->editField() == 0 ? I18n::Message::LaboUpdateEditHelpStatus
+                                                         : I18n::Message::LaboUpdateEditHelpNote), sizeof(help));
+    KDRect helpLine(0, y + 4, width, k_lineHeight);
+    ctx->fillRect(KDRect(0, y, width, 4).intersectedWith(rect), background);
+    if (rect.intersects(helpLine)) {
+      DrawLine(ctx, helpLine, help, KDFont::SmallFont, Palette::SecondaryText, background, true);
+    }
+    y = helpLine.bottom() + 1;
   } else {
     // Écrans de texte : lignes centrées
     struct TextLine { const char * text; KDColor color; };
@@ -698,16 +826,52 @@ void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
         add(I18n::translate(I18n::Message::LaboUpdateNone2), Palette::PrimaryText);
         break;
       case Update::Step::Confirm: {
-        const Update::Image * image = model->selectedImage();
-        keysMessage = I18n::Message::LaboUpdateConfirmKeys;
+        const Update::Image * image = model->targetImage();
+        bool bug = image != nullptr && image->status == Update::Status::Bug;
+        keysMessage = bug ? I18n::Message::LaboUpdateBugKeys : I18n::Message::LaboUpdateConfirmKeys;
         BuildName(buffers[0], k_textSize, image != nullptr ? image->version : "", image != nullptr ? image->patch : "");
         add(buffers[0], NumIcons::k_accent);
+        if (image != nullptr && (image->status != Update::Status::None || image->note[0] != 0)) {
+          // Une ligne : « stable - note » ; la note passe en caractères de SmallFont
+          buffers[2][0] = 0;
+          if (image->status != Update::Status::None) {
+            strlcpy(buffers[2], I18n::translate(StatusMessage(image->status)), k_textSize);
+          }
+          if (image->note[0] != 0) {
+            if (buffers[2][0] != 0) {
+              strlcat(buffers[2], " - ", k_textSize);
+            }
+            Link::DrawableText(image->note, buffers[1], k_textSize);
+            strlcat(buffers[2], buffers[1], k_textSize);
+          }
+          FitText(wrapped[0], k_textSize, buffers[2], maxGlyphs);
+          add(wrapped[0], bug ? StatusColor(Update::Status::Bug) : Palette::SecondaryText);
+        }
         add("", background);
-        add(I18n::translate(I18n::Message::LaboUpdateConfirm1), Palette::PrimaryText);
-        add(I18n::translate(I18n::Message::LaboUpdateConfirm2), Palette::PrimaryText);
+        if (bug) {
+          add(I18n::translate(I18n::Message::LaboUpdateBug1), StatusColor(Update::Status::Bug));
+          add(I18n::translate(I18n::Message::LaboUpdateBug2), Palette::PrimaryText);
+        } else {
+          add(I18n::translate(I18n::Message::LaboUpdateConfirm1), Palette::PrimaryText);
+          add(I18n::translate(I18n::Message::LaboUpdateConfirm2), Palette::PrimaryText);
+          add(I18n::translate(I18n::Message::LaboUpdateConfirm3), Palette::PrimaryText);
+        }
+        break;
+      }
+      case Update::Step::ConfirmBug: {
+        const Update::Image * image = model->targetImage();
+        keysMessage = I18n::Message::LaboUpdateConfirmKeys;
+        BuildName(buffers[0], k_textSize, image != nullptr ? image->version : "", image != nullptr ? image->patch : "");
+        add(buffers[0], StatusColor(Update::Status::Bug));
+        add("", background);
+        add(I18n::translate(I18n::Message::LaboUpdateBugConfirm1), Palette::PrimaryText);
+        add(I18n::translate(I18n::Message::LaboUpdateBugConfirm2), Palette::PrimaryText);
+        add("", background);
         add(I18n::translate(I18n::Message::LaboUpdateConfirm3), Palette::PrimaryText);
         break;
       }
+      case Update::Step::Edit:
+        break;
       case Update::Step::Starting:
         add(I18n::translate(I18n::Message::LaboUpdateStarting), Palette::PrimaryText);
         break;

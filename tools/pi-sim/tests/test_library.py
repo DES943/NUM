@@ -326,6 +326,40 @@ def test_speed_command_plays_twice_as_fast(tmp_path):
     assert 0.8 < rate(5, 6) < 1.2
 
 
+def test_prepared_numv_follows_the_size_and_colour_settings(tmp_path):
+    """Un .numv préparé en 320x240-16bits, demandé en 160x120 256 couleurs :
+    converti (images recomposées à partir de ses tuiles), pas envoyé tel
+    quel ; demandé dans son format : tel quel."""
+    gif = make_gif(os.path.join(tmp_path, "src.gif"), count=40)
+    numv.prepare(gif, os.path.join(tmp_path, "clip.numv"), "320x240-16bits", fps=10,
+                 log=lambda _: None, progress=False)
+    os.remove(gif)
+    for settings, expected, how in ((library.PlaySettings(size=0, colors=1, fps=15), "160x120-palette",
+                                     "conversion"),
+                                    (library.PlaySettings(size=1, colors=0, fps=15), "320x240-16bits",
+                                     ".numv préparé")):
+        wire = Wire()
+        lib = library.Library([str(tmp_path)], log=lambda _: None)
+        logs = []
+        server = library.Server(wire, wire.pi, lib, logs.append, fps=30)
+
+        def on_calc(port, data):
+            if port == video.PORT_VIDEO and data[0] == video.START:
+                wire.calc.send_normal(video.PORT_CATALOG, bytes([video.STOP]))
+                wire.calc.send_normal(video.PORT_VIDEO, summary(reason=1))
+        wire.on_calc = on_calc
+        original_print = video.print_result
+        video.print_result = lambda result, log: None
+        try:
+            assert server.play(lib.scan()[0].name, settings)
+        finally:
+            video.print_result = original_print
+            server.cache.close()
+        starts = [d for p, d in wire.received if p == video.PORT_VIDEO and d[0] == video.START]
+        assert starts and starts[0][1] == FORMATS[expected].code
+        assert any(how in line for line in logs if line.startswith("lecture")), logs
+
+
 def test_play_unknown_name_sends_error(tmp_path):
     wire = Wire()
     lib = library.Library([str(tmp_path)], log=lambda _: None)

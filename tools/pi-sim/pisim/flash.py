@@ -122,6 +122,98 @@ def inspect_image(data: bytes) -> ImageInfo:
                      sha256=hashlib.sha256(data).hexdigest())
 
 
+# ---------- Notes des images (même nom, .json) ----------
+# {"statut": "stable|test|bug|obsolete", "note": "≤ 60 caractères",
+#  "date": "AAAA-MM-JJ HH:MM", "commit": "2fd7319"}
+
+STATUSES = ("stable", "test", "bug", "obsolete")
+STATUS_LABELS = {"stable": "stable", "test": "test", "bug": "bug", "obsolete": "obsolète", "": "—"}
+STATUS_CODES = {"": 0, "stable": 1, "test": 2, "bug": 3, "obsolete": 4}   # octet du protocole (§8.9)
+NOTE_MAX = 60               # caractères
+KEEP_RECENT = 5             # --nettoyer garde les 5 plus récentes
+INSTALLED_FILE = "installee.json"
+
+
+def normalize_status(text: str) -> str:
+    """« obsolète », « Stable »… → identifiant ; ValueError sinon."""
+    value = (text or "").strip().lower().replace("è", "e").replace("é", "e")
+    if value not in STATUSES:
+        raise ValueError(f"statut inconnu : « {text} » (stable, test, bug ou obsolète)")
+    return value
+
+
+def clean_note(text: str) -> str:
+    """Une ligne, espaces resserrés ; ValueError au-delà de NOTE_MAX caractères."""
+    note = " ".join((text or "").split())
+    if len(note) > NOTE_MAX:
+        raise ValueError(f"note trop longue ({len(note)} caractères, {NOTE_MAX} au plus)")
+    return note
+
+
+def notes_path(image) -> Path:
+    return Path(image).with_suffix(".json")
+
+
+def read_notes(image) -> dict:
+    """Notes de l'image ({} sans fichier ou s'il est illisible)."""
+    try:
+        data = json.loads(notes_path(image).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    status = data.get("statut", "")
+    try:
+        status = normalize_status(status) if status else ""
+    except ValueError:
+        status = ""
+    note = data.get("note", "")
+    return {"statut": status, "note": note if isinstance(note, str) else "",
+            "date": str(data.get("date", "")), "commit": str(data.get("commit", ""))}
+
+
+def write_notes(image, status: str, note=None, commit: str = "") -> dict:
+    """Écrit (en remplaçant d'un coup) les notes d'une image. note=None garde
+    l'ancienne. Lève ValueError (statut, note)."""
+    status = normalize_status(status)
+    old = read_notes(image)
+    note = clean_note(old.get("note", "") if note is None else note)
+    record = {"statut": status, "note": note, "date": time.strftime("%Y-%m-%d %H:%M"),
+              "commit": commit or old.get("commit", "")}
+    target = notes_path(image)
+    temporary = target.with_name("." + target.name + ".part")
+    temporary.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(temporary, target)
+    return record
+
+
+def read_installed(folder=None):
+    """(version, commit) de NUM sur la calculatrice, tel que le module l'a
+    appris en dernier (Labo, ou flash vérifié) ; None s'il ne sait pas."""
+    path = (Path(folder) if folder else firmware_dir()) / INSTALLED_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return str(data["version"]), str(data["commit"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def record_installed(version: str, commit: str, folder=None) -> None:
+    if not commit:
+        return
+    folder = Path(folder) if folder else firmware_dir()
+    if read_installed(folder) == (version, commit):
+        return
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / ("." + INSTALLED_FILE + ".part")
+        temporary.write_text(json.dumps({"version": version, "commit": commit,
+                                         "date": time.strftime("%Y-%m-%d %H:%M")}) + "\n", encoding="utf-8")
+        os.replace(temporary, folder / INSTALLED_FILE)
+    except OSError:
+        pass
+
+
 @dataclass(frozen=True)
 class Entry:
     """Une image du dossier NUM-firmware, telle que la montre le Labo."""
@@ -131,10 +223,16 @@ class Entry:
     mtime: float
     info: object      # ImageInfo, ou None si l'image est refusée
     problem: str
+    status: str = ""  # STATUSES, ou "" sans notes
+    note: str = ""
 
     @property
     def date(self) -> str:
         return time.strftime("%d/%m/%Y %H:%M", time.localtime(self.mtime))
+
+    def is_installed(self, installed) -> bool:
+        return bool(installed and self.info is not None and self.info.patch
+                    and (self.info.version, self.info.patch) == tuple(installed))
 
 
 def list_images(folder=None):
@@ -156,9 +254,40 @@ def list_images(folder=None):
         except OSError as error:
             info, problem, stat = None, f"Illisible : {error}", None
         if stat is not None:
-            entries.append(Entry(path, path.name, stat.st_size, stat.st_mtime, info, problem))
+            notes = read_notes(path)
+            entries.append(Entry(path, path.name, stat.st_size, stat.st_mtime, info, problem,
+                                 notes.get("statut", ""), notes.get("note", "")))
     entries.sort(key=lambda e: e.mtime, reverse=True)
     return entries
+
+
+def labo_order(entries):
+    """Ordre du Labo : les stables (la plus récente d'abord), puis les autres
+    par date, les obsolètes en dernier."""
+    rank = {"stable": 0, "obsolete": 2}
+    return sorted(entries, key=lambda e: (rank.get(e.status, 1), -e.mtime))
+
+
+def find_image(name: str, folder=None):
+    """Chemin d'une image : chemin donné, ou nom cherché dans le dossier."""
+    folder = Path(folder) if folder else firmware_dir()
+    path = Path(name)
+    if not path.exists() and os.sep not in name and (folder / name).exists():
+        path = folder / name
+    return path
+
+
+def cleanup_plan(entries, installed):
+    """(gardées, à supprimer) pour --nettoyer : l'image installée, toutes les
+    stables et les KEEP_RECENT plus récentes restent."""
+    recent = {e.path for e in sorted(entries, key=lambda e: e.mtime, reverse=True)[:KEEP_RECENT]}
+    keep, drop = [], []
+    for entry in entries:
+        if entry.path in recent or entry.status == "stable" or entry.is_installed(installed):
+            keep.append(entry)
+        else:
+            drop.append(entry)
+    return keep, drop
 
 
 # ---------- Mode examen (comme le bootloader 1.1.4) ----------
@@ -463,6 +592,9 @@ def flash_image(path, log=print, assume_yes=False, from_labo=False, dfu=None, jo
         journal.write(etape="refus", image=path.name, raison=str(error))
         return 1
     log(f"image : {info.label()}, {_kb(info.size)}, sha256 {info.sha256[:16]}…")
+    notes = read_notes(path)
+    if notes.get("statut") == "bug":
+        log("ATTENTION : cette image est marquée « bug »" + (f" ({notes['note']})" if notes.get("note") else "") + ".")
     dfu = dfu or Dfu(log)
     if dfu.tool is None:
         log("dfu-util manque sur ce module : sudo apt install dfu-util (ou relancer l'installation).")
@@ -528,6 +660,7 @@ def flash_image(path, log=print, assume_yes=False, from_labo=False, dfu=None, jo
             return 3
         if answer.get("ok"):
             result = "ok"
+            record_installed(answer["version"], answer["commit"])
             log(f"NUM {answer['version']} ({answer['commit']}) répond : version vérifiée.")
             return 0
         if "version" in answer:
@@ -564,9 +697,12 @@ def optcr_text(optcr: int, optcr1: int):
     nwrp = (optcr >> 16) & 0xFF
     lines = [f"FLASH_OPTCR  = 0x{optcr:08X} (RDP 0x{rdp:02X} : "
              f"{'niveau 0, lecture libre' if rdp == 0xAA else 'niveau 2, définitif' if rdp == 0xCC else 'niveau 1'} ; "
-             f"nWRP 0x{nwrp:02X} : {'aucun secteur protégé' if nwrp == 0xFF else 'secteurs protégés en écriture'})",
+             f"nWRP 0x{nwrp:02X} : {'aucun secteur protégé' if nwrp == 0xFF else 'secteurs protégés en écriture pour cette session'})",
              f"FLASH_OPTCR1 = 0x{optcr1:08X} (BOOT_ADD0 0x{boot_add0:04X} → 0x{boot_add0 << 14:08X}, "
              f"BOOT_ADD1 0x{boot_add1:04X} → 0x{boot_add1 << 14:08X})"]
+    if nwrp != 0xFF:
+        lines.append("nWRP : valeur du registre, posée par le bootloader au démarrage du slot sans être "
+                     "programmée (pas d'OPTSTRT) ; la valeur permanente se lit par la ROM (6 + reset).")
     if boot_add1 == 0x0040:
         lines.append("BOOT_ADD1 d'usine : 6 + reset démarre la ROM de ST sans exécuter le bootloader "
                      "(vrai chemin de secours).")
@@ -612,12 +748,77 @@ def show_state(log=print, save_bootloader=False, dfu=None) -> int:
         return 1
 
 
-def show_images(log=print) -> int:
-    entries = list_images()
+def show_images(log=print, folder=None) -> int:
+    """« num flash --liste » : dans l'ordre du Labo, statut et note."""
+    entries = labo_order(list_images(folder))
     if not entries:
-        log(f"aucune image dans {firmware_dir()}")
+        log(f"aucune image dans {folder or firmware_dir()}")
         return 0
+    installed = read_installed(folder)
     for entry in entries:
         what = entry.info.label() if entry.info else f"refusée : {entry.problem}"
-        log(f"  {entry.name:<28} {entry.date}  {_kb(entry.size):>8}  {what}")
+        mark = "*" if entry.is_installed(installed) else " "
+        log(f"{mark} {entry.name:<28} {entry.date}  {_kb(entry.size):>8}  "
+            f"{STATUS_LABELS.get(entry.status, entry.status):<8}  {what}")
+        if entry.note:
+            log(f"    {entry.note}")
+    if installed:
+        log(f"* installée : NUM {installed[0]} ({installed[1]})")
+    return 0
+
+
+def note_image(name: str, status: str, note=None, log=print, folder=None) -> int:
+    """« num flash --noter IMAGE --statut S [--note TEXTE] »."""
+    path = find_image(name, folder)
+    if not path.is_file():
+        log(f"image introuvable : {name}")
+        return 1
+    try:
+        info = inspect_image(path.read_bytes())
+    except (OSError, ImageError) as error:
+        log(f"image refusée : {error}")
+        return 1
+    try:
+        record = write_notes(path, status, note, info.patch)
+    except (ValueError, OSError) as error:
+        log(str(error))
+        return 1
+    log(f"{path.name} : {STATUS_LABELS[record['statut']]}" + (f", « {record['note']} »" if record["note"] else ""))
+    return 0
+
+
+def clean_images(log=print, assume_yes=False, confirm=input, folder=None) -> int:
+    """« num flash --nettoyer » : garde l'image installée, toutes les stables
+    et les 5 plus récentes ; demande confirmation avant de supprimer."""
+    entries = list_images(folder)
+    installed = read_installed(folder)
+    keep, drop = cleanup_plan(entries, installed)
+    if installed is None:
+        log("image installée inconnue du module (ouvre Labo > Outils > Mise à jour une fois) : "
+            "seules les stables et les 5 plus récentes sont sûres d'être gardées.")
+    if not drop:
+        log(f"rien à supprimer ({len(keep)} image(s) gardée(s)).")
+        return 0
+    log(f"gardées ({len(keep)}) :")
+    for entry in keep:
+        log(f"  {entry.name}  {STATUS_LABELS.get(entry.status, entry.status)}"
+            + ("  installée" if entry.is_installed(installed) else ""))
+    log(f"à supprimer ({len(drop)}) :")
+    for entry in drop:
+        log(f"  {entry.name}  {entry.date}  {STATUS_LABELS.get(entry.status, entry.status)}"
+            + (f"  « {entry.note} »" if entry.note else ""))
+    if not assume_yes:
+        answer = confirm(f"Supprimer ces {len(drop)} image(s) et leurs notes ? [o/N] ")
+        if answer.strip().lower() not in ("o", "oui", "y", "yes"):
+            log("Abandon : rien n'a été supprimé.")
+            return 1
+    for entry in drop:
+        for victim in (entry.path, notes_path(entry.path)):
+            try:
+                victim.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                log(f"  {victim.name} non supprimé : {error}")
+    log(f"{len(drop)} image(s) supprimée(s).")
     return 0

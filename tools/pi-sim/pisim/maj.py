@@ -36,6 +36,7 @@ LIST = 0x01
 INSTALL = 0x02
 STATE = 0x03
 READY = 0x04
+NOTE = 0x05                 # NOTER : nom\0, statut u8, note\0
 # Pi → calculatrice
 IMAGE = 0x81
 END_OF_LIST = 0x82
@@ -51,6 +52,7 @@ STATE_EXAM = 1 << 0
 STATE_AFTER_UPDATE = 1 << 1
 IMAGE_VALID = 1 << 0
 LIST_TOOL = 1 << 0          # dfu-util est installé sur le module
+LIST_NOTES = 1 << 1         # le module garde statut et note (NOTER accepté)
 
 # Codes de RÉSULTAT
 R_OK = 0
@@ -61,9 +63,11 @@ R_FLASH = 4                 # écriture ou relecture en échec
 R_VERSION = 5               # NUM a redémarré, mais pas dans la version attendue
 R_BUSY = 6
 
-MAX_IMAGES = 4              # rangées de l'écran (k_maxImages)
+MAX_IMAGES = 8              # k_maxImages : stables d'abord (flash.labo_order)
 NAME_MAX = 39               # k_nameSize - 1
 TEXT_MAX = 90               # k_messageSize, avec la marge des accents
+NOTE_BYTES = 96             # k_noteSize - 1 : 60 caractères, accents compris
+STATUS_BY_CODE = {code: name for name, code in flash.STATUS_CODES.items()}
 
 
 def socket_path() -> str:
@@ -84,15 +88,46 @@ def _text(text: str, limit: int) -> bytes:
 
 
 def image_message(index: int, total: int, entry: "flash.Entry") -> bytes:
+    """IMAGE ; statut u8 et note\0 à la fin (un Labo plus ancien les ignore)."""
     info = entry.info
     flags = IMAGE_VALID if info is not None else 0
     return (bytes([IMAGE, index, min(total, 255), flags]) + entry.size.to_bytes(4, "little")
             + _text(info.version if info else "", 15) + _text(info.patch if info else "", 8)
-            + _text(entry.date, 16) + _text(entry.name, NAME_MAX))
+            + _text(entry.date, 16) + _text(entry.name, NAME_MAX)
+            + bytes([flash.STATUS_CODES.get(entry.status, 0)]) + _text(entry.note, NOTE_BYTES))
 
 
 def end_message(total: int, tool: bool) -> bytes:
-    return bytes([END_OF_LIST, min(total, 255), LIST_TOOL if tool else 0])
+    return bytes([END_OF_LIST, min(total, 255), (LIST_TOOL if tool else 0) | LIST_NOTES])
+
+
+def parse_list(data: bytes):
+    """LISTE : (version, commit) installés, ou None (Labo d'avant les notes)."""
+    parts = data[1:].split(b"\0")
+    if len(parts) < 3 or not parts[1]:
+        return None
+    try:
+        return parts[0].decode("utf-8"), parts[1].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def parse_note(data: bytes):
+    """NOTER : (nom, statut, note) ; None si mal formé."""
+    if len(data) < 4 or data[0] != NOTE:
+        return None
+    end = data.find(b"\0", 1)
+    if end < 0 or end + 1 >= len(data):
+        return None
+    code = data[end + 1]
+    if code not in STATUS_BY_CODE or code == 0:
+        return None
+    try:
+        name = data[1:end].decode("utf-8")
+        note = data[end + 2:].split(b"\0")[0].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return name, STATUS_BY_CODE[code], note
 
 
 def result_message(code: int, text: str = "") -> bytes:
@@ -167,12 +202,18 @@ class UpdateService:
             return
         kind = data[0]
         if kind == LIST:
+            installed = parse_list(data)
+            if installed is not None:
+                flash.record_installed(*installed, folder=self.folder)
             self._send_list()
+        elif kind == NOTE:
+            self._note(data)
         elif kind == INSTALL:
             self._install(data[1:].split(b"\0")[0].decode("utf-8", "replace"))
         elif kind == STATE:
             state = parse_state(data)
             if state is not None:
+                flash.record_installed(state["version"], state["commit"], folder=self.folder)
                 with self._lock:
                     self._state, self._state_at = state, time.monotonic()
                     self._lock.notify_all()
@@ -186,8 +227,25 @@ class UpdateService:
                 self._busy_until = time.monotonic() + 30
                 self._spawn(pending)
 
+    def _note(self, data: bytes) -> None:
+        """NOTER : statut et note changés depuis la calculatrice, puis la liste à nouveau."""
+        parsed = parse_note(data)
+        entry = None
+        if parsed is not None:
+            entry = next((e for e in flash.list_images(self.folder) if e.name == parsed[0]), None)
+        if entry is None or entry.info is None:
+            self._post(result_message(R_IMAGE, "Image introuvable sur le module."))
+            return
+        try:
+            flash.write_notes(entry.path, parsed[1], parsed[2], entry.info.patch)
+        except (ValueError, OSError) as error:
+            self._post(result_message(R_IMAGE, str(error)))
+            return
+        self.log(f"mise à jour : {entry.name} noté {flash.STATUS_LABELS[parsed[1]]} depuis le Labo")
+        self._send_list()
+
     def _send_list(self) -> None:
-        entries = flash.list_images(self.folder)
+        entries = flash.labo_order(flash.list_images(self.folder))
         shown = entries[:MAX_IMAGES]
         self.log(f"mise à jour : {len(entries)} image(s) dans {self.folder}")
         for index, entry in enumerate(shown):

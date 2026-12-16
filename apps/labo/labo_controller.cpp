@@ -259,8 +259,8 @@ void LaboController::updateLink() {
       && !m_listAsked && m_session->isConnected()) {
     /* Le Labo vient peut-être d'être ouvert : la LISTE part quand la session
      * est établie, et le délai de réponse compte à partir de là */
-    uint8_t payload[4];
-    sendUpdate(payload, Update::Model::EncodeList(payload, sizeof(payload)));
+    uint8_t payload[32];
+    sendUpdate(payload, Update::Model::EncodeList(payload, sizeof(payload), NUM_VERSION, Ion::patchLevel()));
     m_update.startListing(m_screen.now);
     m_listAsked = true;
   }
@@ -405,6 +405,7 @@ void LaboController::sendState() {
 }
 
 void LaboController::openUpdate() {
+  m_update.setInstalled(NUM_VERSION, Ion::patchLevel());
   if (SlotBExamActive()) {
     m_update.fail(Update::Problem::Exam);
   } else {
@@ -481,15 +482,23 @@ bool LaboController::handleUpdateEvent(Ion::Events::Event event) {
         }
         return true;
       }
+      if (event == Ion::Events::Right) {
+        // Statut et note de l'image (module qui les garde)
+        if (m_update.startEdit()) {
+          m_view.reloadUpdate();
+        }
+        return true;
+      }
       break;
     case Update::Step::Confirm:
+    case Update::Step::ConfirmBug:
       if (ok) {
         if (SlotBExamActive()) {
           m_update.fail(Update::Problem::Exam);
-        } else {
+        } else if (m_update.start(m_screen.now)) {
+          // Image « bug » : start() n'aboutit qu'à la seconde confirmation
           uint8_t payload[Update::k_nameSize + 2];
-          sendUpdate(payload, Update::Model::EncodeInstall(payload, sizeof(payload), m_update.selectedImage()->name));
-          m_update.start(m_screen.now);
+          sendUpdate(payload, Update::Model::EncodeInstall(payload, sizeof(payload), m_update.targetImage()->name));
         }
         m_view.reloadUpdate();
         return true;
@@ -500,6 +509,31 @@ bool LaboController::handleUpdateEvent(Ion::Events::Event event) {
         return true;
       }
       break;
+    case Update::Step::Edit: {
+      bool changed = false;
+      if (ok) {
+        uint8_t payload[Update::k_maxPayload];
+        sendUpdate(payload, m_update.commitEdit(payload, sizeof(payload), m_screen.now));
+        changed = true;
+      } else if (event == Ion::Events::Back) {
+        changed = m_update.cancel();
+      } else if (event == Ion::Events::Up || event == Ion::Events::Down) {
+        changed = m_update.editMoveField(event == Ion::Events::Down ? 1 : -1);
+      } else if (event == Ion::Events::Left || event == Ion::Events::Right) {
+        changed = m_update.editCycle(event == Ion::Events::Right ? 1 : -1);
+      } else if (event == Ion::Events::Backspace || event == Ion::Events::Clear) {
+        changed = m_update.editErase(event == Ion::Events::Clear);
+      } else if (event.hasText() && event.text()[0] != 0) {
+        changed = m_update.editType(event.text());
+      } else if (event == Ion::Events::Home || event == Ion::Events::OnOff || event == Ion::Events::USBPlug) {
+        break;
+      }
+      if (changed) {
+        m_view.reloadUpdate();
+      }
+      // Les autres touches (alpha, shift…) restent au système ; le reste est absorbé
+      return changed || !(event == Ion::Events::Alpha || event == Ion::Events::Shift || event == Ion::Events::AlphaLock);
+    }
     case Update::Step::Starting:
       // Le Pi vérifie l'image : Retour attend sa réponse (ou le délai)
       if (event == Ion::Events::Back) {

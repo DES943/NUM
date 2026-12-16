@@ -71,13 +71,153 @@ QUIZ_CASE(labo_update_more_images_than_rows) {
   Model model;
   uint8_t message[k_maxPayload];
   model.startListing(0);
-  for (uint8_t i = 0; i < 7; i++) {
-    size_t n = ImageMessage(message, i, 7, k_imageValid, 1000, "1.0.0", "abc", "", "a.bin");
+  for (uint8_t i = 0; i < 11; i++) {
+    size_t n = ImageMessage(message, i, 11, k_imageValid, 1000, "1.0.0", "abc", "", "a.bin");
     model.receive(message, n, 10);
   }
-  const uint8_t end[] = {static_cast<uint8_t>(Command::EndOfList), 7, 1};
+  const uint8_t end[] = {static_cast<uint8_t>(Command::EndOfList), 11, 1};
   model.receive(end, sizeof(end), 20);
-  quiz_assert(model.count() == k_maxImages && model.total() == 7);
+  quiz_assert(model.count() == k_maxImages && model.total() == 11);
+  quiz_assert(!model.notesSupported());                 // module d'avant les notes
+  // La liste défile : la rangée choisie reste parmi les k_visibleRows affichées
+  for (int i = 0; i < k_maxImages - 1; i++) {
+    quiz_assert(model.move(1));
+    quiz_assert(model.selected() >= model.firstVisibleRow()
+                && model.selected() < model.firstVisibleRow() + k_visibleRows);
+  }
+  quiz_assert(!model.move(1) && model.firstVisibleRow() == k_maxImages - k_visibleRows);
+  for (int i = 0; i < k_maxImages - 1; i++) {
+    model.move(-1);
+  }
+  quiz_assert(model.selected() == 0 && model.firstVisibleRow() == 0);
+}
+
+// IMAGE avec statut et note (module qui garde les notes)
+static size_t NotedImage(uint8_t * out, uint8_t index, Status status, const char * note, const char * version,
+                         const char * patch, const char * name) {
+  size_t n = ImageMessage(out, index, 4, k_imageValid, 1000, version, patch, "16/12/2026 15:47", name);
+  out[n++] = static_cast<uint8_t>(status);
+  size_t length = strlen(note) + 1;
+  memcpy(out + n, note, length);
+  return n + length;
+}
+
+static void ListNoted(Model * model) {
+  uint8_t message[k_maxPayload];
+  model->startListing(0);
+  // Le Pi envoie les stables d'abord, la plus récente en tête
+  model->receive(message, NotedImage(message, 0, Status::Stable, "liaison USB sans WFI", "1.0.0", "2fd7319", "s1.bin"), 1);
+  model->receive(message, NotedImage(message, 1, Status::Stable, "", "1.0.0", "8d14290", "s2.bin"), 1);
+  model->receive(message, NotedImage(message, 2, Status::Bug, "\xc3\xa9" "cran noir", "1.0.0", "bad0bad", "b.bin"), 1);
+  model->receive(message, NotedImage(message, 3, Status::Test, "", "1.0.0", "7f357dc", "t.bin"), 1);
+  const uint8_t end[] = {static_cast<uint8_t>(Command::EndOfList), 4, k_listTool | k_listNotes};
+  model->receive(end, sizeof(end), 2);
+}
+
+QUIZ_CASE(labo_update_status_and_note) {
+  Model model;
+  model.setInstalled("1.0.0", "7f357dc");
+  ListNoted(&model);
+  quiz_assert(model.step() == Step::List && model.count() == 4 && model.notesSupported());
+  quiz_assert(model.image(0)->status == Status::Stable && strcmp(model.image(0)->note, "liaison USB sans WFI") == 0);
+  quiz_assert(model.image(2)->status == Status::Bug && strcmp(model.image(2)->note, "\xc3\xa9" "cran noir") == 0);
+  quiz_assert(model.image(3)->status == Status::Test && model.image(3)->note[0] == 0);
+  quiz_assert(model.installed(model.image(3)) && !model.installed(model.image(0)));
+
+  // Statut inconnu : sans statut ; note trop longue : coupée
+  uint8_t message[k_maxPayload];
+  char longNote[150];
+  memset(longNote, 'n', sizeof(longNote) - 1);
+  longNote[sizeof(longNote) - 1] = 0;
+  model.startListing(10);
+  model.receive(message, NotedImage(message, 0, static_cast<Status>(9), longNote, "1.0.0", "abc", "x.bin"), 11);
+  quiz_assert(model.image(0)->status == Status::None && strlen(model.image(0)->note) == k_noteSize - 1);
+}
+
+QUIZ_CASE(labo_update_rollback_row) {
+  Model model;
+  model.setInstalled("1.0.0", "7f357dc");
+  ListNoted(&model);
+  // « Revenir à la dernière stable » : première rangée, désigne s1.bin
+  quiz_assert(model.hasRollbackRow() && model.rowCount() == 5 && model.rollbackIndex() == 0);
+  quiz_assert(model.isRollbackRow(0) && model.imageIndexOfRow(0) == 0 && model.imageIndexOfRow(1) == 0);
+  quiz_assert(model.imageIndexOfRow(4) == 3);
+  quiz_assert(model.choose() && strcmp(model.targetImage()->name, "s1.bin") == 0);
+  quiz_assert(model.cancel());
+  // Pas de « Revenir » quand la dernière stable est déjà installée
+  model.setInstalled("1.0.0", "2fd7319");
+  quiz_assert(!model.hasRollbackRow() && model.rowCount() == 4);
+  // ni sans aucune stable
+  Model none;
+  uint8_t message[k_maxPayload];
+  none.startListing(0);
+  none.receive(message, NotedImage(message, 0, Status::Test, "", "1.0.0", "abc", "t.bin"), 1);
+  const uint8_t end[] = {static_cast<uint8_t>(Command::EndOfList), 1, k_listNotes};
+  none.receive(end, sizeof(end), 2);
+  quiz_assert(!none.hasRollbackRow() && none.rowCount() == 1);
+}
+
+QUIZ_CASE(labo_update_bug_needs_two_confirmations) {
+  Model model;
+  model.setInstalled("1.0.0", "2fd7319");
+  ListNoted(&model);
+  quiz_assert(model.move(1) && model.move(1) && model.selectedImage()->status == Status::Bug);
+  quiz_assert(model.choose() && model.step() == Step::Confirm);
+  quiz_assert(!model.start(100) && model.step() == Step::ConfirmBug);   // première confirmation
+  quiz_assert(model.cancel() && model.step() == Step::List);            // Retour : rien n'est envoyé
+  quiz_assert(model.choose() && !model.start(100) && model.start(200));
+  quiz_assert(model.step() == Step::Starting && strcmp(model.targetImage()->name, "b.bin") == 0);
+  // Image non marquée bug : une seule confirmation
+  ListNoted(&model);
+  quiz_assert(model.choose() && model.start(300) && model.step() == Step::Starting);
+}
+
+QUIZ_CASE(labo_update_edit_status_and_note) {
+  Model model;
+  model.setInstalled("1.0.0", "7f357dc");
+  ListNoted(&model);
+  quiz_assert(!model.startEdit());                     // pas sur « Revenir à la dernière stable »
+  quiz_assert(model.move(1) && model.move(1) && model.move(1));   // b.bin (bug)
+  quiz_assert(model.startEdit() && model.step() == Step::Edit);
+  quiz_assert(model.editStatus() == Status::Bug && strcmp(model.editNote(), "\xc3\xa9" "cran noir") == 0);
+  // Statut : Droite = suivant, en boucle (stable, test, bug, obsolète)
+  quiz_assert(model.editCycle(1) && model.editStatus() == Status::Obsolete);
+  quiz_assert(model.editCycle(1) && model.editStatus() == Status::Stable);
+  quiz_assert(model.editCycle(-1) && model.editStatus() == Status::Obsolete);
+  quiz_assert(!model.editType("x"));                   // pas sur le champ note
+  quiz_assert(model.editMoveField(1) && !model.editMoveField(1) && !model.editCycle(1));
+  // Note : effacement d'un caractère UTF-8 entier, frappe bornée à 60 caractères
+  quiz_assert(model.editErase(false) && strcmp(model.editNote(), "\xc3\xa9" "cran noi") == 0);
+  quiz_assert(model.editErase(true) && model.editNote()[0] == 0 && !model.editErase(false));
+  for (int i = 0; i < k_noteMaxGlyphs; i++) {
+    quiz_assert(model.editType("a"));
+  }
+  quiz_assert(!model.editType("b") && GlyphCount(model.editNote()) == k_noteMaxGlyphs);
+  model.editErase(true);
+  model.editType("ok");
+  // OK : NOTER part, la liste est redemandée et b.bin reste choisie
+  uint8_t out[k_maxPayload];
+  size_t n = model.commitEdit(out, sizeof(out), 500);
+  const uint8_t expected[] = {0x05, 'b', '.', 'b', 'i', 'n', 0, 4, 'o', 'k', 0};
+  quiz_assert(n == sizeof(expected) && memcmp(out, expected, n) == 0);
+  quiz_assert(model.step() == Step::Listing);
+  uint8_t message[k_maxPayload];
+  model.receive(message, NotedImage(message, 0, Status::Stable, "", "1.0.0", "2fd7319", "s1.bin"), 501);
+  model.receive(message, NotedImage(message, 1, Status::Test, "", "1.0.0", "7f357dc", "t.bin"), 501);
+  model.receive(message, NotedImage(message, 2, Status::Obsolete, "ok", "1.0.0", "bad0bad", "b.bin"), 501);
+  const uint8_t end[] = {static_cast<uint8_t>(Command::EndOfList), 3, k_listNotes};
+  model.receive(end, sizeof(end), 502);
+  quiz_assert(model.step() == Step::List && model.selectedImage() != nullptr);
+  quiz_assert(strcmp(model.selectedImage()->name, "b.bin") == 0 && model.selected() == 3);
+  // Retour annule l'édition ; un module sans notes ne la permet pas
+  quiz_assert(model.startEdit() && model.cancel() && model.step() == Step::List);
+  Model old;
+  old.startListing(0);
+  size_t m = ImageMessage(message, 0, 1, k_imageValid, 1, "1.0.0", "abc", "", "a.bin");
+  old.receive(message, m, 1);
+  const uint8_t oldEnd[] = {static_cast<uint8_t>(Command::EndOfList), 1, 1};
+  old.receive(oldEnd, sizeof(oldEnd), 2);
+  quiz_assert(old.image(0)->status == Status::None && old.image(0)->note[0] == 0 && !old.startEdit());
 }
 
 QUIZ_CASE(labo_update_timeouts_and_bad_messages) {
@@ -133,6 +273,12 @@ QUIZ_CASE(labo_update_flash_request_and_done) {
 QUIZ_CASE(labo_update_encoding) {
   uint8_t out[64];
   quiz_assert(Model::EncodeList(out, sizeof(out)) == 1 && out[0] == 0x01);
+  size_t l = Model::EncodeList(out, sizeof(out), "1.0.0", "2fd7319");
+  const uint8_t list[] = {0x01, '1', '.', '0', '.', '0', 0, '2', 'f', 'd', '7', '3', '1', '9', 0};
+  quiz_assert(l == sizeof(list) && memcmp(out, list, l) == 0);
+  quiz_assert(Model::EncodeList(out, 4, "1.0.0", "2fd7319") == 1);     // trop petit : LISTE simple
+  quiz_assert(Model::EncodeNote(out, sizeof(out), "a.bin", Status::None, "") == 0);
+  quiz_assert(Model::EncodeNote(out, 8, "a.bin", Status::Test, "trop long") == 0);
   size_t n = Model::EncodeInstall(out, sizeof(out), "epsilon.A.bin");
   quiz_assert(n == 15 && out[0] == 0x02 && memcmp(out + 1, "epsilon.A.bin", 14) == 0);
   quiz_assert(Model::EncodeInstall(out, 8, "epsilon.A.bin") == 0);
