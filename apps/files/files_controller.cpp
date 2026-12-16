@@ -1,3 +1,4 @@
+#include <apps/shared/link/drawable_text.h>
 #include "files_controller.h"
 #include "../apps_container.h"
 #include "apps/i18n.h"
@@ -16,6 +17,9 @@ FilesView::FilesView() : View() {
 }
 
 void FilesView::setLine(int line, const char * text) {
+  char drawable[k_lineLength];
+  Link::DrawableText(text, drawable, sizeof(drawable));   // noms venus du Pi : rien d'indessinable
+  text = drawable;
   if (strcmp(m_text[line], text) == 0) {
     return;
   }

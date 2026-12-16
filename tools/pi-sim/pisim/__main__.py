@@ -1105,11 +1105,25 @@ def run_audio(args) -> int:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     meter.warn = _log                   # une mesure impossible : un avertissement, une fois
+    _thread_dump_on_signal()
     try:
         return _dispatch(args)
     except KeyboardInterrupt:
         _log("interrompu (Ctrl+C)")
         return 130
+
+
+def _thread_dump_on_signal() -> None:
+    """kill -USR1 <pid> (ou « num fils ») : la pile de chaque fil dans le
+    journal, pour voir ce qui bloque (une sortie son figée, un appel qui ne
+    rend pas la main) sans arrêter num-link."""
+    import faulthandler
+    import signal
+    if hasattr(signal, "SIGUSR1"):
+        try:
+            faulthandler.register(signal.SIGUSR1, all_threads=True)
+        except (RuntimeError, ValueError, OSError):
+            pass                        # pas le fil principal (tests)
 
 
 def _apply_engine(args) -> None:

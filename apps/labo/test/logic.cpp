@@ -123,12 +123,12 @@ QUIZ_CASE(labo_menu_tabs) {
   quiz_assert(!menu.moveRow(1));
   menu.nextTab(1);
   quiz_assert(menu.selected() == Entry::Video);
-  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Media)) == 1);   // YouTube caché
+  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::WirelessAudio);    // Son
+  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Media)) == 2);   // YouTube caché
   menu.nextTab(1);
   quiz_assert(menu.selected() == Entry::WirelessNetworks);
-  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::WirelessAudio);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::WirelessPiState);
-  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Wireless)) == 3);
+  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Wireless)) == 2);
   menu.nextTab(1);
   quiz_assert(menu.selected() == Entry::Diagnostic);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Notices);

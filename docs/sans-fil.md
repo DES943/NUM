@@ -615,10 +615,19 @@ de 500 ms avec l'ancien `ffmpeg | aplay`, réglage plafonné à 500 ms) :
   du casque, ~0,3 s) au lieu de partir sans lui. Son coupé ou fini : la
   vidéo reprend son horloge au bout de 1,5 s au plus.
 - **Réglage fin** (±300 ms autour du calcul automatique), gardé pour
-  chaque casque : Labo > Connexions > Casque audio > **Calibrer le son et
-  l'image** (bip chaque seconde dans le casque, pavé éclairé au moment
-  calculé ; ◄ ► par 10 ms jusqu'à ce qu'ils tombent ensemble), ou
-  `num audio decalage N`.
+  chaque casque : Labo > Médias > Son > **Calibrer le son et l'image**
+  (bips numérotés 1 à 4 dans le casque, chiffre éclairé au moment
+  calculé ; + − ou ◄ ► par 10 ms jusqu'à ce qu'ils tombent ensemble,
+  retard total affiché en ms à partir du retard annoncé par le casque,
+  puis Valider), ou `num audio decalage N`. Aucun son dans les 6 s :
+  message « Le casque ne joue pas le son » au lieu d'un écran figé
+  (`num test calibrage` le vérifie depuis le Banc de test).
+- **Premier casque** : Labo > Médias > Son > **Ajouter un casque**, en
+  5 étapes (mode appairage, choix dans la liste des casques trouvés,
+  appairage et confiance, son d'essai `0x1B`, calibrage) ; le casque est
+  alors mémorisé et choisi. Erreurs : rien trouvé, appairage refusé,
+  casque déjà connu. **Casques connus** (`0x1A`) : choisir, recalibrer,
+  oublier.
 - **Volume** : Alpha + et Alpha − pendant la lecture, gardé pour ce
   casque. Volume absolu du casque (AVRCP) quand bluealsa l'accepte
   (SoftVolume coupé) : le son part à pleine échelle et le casque règle son

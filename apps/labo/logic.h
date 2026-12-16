@@ -177,12 +177,13 @@ constexpr MenuItem k_menuItems[] = {
   {Tab::Games, Entry::Pong, true},
   {Tab::Games, Entry::Strates, true},
   {Tab::Media, Entry::Video, true},
+  // Son : casques Bluetooth du module (ajouter, choisir, calibrer)
+  {Tab::Media, Entry::WirelessAudio, true},
   {Tab::Media, Entry::YouTube, false},
   /* Connexions : un seul écran pour l'état et les actions (Wi-Fi, modules,
-   * Bluetooth), le casque audio, puis le module lui-même ; Modules et
-   * Bluetooth sont dans Connexions et Module */
+   * Bluetooth), puis le module lui-même ; Modules et Bluetooth sont dans
+   * Connexions et Module (le son est dans Médias) */
   {Tab::Wireless, Entry::WirelessNetworks, true},
-  {Tab::Wireless, Entry::WirelessAudio, true},
   {Tab::Wireless, Entry::WirelessPiState, true},
   {Tab::Wireless, Entry::WirelessModules, false},
   {Tab::Wireless, Entry::WirelessBluetooth, false},

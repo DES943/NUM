@@ -56,6 +56,8 @@ REQ_AUDIO_DISCONNECT = 0x16
 REQ_AUDIO_SETTINGS = 0x17    # volume u8 (%), décalage i16 (ms, ±300) : gardés pour le casque connecté
 REQ_AUDIO_CALIBRATE = 0x18   # u8 : 1 commencer, 0 finir ; ÉCLAIR (0x88) à chaque bip
 REQ_AP_PASSWORD = 0x19       # mot de passe\0 du réseau NUM-xxxx (8 à 63) : RÉSEAU CRÉÉ s'il est allumé, sinon RÉSULTAT
+REQ_AUDIO_KNOWN = 0x1A       # entrées LIST_AUDIO_KNOWN (casques mémorisés), puis FIN
+REQ_AUDIO_TEST = 0x1B        # son d'essai (do, mi, sol) sur le casque connecté : RÉSULTAT quand il est sorti
 
 # Réponses (Pi -> calculatrice)
 REP_STATUS = 0x81
@@ -68,9 +70,12 @@ REP_AUDIO_FLASH = 0x88   # n° u8 : le bip du calibrage sort du casque maintenan
 
 MODE_NONE, MODE_CLIENT, MODE_AP, MODE_UNAVAILABLE = 0, 1, 2, 3
 LIST_NETWORKS, LIST_KNOWN, LIST_MODULES, LIST_AUDIO = 0, 1, 2, 3
+LIST_AUDIO_KNOWN = 4
 AUDIO_FLAG_CONNECTED, AUDIO_FLAG_AVAILABLE, AUDIO_FLAG_SIMULATED = 1, 2, 4
 ENTRY_SECURED, ENTRY_ACTIVE, ENTRY_KNOWN, ENTRY_BLUETOOTH = 1, 2, 4, 8
 ENTRY_NETWORK = 16       # module : seul son réseau NUM-xxxx est visible (le rejoindre, puis se relier)
+ENTRY_SAVED = 32         # casque déjà mémorisé par NUM (« Ajouter un casque » : déjà connu)
+ENTRY_SELECTED = 64      # casque sélectionné (celui des vidéos)
 MODULE_SSID_PREFIX = "NUM-"
 BUSY_PERIOD_S = 30.0     # liaison entre modules : « occupé » (ni gardien ni point d'accès de secours)
 LINK_BUSY_STAMP = "/run/num-link/occupe"     # lu par num-wifi (recent_action), écrit sans sudo
@@ -455,7 +460,8 @@ class WirelessService:
             REQ_AUDIO_STATUS: self._audio_status, REQ_AUDIO_SCAN: self._audio_scan, REQ_AUDIO_PAIR: self._audio_pair,
             REQ_AUDIO_CONNECT: self._audio_connect, REQ_AUDIO_FORGET: self._audio_forget,
             REQ_AUDIO_DISCONNECT: self._audio_disconnect, REQ_AUDIO_SETTINGS: self._audio_settings,
-            REQ_AUDIO_CALIBRATE: self._audio_calibrate,
+            REQ_AUDIO_CALIBRATE: self._audio_calibrate, REQ_AUDIO_KNOWN: self._audio_known,
+            REQ_AUDIO_TEST: self._audio_test,
         }
         if request == REQ_PI_STATE:
             # vcgencmd prend quelques ms : hors de la boucle, sans bloquer les autres demandes
@@ -470,12 +476,12 @@ class WirelessService:
             return
         if request in (REQ_STATUS, REQ_LINK, REQ_UNLINK, REQ_BLUETOOTH, REQ_CODE, REQ_AUDIO_SETTINGS):
             handler(body)                   # rapide (ou lance son propre fil)
-        elif request == REQ_AUDIO_STATUS:
+        elif request in (REQ_AUDIO_STATUS, REQ_AUDIO_KNOWN):
             # bluetoothctl info : quelques dizaines de ms, sans prendre le verrou
             threading.Thread(target=self._audio_guarded, args=(request, handler, body), daemon=True,
                              name="sans-fil : état du casque").start()
         elif request in (REQ_AUDIO_SCAN, REQ_AUDIO_PAIR, REQ_AUDIO_CONNECT, REQ_AUDIO_FORGET,
-                         REQ_AUDIO_DISCONNECT, REQ_AUDIO_CALIBRATE):
+                         REQ_AUDIO_DISCONNECT, REQ_AUDIO_CALIBRATE, REQ_AUDIO_TEST):
             threading.Thread(target=self._audio_guarded, args=(request, handler, body, True), daemon=True,
                              name=f"sans-fil : casque {request:#x}").start()
         else:
@@ -515,12 +521,12 @@ class WirelessService:
             self._reply(encode_result(request, RESULT_ERROR, "le casque est déjà occupé (recherche ou appairage)"))
             return
         try:
-            if self.audio is None and request != REQ_AUDIO_STATUS:
+            if self.audio is None and request not in (REQ_AUDIO_STATUS,):
                 raise audio.AudioError("Pas de Bluetooth audio sur ce module")
             handler(body)
         except audio.AudioError as error:
-            if request == REQ_AUDIO_SCAN:
-                self._reply(encode_end(LIST_AUDIO, 0, str(error)))
+            if request in (REQ_AUDIO_SCAN, REQ_AUDIO_KNOWN):
+                self._reply(encode_end(LIST_AUDIO if request == REQ_AUDIO_SCAN else LIST_AUDIO_KNOWN, 0, str(error)))
             else:
                 self._reply(encode_result(request, RESULT_ERROR, str(error)))
         except Exception as error:
@@ -545,9 +551,39 @@ class WirelessService:
             shown = _cstr(d["nom"], 32)[:-1].decode("utf-8")
             self._audio_names[shown] = d["adresse"]
             flags = (ENTRY_ACTIVE if d.get("connecte") else 0) | \
-                (ENTRY_KNOWN if d.get("appaire") or d.get("connu") else 0)
+                (ENTRY_KNOWN if d.get("appaire") or d.get("connu") else 0) | \
+                (ENTRY_SAVED if d.get("connu") else 0)
             self._reply(encode_entry(LIST_AUDIO, d["nom"], None if d.get("signal") == 255 else d.get("signal"), flags))
         self._reply(encode_end(LIST_AUDIO, len(devices)))
+
+    def _audio_known(self, body):
+        """Casques mémorisés (Son > Casques connus) : nom, connecté, choisi."""
+        known = getattr(self.audio, "known", None)
+        devices = known()[:MAX_ENTRIES] if known is not None else []
+        for d in devices:
+            shown = _cstr(d["nom"], 32)[:-1].decode("utf-8")
+            self._audio_names[shown] = d["adresse"]
+            flags = ENTRY_KNOWN | ENTRY_SAVED | (ENTRY_ACTIVE if d.get("connecte") else 0) | \
+                (ENTRY_SELECTED if d.get("choisi") else 0)
+            self._reply(encode_entry(LIST_AUDIO_KNOWN, d["nom"], None, flags))
+        self._reply(encode_end(LIST_AUDIO_KNOWN, len(devices)))
+
+    def _audio_test(self, body):
+        """Son d'essai sur le casque connecté, au volume de ce casque."""
+        from . import audio
+        current = self.audio.connected()
+        if current is None:
+            raise audio.AudioError("Aucun casque connecté : connectez-le d'abord (Son > Casques connus)")
+        self.stop_calibration()
+        volume = self.audio.store.volume_for(current[0])
+        hardware = bool(self.audio.set_volume(volume))
+        gain = 1.0 if hardware else audio.software_gain(volume)
+        error = audio.play_test_tone(simulated=getattr(self.audio, "simulated", False), gain=gain, log=self._log)
+        self._log(f"son d'essai : {current[1]} : {error or 'joué'}")
+        if error:
+            self._reply(encode_result(REQ_AUDIO_TEST, RESULT_ERROR, error))
+        else:
+            self._reply(encode_result(REQ_AUDIO_TEST, RESULT_OK, f"son joué sur {current[1]}"))
 
     def _audio_address(self, body) -> str:
         from . import audio
@@ -603,9 +639,10 @@ class WirelessService:
         offset = audio.clamp_offset(int.from_bytes(body[1:3], "little", signed=True))
         self.audio.store.set_for(address, "volume", min(100, body[0]))
         self.audio.store.set_for(address, "decalage", offset)
-        if self.calibration is not None:
-            self.calibration.set_offset(offset)     # l'éclair suit tout de suite
-            self.calibration.set_gain(self._calibration_gain(min(100, body[0])))
+        calibration = self.calibration
+        if calibration is not None:
+            calibration.set_offset(offset)          # l'éclair suit tout de suite
+            calibration.set_gain(self._calibration_gain(min(100, body[0])))
             return                                  # pas de réponse pendant le calibrage (flèches rapides)
         threading.Thread(target=self._audio_guarded, args=(REQ_AUDIO_STATUS, self._audio_status, b""),
                          daemon=True, name="sans-fil : état du casque").start()
@@ -615,11 +652,11 @@ class WirelessService:
         les 1,5 s ; un ÉCLAIR (0x88 + numéro) à la calculatrice au moment où
         le bip de ce numéro doit sortir du casque (retard annoncé par le
         casque, puis réglage manuel). Au volume réglé pour ce casque, jamais
-        au maximum. ◄ ► affinent le réglage."""
+        au maximum. ◄ ► affinent le réglage. Si rien ne sort du casque en
+        audio.CALIBRATION_READY_S, RÉSULTAT d'erreur (la calculatrice quitte
+        l'écran avec le message) au lieu d'un écran muet."""
         from . import audio
-        if self.calibration is not None:
-            self.calibration.stop()
-            self.calibration = None
+        self.stop_calibration()
         if not body or body[0] == 0:
             self._reply(encode_result(REQ_AUDIO_CALIBRATE, RESULT_OK, "calibrage terminé"))
             return
@@ -627,16 +664,24 @@ class WirelessService:
             raise audio.AudioError("Pas de Bluetooth audio sur ce module")
         current = self.audio.connected()
         if current is None:
-            raise audio.AudioError("Aucun casque connecté : connectez-le d'abord")
+            raise audio.AudioError("Aucun casque connecté : connectez-le d'abord (Son > Casques connus)")
         volume = self.audio.store.volume_for(current[0])
         self._calibration_hardware = bool(self.audio.set_volume(volume))
+        delay = self.audio.delay_ms(current[0])
+        offset = self.audio.store.offset_for(current[0])
 
         def flash(number):
             self._reply(bytes([REP_AUDIO_FLASH, number & 0xFF]))
-        self.calibration = audio.Calibration(flash, self.audio.delay_ms(current[0]),
-                                             self.audio.store.offset_for(current[0]),
+
+        def failed(text):
+            self._reply(encode_result(REQ_AUDIO_CALIBRATE, RESULT_ERROR, text))
+            self.stop_calibration()
+
+        self.calibration = audio.Calibration(flash, delay, offset,
                                              simulated=getattr(self.audio, "simulated", False), log=self._log,
-                                             gain=self._calibration_gain(volume))
+                                             gain=self._calibration_gain(volume), on_error=failed)
+        self._log(f"calibrage : {current[1]}, retard annoncé {'?' if delay is None else f'{delay:.0f}'} ms, "
+                  f"réglage {offset:+d} ms, volume {volume} %")
         self.calibration.start()
         self._reply(encode_result(REQ_AUDIO_CALIBRATE, RESULT_OK, "bips numérotés"))
 
@@ -1033,9 +1078,11 @@ class WirelessService:
         self._reply(self.status_payload())
 
     def stop_calibration(self) -> None:
-        if self.calibration is not None:
-            self.calibration.stop()
-            self.calibration = None
+        """Sans jamais bloquer (appelé aussi par la boucle principale)."""
+        calibration, self.calibration = self.calibration, None
+        if calibration is not None:
+            calibration.stop()
+            self._log(f"calibrage : arrêté ({calibration.flashes} éclair(s))")
 
     def close(self):
         self.stop_calibration()

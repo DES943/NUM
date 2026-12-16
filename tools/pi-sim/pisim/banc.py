@@ -420,7 +420,39 @@ def t_veillees(d, args):
 
 
 def t_calibrage(d, args):
-    return None, {"raison": "à l'oreille et à l'œil : Labo > Connexions > Casque audio > Calibrer"}
+    """Le calibrage du son, joué par num-link lui-même (le processus qui
+    sert la calculatrice) : la sortie Bluetooth s'ouvre-t-elle, en combien
+    de temps, et les éclairs partent-ils ? Le réglage à l'œil reste à faire
+    sur la calculatrice (Labo > Médias > Son > Calibrer)."""
+    from . import audio
+    backend = audio.shared()
+    if backend is None:
+        return None, {"raison": "pas de Bluetooth audio sur ce module"}
+    try:
+        current = backend.connected()
+    except audio.AudioError as error:
+        return False, {"erreur": str(error)}
+    if current is None:
+        return None, {"raison": "aucun casque connecté (Labo > Médias > Son > Casques connus)"}
+    seconds = float(args.get("secondes", 8))
+    flashes, errors = [], []
+    began = time.monotonic()
+    calibration = audio.Calibration(lambda n: flashes.append((round(time.monotonic() - began, 2), n)),
+                                    backend.delay_ms(current[0]), backend.store.offset_for(current[0]),
+                                    simulated=getattr(backend, "simulated", False), log=d.log,
+                                    gain=audio.software_gain(backend.store.volume_for(current[0])) * 0.6,
+                                    on_error=errors.append)
+    calibration.start()
+    end = began + seconds
+    while time.monotonic() < end and not errors:
+        d.pump()
+        time.sleep(0.01)
+    calibration.stop()
+    opened = calibration.sounding_after
+    return bool(flashes) and not errors, {
+        "casque": current[1], "eclairs": len(flashes), "premier_eclair_s": flashes[0][0] if flashes else None,
+        "son_apres_s": None if opened is None else round(opened, 2), "erreur": errors[0] if errors else "",
+        "note": "à l'oreille : bips 1 à 4 ; à l'œil : Labo > Médias > Son > Calibrer"}
 
 
 RUNNERS = {"info": t_info, "ping": t_ping, "bench": t_bench, "discussion": t_discussion,

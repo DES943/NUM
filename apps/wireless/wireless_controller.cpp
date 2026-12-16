@@ -1,4 +1,5 @@
 #include "wireless_controller.h"
+#include <apps/shared/link/drawable_text.h>
 #include "../apps_container.h"
 #include "apps/i18n.h"
 #include <escher/palette.h>
@@ -69,7 +70,14 @@ void LinesView::setLine(int line, const char * text, Style style, Icon icon, uin
   if (line < 0 || line >= k_lines) {
     return;
   }
-  const char * r = right != nullptr ? right : "";
+  /* Textes du Pi (« », ’, tirets, espaces insécables…) : seulement des
+   * caractères que les polices dessinent, sinon un carré vide */
+  char drawable[k_lineLength];
+  char drawableRight[k_rightLength];
+  Link::DrawableText(text, drawable, sizeof(drawable));
+  Link::DrawableText(right != nullptr ? right : "", drawableRight, sizeof(drawableRight));
+  text = drawable;
+  const char * r = drawableRight;
   if (strcmp(m_text[line], text) == 0 && m_style[line] == style && m_icon[line] == icon
       && m_signal[line] == signal && m_chevron[line] == chevron && strcmp(m_right[line], r) == 0) {
     return;
@@ -365,8 +373,17 @@ WirelessController::WirelessController(Responder * parentResponder, Link::Sessio
   m_shutdownLost(false),
   m_flashUntil(0),
   m_flashNumber(0),
-  m_calibrating(false)
+  m_calibrating(false),
+  m_flashSeen(false),
+  m_silentShown(false),
+  m_calibrationStartedAt(0),
+  m_calibrationStartOffset(0),
+  m_adding(false),
+  m_soundOnly(false),
+  m_testState(TestState::Playing),
+  m_headsetFlags(0)
 {
+  m_headset[0] = 0;
   m_status.valid = false;
   m_audio.valid = false;
   m_piState.valid = false;
@@ -390,6 +407,8 @@ void WirelessController::viewWillAppear() {
   setNext(nullptr);            // voir ChatController::viewWillAppear
   AppsContainer::sharedAppsContainer()->addTimer(this);
   m_start = TakeStartScreen();
+  m_soundOnly = m_start == StartScreen::Audio;
+  m_adding = false;
   if (m_start == StartScreen::Audio) {
     m_mode = Mode::Audio;
   } else if (m_start == StartScreen::Module) {
@@ -465,7 +484,8 @@ bool WirelessController::send(const uint8_t * data, size_t length, uint64_t time
   m_waitingSince = Ion::Timing::millis();
   m_timeoutMs = timeoutMs;
   // Après la réponse : retour à l'écran d'où vient la demande
-  bool audio = data[0] >= k_reqAudioStatus && data[0] <= k_reqAudioCalibrate;
+  bool audio = (data[0] >= k_reqAudioStatus && data[0] <= k_reqAudioCalibrate) || data[0] == k_reqAudioKnown
+               || data[0] == k_reqAudioTest;
   bool module = data[0] == k_reqForget || data[0] == k_reqBluetooth || data[0] == k_reqRestartWifi
                 || (data[0] == k_reqCreate && length > 1);
   m_returnTo = audio ? Mode::Audio : (module ? Mode::ModuleMenu : Mode::Home);
@@ -488,7 +508,9 @@ void WirelessController::showMessage(I18n::Message title, const char * text, boo
 
 void WirelessController::startList(ListKind kind, bool refresh) {
   uint8_t request = kind == ListKind::Networks ? k_reqScan
-                  : (kind == ListKind::Known ? k_reqKnown : (kind == ListKind::Audio ? k_reqAudioScan : k_reqModules));
+                  : (kind == ListKind::Known ? k_reqKnown
+                  : (kind == ListKind::Audio ? k_reqAudioScan
+                  : (kind == ListKind::AudioKnown ? k_reqAudioKnown : k_reqModules)));
   /* Rafraîchissement (toutes les 2 s, ou « Actualiser ») : l'ancienne liste
    * reste à l'écran, la sélection suit son nom quand la nouvelle arrive */
   refresh = refresh && m_mode == Mode::List && m_listKind == kind && m_entryCount > 0;
@@ -568,25 +590,39 @@ int WirelessController::items(Item * out) const {
     return n;
   }
   if (m_mode == Mode::Audio) {
-    out[n++] = Item::AudioSearch;
-    if (m_audio.valid && (m_audio.flags & k_audioConnected)) {
-      out[n++] = Item::AudioDisconnect;
-    } else if (m_audio.valid && m_audio.last[0] != 0) {
-      out[n++] = Item::AudioReconnect;
+    if (!m_audio.valid || !(m_audio.flags & k_audioAvailable)) {
+      return 0;
     }
-    if (m_audio.valid && (m_audio.name[0] != 0 || m_audio.last[0] != 0)) {
-      out[n++] = Item::AudioForget;
-    }
+    bool connected = m_audio.flags & k_audioConnected;
+    out[n++] = Item::AudioAdd;
+    out[n++] = Item::AudioKnown;
     // Réglages par casque : seulement s'il y a un casque (connecté ou dernier)
-    bool headset = m_audio.valid && ((m_audio.flags & k_audioConnected) || m_audio.last[0] != 0);
-    if (headset) {
+    if (connected || m_audio.last[0] != 0) {
       out[n++] = Item::AudioVolume;
     }
-    if (m_audio.valid && (m_audio.flags & k_audioConnected)) {
+    if (connected) {
       out[n++] = Item::AudioCalibrate;
+      out[n++] = Item::AudioDisconnect;
     }
-    if (headset) {
-      out[n++] = Item::AudioOffset;
+    return n;
+  }
+  if (m_mode == Mode::HeadsetMenu) {
+    bool active = m_headsetFlags & k_entryActive;
+    if (!(active && (m_headsetFlags & k_entrySelected))) {
+      out[n++] = Item::HeadsetChoose;
+    }
+    if (active) {
+      out[n++] = Item::HeadsetCalibrate;
+    }
+    out[n++] = Item::HeadsetForget;
+    return n;
+  }
+  if (m_mode == Mode::AddTest) {
+    if (m_testState == TestState::Heard) {
+      out[n++] = Item::TestHeard;
+    }
+    if (m_testState != TestState::Playing) {
+      out[n++] = Item::TestReplay;
     }
     return n;
   }
@@ -664,6 +700,33 @@ void WirelessController::choose() {
     case Item::AudioSearch:
       startList(ListKind::Audio);
       return;
+    case Item::AudioAdd:
+      m_adding = true;
+      setMode(Mode::AddIntro);
+      return;
+    case Item::AudioKnown:
+      m_adding = false;
+      startList(ListKind::AudioKnown);
+      return;
+    case Item::HeadsetChoose: {
+      size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqAudioConnect, m_headset);
+      if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
+      return;
+    }
+    case Item::HeadsetCalibrate:
+      startCalibration(false);
+      return;
+    case Item::HeadsetForget: {
+      size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqAudioForget, m_headset);
+      if (send(buffer, length, k_shortTimeoutMs)) { setMode(Mode::Busy); }
+      return;
+    }
+    case Item::TestHeard:
+      startCalibration(true);
+      return;
+    case Item::TestReplay:
+      requestTestTone();
+      return;
     case Item::AudioReconnect: {
       size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqAudioConnect, m_audio.last);
       if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
@@ -682,20 +745,99 @@ void WirelessController::choose() {
     case Item::AudioOffset:
       adjustItem(list[m_selection], 1);
       return;
-    case Item::AudioCalibrate: {
-      // Bips dans le casque, éclairs à l'écran : réglage avec ◄ ►
-      uint8_t request[2] = {k_reqAudioCalibrate, 1};
-      if (m_session->isConnected() && m_session->sendNormal(k_port, request, sizeof(request))) {
-        m_calibrating = true;
-        m_flashUntil = 0;
-        m_flashNumber = 0;
-        setMode(Mode::Calibrate);
-      } else {
-        showMessage(I18n::Message::WirelessError, I18n::translate(I18n::Message::WirelessNotConnected), true);
-      }
+    case Item::AudioCalibrate:
+      startCalibration(false);
       return;
-    }
+    default:
+      return;
   }
+}
+
+/* Calibrage : bips dans le casque, éclairs à l'écran ; + et - (ou ◄ ►)
+ * règlent le retard. fromAnnouncedDelay : casque neuf, on part du retard
+ * annoncé par le casque (réglage 0) ; sinon du réglage gardé. */
+void WirelessController::startCalibration(bool fromAnnouncedDelay) {
+  m_calibrationStartOffset = m_audio.offset;
+  if (fromAnnouncedDelay) {
+    m_audio.offset = 0;
+    sendAudioSettings();
+  }
+  uint8_t request[2] = {k_reqAudioCalibrate, 1};
+  if (m_session->isConnected() && m_session->sendNormal(k_port, request, sizeof(request))) {
+    m_calibrating = true;
+    m_flashUntil = 0;
+    m_flashNumber = 0;
+    m_flashSeen = false;
+    m_silentShown = false;
+    m_calibrationStartedAt = Ion::Timing::millis();
+    setMode(Mode::Calibrate);
+  } else {
+    m_adding = false;
+    showMessage(I18n::Message::WirelessError, I18n::translate(I18n::Message::WirelessNotConnected), true);
+  }
+}
+
+void WirelessController::validateCalibration() {
+  sendAudioSettings();           // gardé pour ce casque (déjà envoyé à chaque pas)
+  char text[sizeof(m_message)];
+  text[0] = 0;
+  const char * name = m_audio.name[0] != 0 ? m_audio.name : m_headset;
+  if (name[0] != 0) {
+    strlcpy(text, "\xC2\xAB ", sizeof(text));
+    strlcat(text, name, sizeof(text));
+    strlcat(text, " \xC2\xBB", sizeof(text));
+  }
+  strlcat(text, I18n::translate(I18n::Message::WirelessCalibratedDelay), sizeof(text));
+  AppendNumber(text, sizeof(text), calibratedDelay());
+  strlcat(text, I18n::translate(I18n::Message::WirelessCalibratedKept), sizeof(text));
+  if (m_adding) {
+    strlcat(text, "\n\n", sizeof(text));
+    strlcat(text, I18n::translate(I18n::Message::WirelessCalibratedSelected), sizeof(text));
+  }
+  I18n::Message title = m_adding ? I18n::Message::WirelessCalibratedAddedTitle : I18n::Message::WirelessCalibratedTitle;
+  m_adding = false;
+  m_returnTo = Mode::Audio;
+  showMessage(title, text, false);     // quitte le calibrage : les bips s'arrêtent
+}
+
+void WirelessController::cancelCalibration() {
+  // Retour : le réglage d'avant revient
+  if (m_audio.offset != m_calibrationStartOffset) {
+    m_audio.offset = m_calibrationStartOffset;
+    sendAudioSettings();
+  }
+  m_adding = false;
+  setMode(Mode::Audio);
+  askAudio();
+}
+
+void WirelessController::requestTestTone() {
+  m_testState = TestState::Playing;
+  m_message[0] = 0;
+  uint8_t request = k_reqAudioTest;
+  if (!send(&request, 1, k_shortTimeoutMs)) {
+    return;
+  }
+  setMode(Mode::AddTest);
+}
+
+int WirelessController::calibratedDelay() const {
+  // Retard affiché : celui annoncé par le casque (150 ms pour des AirPods) + le réglage
+  int announced = m_audio.delay != 0 && m_audio.delay != 0xFFFF ? m_audio.delay : 150;
+  int delay = announced + m_audio.offset;
+  return delay < 0 ? 0 : delay;
+}
+
+void WirelessController::stepTitle(char * buffer, size_t size, int step, I18n::Message title) const {
+  buffer[0] = 0;
+  if (m_adding) {
+    strlcpy(buffer, I18n::translate(I18n::Message::WirelessStep), size);
+    AppendNumber(buffer, size, step);
+    strlcat(buffer, "/", size);
+    AppendNumber(buffer, size, k_addSteps);
+    strlcat(buffer, " - ", size);
+  }
+  strlcat(buffer, I18n::translate(title), size);
 }
 
 void WirelessController::stopCalibration() {
@@ -801,10 +943,27 @@ void WirelessController::chooseEntry() {
     size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqForget, m_target);
     if (send(buffer, length, k_shortTimeoutMs)) { setMode(Mode::Busy); }
   } else if (m_listKind == ListKind::Audio) {
-    // Déjà appairé : connexion ; sinon appairage (trust, pair, connect)
-    bool known = entry.flags & k_entryKnown;
-    size_t length = EncodeNamed(buffer, sizeof(buffer), known ? k_reqAudioConnect : k_reqAudioPair, m_target);
+    strlcpy(m_headset, entry.name, sizeof(m_headset));
+    if (m_adding && (entry.flags & k_entrySaved)) {
+      // Déjà mémorisé : pas un second appairage, on le choisit dans Casques connus
+      char text[sizeof(m_message)];
+      strlcpy(text, "\xC2\xAB ", sizeof(text));
+      strlcat(text, entry.name, sizeof(text));
+      strlcat(text, " \xC2\xBB", sizeof(text));
+      strlcat(text, I18n::translate(I18n::Message::WirelessHeadsetKnownText), sizeof(text));
+      m_adding = false;
+      m_returnTo = Mode::Audio;
+      showMessage(I18n::Message::WirelessHeadsetKnownTitle, text, true);
+      return;
+    }
+    // Appairage (trust, pair si besoin, connect) : sans effet de bord sur un casque déjà appairé
+    size_t length = EncodeNamed(buffer, sizeof(buffer), m_adding ? k_reqAudioPair
+                                : ((entry.flags & k_entryKnown) ? k_reqAudioConnect : k_reqAudioPair), m_target);
     if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
+  } else if (m_listKind == ListKind::AudioKnown) {
+    strlcpy(m_headset, entry.name, sizeof(m_headset));
+    m_headsetFlags = entry.flags;
+    setMode(Mode::HeadsetMenu);
   } else {
     size_t length = EncodeNamed(buffer, sizeof(buffer), k_reqLink, m_target, entry.flags & k_entryBluetooth);
     if (send(buffer, length, k_longTimeoutMs)) { setMode(Mode::Busy); }
@@ -894,9 +1053,25 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
   switch (m_mode) {
     case Mode::Home:
     case Mode::ModuleMenu:
-    case Mode::Audio: {
+    case Mode::Audio:
+    case Mode::HeadsetMenu:
+    case Mode::AddTest: {
       Item list[k_maxItems];
       int count = items(list);
+      if (event == Ion::Events::Back && m_mode == Mode::HeadsetMenu) {
+        startList(ListKind::AudioKnown);
+        return true;
+      }
+      if (event == Ion::Events::Back && m_mode == Mode::AddTest) {
+        m_adding = false;          // le casque reste ajouté, sans calibrage
+        m_waitingFor = 0;
+        setMode(Mode::Audio);
+        askAudio();
+        return true;
+      }
+      if (event == Ion::Events::Back && m_mode == Mode::Audio && m_soundOnly) {
+        return false;              // ouvert par Labo > Médias > Son : retour au Labo
+      }
       if (count == 0 && (ok || event == Ion::Events::Up || event == Ion::Events::Down
                          || event == Ion::Events::Left || event == Ion::Events::Right)) {
         return true;             // chargement : rien à choisir encore
@@ -946,8 +1121,9 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
       }
       if (event == Ion::Events::Back) {
         m_waitingFor = 0;
-        setMode(m_listKind == ListKind::Audio ? Mode::Audio
-                : (m_listKind == ListKind::Known ? Mode::ModuleMenu : Mode::Home));
+        m_adding = false;
+        bool sound = m_listKind == ListKind::Audio || m_listKind == ListKind::AudioKnown;
+        setMode(sound ? Mode::Audio : (m_listKind == ListKind::Known ? Mode::ModuleMenu : Mode::Home));
         if (m_mode == Mode::Audio) {
           askAudio();
         }
@@ -1055,21 +1231,37 @@ bool WirelessController::handleEvent(Ion::Events::Event event) {
     case Mode::Shutdown:
       // Rien à faire ici : Retour ramène au Labo, Home à l'accueil
       return !(event == Ion::Events::Back || event == Ion::Events::Home || event == Ion::Events::OnOff);
-    case Mode::Calibrate:
-      if (event == Ion::Events::Left || event == Ion::Events::Right) {
-        // Enregistré pour ce casque à chaque pas (le Pi le garde)
-        int offset = m_audio.offset + (event == Ion::Events::Right ? k_offsetStep : -k_offsetStep);
+    case Mode::Calibrate: {
+      bool more = event == Ion::Events::Right || event == Ion::Events::Plus;
+      if (more || event == Ion::Events::Left || event == Ion::Events::Minus) {
+        // Retard + ou - 10 ms, enregistré pour ce casque à chaque pas (le Pi le garde)
+        int offset = m_audio.offset + (more ? k_offsetStep : -k_offsetStep);
         m_audio.offset = offset < -k_audioMaxOffset ? -k_audioMaxOffset : (offset > k_audioMaxOffset ? k_audioMaxOffset : offset);
         sendAudioSettings();
         render();
         return true;
       }
-      if (ok || event == Ion::Events::Back) {
-        setMode(Mode::Audio);      // arrête les bips
-        askAudio();
+      if (ok) {
+        validateCalibration();
         return true;
       }
-      return false;
+      if (event == Ion::Events::Back) {
+        cancelCalibration();
+        return true;
+      }
+      return event != Ion::Events::Home && event != Ion::Events::OnOff;
+    }
+    case Mode::AddIntro:
+      if (ok) {
+        startList(ListKind::Audio);
+        return true;
+      }
+      if (event == Ion::Events::Back) {
+        m_adding = false;
+        setMode(Mode::Audio);
+        return true;
+      }
+      return event != Ion::Events::Home && event != Ion::Events::OnOff;
   }
   return false;
 }
@@ -1231,7 +1423,12 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
         // Numéro du bip attendu (1 à 4) : 0 pour un Pi d'avant les bips numérotés
         m_flashNumber = length >= 2 && data[1] <= 9 ? data[1] : 0;
         m_flashUntil = Ion::Timing::millis() + k_flashMs;
-        m_view.setPanel(4, 8, true, m_flashNumber);
+        bool first = !m_flashSeen;
+        m_flashSeen = true;
+        m_view.setPanel(k_panelFirst, k_panelLast, true, m_flashNumber);
+        if (first) {
+          render();              // « Préparation du son » laisse place au réglage
+        }
       }
       return;
     case k_repAudio:
@@ -1333,10 +1530,45 @@ void WirelessController::handleMessage(const uint8_t * data, size_t length) {
       }
       if (request == k_reqAudioCalibrate) {
         if (status != ResultStatus::Ok && m_mode == Mode::Calibrate) {
+          // Le casque ne joue pas le son, ou plus de casque : le message dit quoi faire
           m_calibrating = false;
-          showMessage(I18n::Message::WirelessError, text, true);
+          m_adding = false;
+          m_returnTo = Mode::Audio;
+          showMessage(I18n::Message::WirelessNoSoundTitle, text, true);
         }
-        break;                   // « bip chaque seconde », « calibrage terminé »
+        break;                   // « bips numérotés », « calibrage terminé »
+      }
+      if (request == k_reqAudioTest) {
+        m_waitingFor = 0;
+        if (m_mode == Mode::AddTest) {
+          m_testState = status == ResultStatus::Ok ? TestState::Heard : TestState::Failed;
+          strlcpy(m_message, status == ResultStatus::Ok ? "" : text, sizeof(m_message));
+          m_selection = 0;
+          render();
+        }
+        break;
+      }
+      if ((request == k_reqAudioPair || request == k_reqAudioConnect) && m_adding) {
+        m_waitingFor = 0;
+        if (status == ResultStatus::Ok) {
+          requestTestTone();     // étape 4 : le son d'essai
+        } else {
+          m_adding = false;
+          m_returnTo = Mode::Audio;
+          showMessage(I18n::Message::WirelessPairFailedTitle, text, true);
+        }
+        break;
+      }
+      if (request == k_reqAudioConnect && status == ResultStatus::Ok) {
+        // Casques connus > Choisir : celui-ci joue maintenant le son des vidéos
+        char chosen[sizeof(m_message)];
+        strlcpy(chosen, "\xC2\xAB ", sizeof(chosen));
+        strlcat(chosen, m_headset[0] != 0 ? m_headset : m_audio.name, sizeof(chosen));
+        strlcat(chosen, " \xC2\xBB", sizeof(chosen));
+        strlcat(chosen, I18n::translate(I18n::Message::WirelessHeadsetChosen), sizeof(chosen));
+        m_returnTo = Mode::Audio;
+        showMessage(I18n::Message::WirelessHeadsetChosenTitle, chosen, false);
+        break;
       }
       showMessage(status == ResultStatus::Ok ? I18n::Message::WirelessDone : I18n::Message::WirelessError, text,
                   status != ResultStatus::Ok);
@@ -1394,17 +1626,23 @@ void WirelessController::update() {
     m_status.valid = false;
     m_waitingFor = 0;
     wipeDeferred();
+    m_adding = false;
     if (m_mode == Mode::Shutdown) {
       m_shutdownLost = true;       // pi-sim s'est arrêté (BYE) : le Pi finit de s'éteindre
     } else if (m_mode != Mode::Message) {
-      setMode(Mode::Home);
+      setMode(m_soundOnly ? Mode::Audio : Mode::Home);
     }
   }
   m_wasConnected = connected;
   receive();
   if (m_mode == Mode::Calibrate && m_flashUntil != 0 && now >= m_flashUntil) {
     m_flashUntil = 0;
-    m_view.setPanel(4, 8, false, m_flashNumber);
+    m_view.setPanel(k_panelFirst, k_panelLast, false, m_flashNumber);
+  }
+  if (m_mode == Mode::Calibrate && !m_flashSeen && !m_silentShown
+      && now - m_calibrationStartedAt >= k_calibrationSilentMs) {
+    m_silentShown = true;        // aucun bip : la ligne d'état le dit
+    render();
   }
   if (m_mode == Mode::PiState && connected && now - m_piStateAskedAt >= k_piStatePeriodMs) {
     askPiState();
@@ -1486,6 +1724,7 @@ static I18n::Message BusyTitle(uint8_t request) {
     case k_reqPowerOff: return I18n::Message::WirelessBusyPowerOff;
     case k_reqAudioPair: case k_reqAudioConnect: return I18n::Message::WirelessBusyAudio;
     case k_reqAudioDisconnect: return I18n::Message::WirelessBusyAudioOff;
+    case k_reqAudioTest: return I18n::Message::WirelessBusyAudioTest;
     default: return I18n::Message::WirelessBusy;
   }
 }
@@ -1501,13 +1740,15 @@ static NumIcons::Icon BusyIcon(uint8_t request) {
     case k_reqRestartWifi: return Icon::Refresh;
     case k_reqReboot: case k_reqPowerOff: return Icon::Power;
     case k_reqAudioPair: case k_reqAudioConnect: case k_reqAudioDisconnect: case k_reqAudioForget:
+    case k_reqAudioTest:
       return Icon::Headphones;
     default: return Icon::Board;
   }
 }
 
 void WirelessController::render() {
-  if (m_mode == Mode::Home || m_mode == Mode::ModuleMenu || m_mode == Mode::Audio) {
+  if (m_mode == Mode::Home || m_mode == Mode::ModuleMenu || m_mode == Mode::Audio || m_mode == Mode::HeadsetMenu
+      || m_mode == Mode::AddTest) {
     Item list[k_maxItems];
     int count = items(list);
     if (count > 0 && m_selection >= count) {
@@ -1542,6 +1783,9 @@ void WirelessController::renderScreen() {
     case Mode::Confirm: renderConfirm(); break;
     case Mode::Shutdown: renderShutdown(); break;
     case Mode::Calibrate: renderCalibrate(); break;
+    case Mode::AddIntro: renderAddIntro(); break;
+    case Mode::AddTest: renderAddTest(); break;
+    case Mode::HeadsetMenu: renderHeadsetMenu(); break;
   }
 }
 
@@ -1652,6 +1896,13 @@ static NumIcons::Icon ItemIcon(int item) {
     case 19: return Icon::None;       // AudioOffset
     case 20: return Icon::Key;        // NewPassword
     case 21: return Icon::Headphones; // AudioCalibrate
+    case 22: return Icon::Search;     // AudioAdd
+    case 23: return Icon::Headphones; // AudioKnown
+    case 24: return Icon::Headphones; // HeadsetChoose
+    case 25: return Icon::Pulse;      // HeadsetCalibrate
+    case 26: return Icon::Forget;     // HeadsetForget
+    case 27: return Icon::Pulse;      // TestHeard
+    case 28: return Icon::Refresh;    // TestReplay
   }
   return Icon::None;
 }
@@ -1719,6 +1970,13 @@ void WirelessController::renderItems(int firstLine, int lastLine) {
         chevron = false;
         break;
       case Item::AudioCalibrate: label = I18n::Message::WirelessAudioCalibrate; break;
+      case Item::AudioAdd: label = I18n::Message::WirelessAudioAdd; break;
+      case Item::AudioKnown: label = I18n::Message::WirelessAudioKnownItem; break;
+      case Item::HeadsetChoose: label = I18n::Message::WirelessHeadsetChoose; chevron = false; break;
+      case Item::HeadsetCalibrate: label = I18n::Message::WirelessHeadsetCalibrate; break;
+      case Item::HeadsetForget: label = I18n::Message::WirelessHeadsetForget; chevron = false; break;
+      case Item::TestHeard: label = I18n::Message::WirelessTestHeard; break;
+      case Item::TestReplay: label = I18n::Message::WirelessTestReplay; chevron = false; break;
       case Item::AudioOffset: {
         label = I18n::Message::WirelessAudioOffset;
         int offset = m_audio.offset;
@@ -1780,41 +2038,132 @@ void WirelessController::renderAudio() {
   using Style = LinesView::Style;
   using Icon = LinesView::Icon;
   char line[k_size];
-  m_view.setLine(0, I18n::translate(I18n::Message::WirelessAudio), Style::Title);
+  m_view.setLine(0, I18n::translate(I18n::Message::WirelessSound), Style::Title);
   if (!m_session->isConnected()) {
     m_view.setLine(1, I18n::translate(I18n::Message::WirelessWaiting), Style::Card, Icon::Plug);
-    m_view.setLine(2, "");
-  } else if (!m_audio.valid) {
+    for (int i = 2; i <= 10; i++) {
+      m_view.setLine(i, "");
+    }
+    m_view.setLine(11, I18n::translate(I18n::Message::WirelessAudioKeys), Style::Dim);
+    return;
+  }
+  if (!m_audio.valid) {
     renderLoading(1, Icon::Headphones);
     m_view.setLine(11, I18n::translate(I18n::Message::WirelessAudioKeys), Style::Dim);
     return;
-  } else if (!(m_audio.flags & k_audioAvailable)) {
+  }
+  if (!(m_audio.flags & k_audioAvailable)) {
     m_view.setLine(1, I18n::translate(I18n::Message::WirelessAudioUnavailable), Style::Error, Icon::Warning);
-    m_view.setLine(2, "");
-  } else if (m_audio.flags & k_audioConnected) {
-    m_view.setLine(1, m_audio.name, Style::Card, Icon::Headphones, 255, false,
-                   I18n::translate(I18n::Message::WirelessConnectedShort));
-    line[0] = 0;
-    if (m_audio.delay != 0xFFFF) {
-      strlcpy(line, I18n::translate(I18n::Message::WirelessAudioDelay), k_size);
-      AppendNumber(line, k_size, m_audio.delay);
-      strlcat(line, " ms", k_size);
+    int next = wrap(I18n::translate(I18n::Message::WirelessAudioUnavailableHelp), 2, 4, Style::Dim);
+    while (next <= 10) {
+      m_view.setLine(next++, "");
     }
+    m_view.setLine(11, I18n::translate(I18n::Message::WirelessSoundBackKeys), Style::Dim);
+    return;
+  }
+  bool connected = m_audio.flags & k_audioConnected;
+  if (connected) {
+    m_view.setLine(1, m_audio.name, Style::Card, Icon::Headphones, 255, false,
+                   I18n::translate(I18n::Message::WirelessSelectedShort));
+    // Retard réglé (annoncé par le casque + calibrage) et volume de ce casque
+    strlcpy(line, I18n::translate(I18n::Message::WirelessCalibrateDelay), k_size);
+    AppendNumber(line, k_size, calibratedDelay());
+    strlcat(line, " ms   ", k_size);
+    strlcat(line, I18n::translate(I18n::Message::WirelessAudioVolumeShort), k_size);
+    AppendNumber(line, k_size, m_audio.volume);
+    strlcat(line, " %", k_size);
     m_view.setLine(2, line, Style::Dim);
   } else {
     m_view.setLine(1, I18n::translate(I18n::Message::WirelessNoHeadset), Style::Card, Icon::Headphones);
-    m_view.setLine(2, I18n::translate(I18n::Message::WirelessAudioMuted), Style::Dim);
+    if (m_audio.last[0] != 0) {
+      strlcpy(line, I18n::translate(I18n::Message::WirelessAudioLastShort), k_size);
+      strlcat(line, m_audio.last, k_size);
+      m_view.setLine(2, line, Style::Dim);
+    } else {
+      m_view.setLine(2, I18n::translate(I18n::Message::WirelessAudioMuted), Style::Dim);
+    }
   }
   m_view.setLine(3, I18n::translate(I18n::Message::WirelessActions), Style::Section);
   renderItems(4, 8);
   // Le son occupe la radio du module : le sans-fil ralentit
-  int next = wrap(I18n::translate((m_audio.valid && (m_audio.flags & k_audioConnected)) ? I18n::Message::WirelessAudioSlower
-                                                                                       : I18n::Message::WirelessAudioHelp),
+  int next = wrap(I18n::translate(connected ? I18n::Message::WirelessAudioSlower : I18n::Message::WirelessSoundHelp),
                   9, 10, Style::Dim);
   while (next <= 10) {
     m_view.setLine(next++, "");
   }
   m_view.setLine(11, I18n::translate(I18n::Message::WirelessAudioKeys), Style::Dim);
+}
+
+void WirelessController::renderAddIntro() {
+  using Style = LinesView::Style;
+  char title[LinesView::k_lineLength];
+  stepTitle(title, sizeof(title), 1, I18n::Message::WirelessAddIntroTitle);
+  m_view.setLine(0, title, Style::Title);
+  int next = wrap(I18n::translate(I18n::Message::WirelessAddIntroText), 1, 4, Style::Text);
+  m_view.setLine(next++, "");
+  showActivity(next, next + 3, LinesView::Icon::Headphones);
+  next += 4;
+  next = wrap(I18n::translate(I18n::Message::WirelessAddIntroAction), next, 10, Style::Dim);
+  while (next <= 10) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessAddIntroKeys), Style::Dim);
+}
+
+void WirelessController::renderAddTest() {
+  using Style = LinesView::Style;
+  char title[LinesView::k_lineLength];
+  stepTitle(title, sizeof(title), 4, I18n::Message::WirelessAddTestTitle);
+  m_view.setLine(0, title, Style::Title, LinesView::Icon::None, 255, false, m_headset);
+  int next;
+  if (m_testState == TestState::Playing) {
+    next = wrap(I18n::translate(I18n::Message::WirelessTestPlaying), 1, 2, Style::Text);
+    while (next <= 2) {
+      m_view.setLine(next++, "");
+    }
+    showActivity(3, 7, LinesView::Icon::Headphones);
+    for (int i = 8; i <= 10; i++) {
+      m_view.setLine(i, "");
+    }
+    m_view.setLine(11, I18n::translate(I18n::Message::WirelessCancelKey), Style::Dim);
+    return;
+  }
+  if (m_testState == TestState::Heard) {
+    next = wrap(I18n::translate(I18n::Message::WirelessTestQuestion), 1, 3, Style::Text);
+  } else {
+    next = wrap(m_message[0] != 0 ? m_message : I18n::translate(I18n::Message::WirelessCalibrateSilent), 1, 4,
+                Style::Error);
+  }
+  while (next <= 4) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setLine(5, I18n::translate(I18n::Message::WirelessActions), Style::Section);
+  renderItems(6, 7);
+  for (int i = 8; i <= 10; i++) {
+    m_view.setLine(i, "");
+  }
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessTestKeys), Style::Dim);
+}
+
+void WirelessController::renderHeadsetMenu() {
+  using Style = LinesView::Style;
+  using Icon = LinesView::Icon;
+  m_view.setLine(0, m_headset, Style::Title);
+  bool active = m_headsetFlags & k_entryActive;
+  bool selected = m_headsetFlags & k_entrySelected;
+  m_view.setLine(1, I18n::translate(selected ? I18n::Message::WirelessHeadsetSelected
+                                             : I18n::Message::WirelessHeadsetNotSelected),
+                 Style::Card, Icon::Headphones, 255, false,
+                 I18n::translate(active ? I18n::Message::WirelessConnectedShort : I18n::Message::WirelessOfflineShort));
+  m_view.setLine(2, "");
+  m_view.setLine(3, I18n::translate(I18n::Message::WirelessActions), Style::Section);
+  renderItems(4, 6);
+  int next = wrap(I18n::translate(active ? I18n::Message::WirelessHeadsetHintActive
+                                         : I18n::Message::WirelessHeadsetHintOffline), 7, 10, Style::Dim);
+  while (next <= 10) {
+    m_view.setLine(next++, "");
+  }
+  m_view.setLine(11, I18n::translate(I18n::Message::WirelessHeadsetKeys), Style::Dim);
 }
 
 void WirelessController::renderList() {
@@ -1823,9 +2172,13 @@ void WirelessController::renderList() {
   using Icon = LinesView::Icon;
   I18n::Message title = m_listKind == ListKind::Networks ? I18n::Message::WirelessListNetworks
                        : (m_listKind == ListKind::Known ? I18n::Message::WirelessListKnown
-                       : (m_listKind == ListKind::Audio ? I18n::Message::WirelessListAudio
-                                                       : I18n::Message::WirelessListModules));
-  m_view.setLine(0, I18n::translate(title), Style::Title);
+                       : (m_listKind == ListKind::Audio ? (m_adding ? I18n::Message::WirelessAddChooseTitle
+                                                                    : I18n::Message::WirelessListAudio)
+                       : (m_listKind == ListKind::AudioKnown ? I18n::Message::WirelessAudioKnownTitle
+                                                             : I18n::Message::WirelessListModules)));
+  char titleText[k_size];
+  stepTitle(titleText, k_size, 2, title);
+  m_view.setLine(0, m_listKind == ListKind::Audio ? titleText : I18n::translate(title), Style::Title);
   int line = 1;
   if (!m_listDone && m_entryCount == 0) {
     if (m_listKind == ListKind::Audio) {
@@ -1843,6 +2196,8 @@ void WirelessController::renderList() {
                 line, 3, Style::Dim);
   } else if (m_listDone && m_listError[0] != 0) {
     line = wrap(m_listError, line, 3, Style::Error);
+  } else if (m_listDone && m_entryCount == 0 && m_listKind == ListKind::AudioKnown) {
+    line = wrap(I18n::translate(I18n::Message::WirelessAudioKnownNone), line, 3, Style::Dim);
   } else if (m_listDone && m_entryCount == 0) {
     line = wrap(I18n::translate(m_listKind == ListKind::Audio ? I18n::Message::WirelessAudioNone
                                 : (m_listKind == ListKind::Modules ? I18n::Message::WirelessModulesNone
@@ -1850,8 +2205,10 @@ void WirelessController::renderList() {
                 line, 3, Style::Dim);
   } else {
     I18n::Message legend = m_listKind == ListKind::Modules ? I18n::Message::WirelessModulesHelp
-                          : (m_listKind == ListKind::Audio ? I18n::Message::WirelessAudioLegend
-                                                          : I18n::Message::WirelessListLegend);
+                          : (m_listKind == ListKind::Audio ? (m_adding ? I18n::Message::WirelessAddChooseLegend
+                                                                       : I18n::Message::WirelessAudioLegend)
+                          : (m_listKind == ListKind::AudioKnown ? I18n::Message::WirelessAudioKnownLegend
+                                                                : I18n::Message::WirelessListLegend));
     m_view.setLine(line++, I18n::translate(legend), Style::Dim);
   }
   if (m_selection < m_scroll) {
@@ -1878,7 +2235,14 @@ void WirelessController::renderList() {
     if (m_listKind == ListKind::Networks && !(entry.flags & k_entrySecured)) {
       tag = I18n::translate(I18n::Message::WirelessOpenTag);
     }
-    if (entry.flags & k_entryActive) {
+    if (m_listKind == ListKind::AudioKnown) {
+      // Casques connus : celui des vidéos, ou s'il est là
+      tag = I18n::translate((entry.flags & k_entrySelected) ? I18n::Message::WirelessSelectedShort
+                            : ((entry.flags & k_entryActive) ? I18n::Message::WirelessConnectedShort
+                                                             : I18n::Message::WirelessOfflineShort));
+    } else if (m_listKind == ListKind::Audio && (entry.flags & k_entrySaved)) {
+      tag = I18n::translate(I18n::Message::WirelessSavedTag);     // « Ajouter » : déjà mémorisé
+    } else if (entry.flags & k_entryActive) {
       tag = I18n::translate(m_listKind == ListKind::Modules ? I18n::Message::WirelessLinkedShort
                                                             : I18n::Message::WirelessConnectedShort);
     } else if (entry.flags & k_entryKnown) {
@@ -1886,7 +2250,7 @@ void WirelessController::renderList() {
                                                              : I18n::Message::WirelessPairedShort);
     }
     Icon icon = Icon::Wifi;
-    if (m_listKind == ListKind::Audio) {
+    if (m_listKind == ListKind::Audio || m_listKind == ListKind::AudioKnown) {
       icon = Icon::Headphones;
     } else if (m_listKind == ListKind::Modules) {
       // Module à portée : en Wi-Fi (même réseau), son réseau NUM-xxxx visible, ou en Bluetooth
@@ -1978,27 +2342,33 @@ void WirelessController::renderCalibrate() {
   constexpr size_t k_size = LinesView::k_lineLength;
   using Style = LinesView::Style;
   char line[k_size];
-  m_view.setLine(0, I18n::translate(I18n::Message::WirelessCalibrateTitle), Style::Title, LinesView::Icon::None, 255,
-                 false, m_audio.name);
-  int next = wrap(I18n::translate(I18n::Message::WirelessCalibrateHelp), 1, 3, Style::Text);
-  while (next <= 3) {
+  /* Une phrase de consigne, le pavé qui s'éclaire avec le numéro du bip, le
+   * retard en ms (annoncé par le casque + réglage), l'état, puis Valider */
+  stepTitle(line, k_size, 5, I18n::Message::WirelessCalibrateTitle);
+  m_view.setLine(0, line, Style::Title, LinesView::Icon::None, 255, false, m_adding ? nullptr : m_audio.name);
+  int next = wrap(I18n::translate(I18n::Message::WirelessCalibrateHelp), 1, 2, Style::Text);
+  while (next <= 2) {
     m_view.setLine(next++, "");
   }
-  m_view.setPanel(4, 8, m_flashUntil != 0, m_flashNumber);
-  // Réglage fin, en grand : positif = son plus tôt
-  int offset = m_audio.offset;
-  strlcpy(line, I18n::translate(I18n::Message::WirelessCalibrateValue), k_size);
-  strlcat(line, offset < 0 ? "-" : (offset > 0 ? "+" : ""), k_size);
-  AppendNumber(line, k_size, offset < 0 ? -offset : offset);
+  m_view.setPanel(k_panelFirst, k_panelLast, m_flashUntil != 0, m_flashNumber);
+  strlcpy(line, I18n::translate(I18n::Message::WirelessCalibrateDelay), k_size);
+  AppendNumber(line, k_size, calibratedDelay());
   strlcat(line, " ms", k_size);
-  /* Départ : le retard annoncé par le casque (150 ms pour des AirPods), déjà
-   * compté par le module ; le réglage ne sert qu'à affiner */
   char right[24];
-  strlcpy(right, I18n::translate(I18n::Message::WirelessCalibrateHeadset), sizeof(right));
+  strlcpy(right, I18n::translate(I18n::Message::WirelessCalibrateAnnounced), sizeof(right));
   AppendNumber(right, sizeof(right), m_audio.delay != 0 && m_audio.delay != 0xFFFF ? m_audio.delay : 150);
   strlcat(right, " ms", sizeof(right));
-  m_view.setLine(9, line, Style::Card, LinesView::Icon::Headphones, 255, false, right);
-  m_view.setLine(10, I18n::translate(I18n::Message::WirelessCalibrateSaved), Style::Dim);
+  m_view.setLine(8, line, Style::Card, LinesView::Icon::Headphones, 255, false, right);
+  // Retour visuel : préparation, réglage en cours, ou aucun son
+  if (m_flashSeen) {
+    m_view.setLine(9, I18n::translate(I18n::Message::WirelessCalibrateListen), Style::Good);
+  } else if (m_silentShown) {
+    m_view.setLine(9, I18n::translate(I18n::Message::WirelessCalibrateSilentShort), Style::Error);
+  } else {
+    m_view.setLine(9, I18n::translate(I18n::Message::WirelessCalibratePreparing), Style::Dim);
+  }
+  m_view.setLine(10, I18n::translate(I18n::Message::WirelessCalibrateValidate), Style::Selected,
+                 LinesView::Icon::None, 255, true);
   m_view.setLine(11, I18n::translate(I18n::Message::WirelessCalibrateKeys), Style::Dim);
 }
 
@@ -2030,7 +2400,13 @@ void WirelessController::renderMessage() {
   int next = 1;
   if (busy) {
     // L'anneau tourne autour de l'icône de l'action ; le Pi dit où il en est
-    m_view.setLine(0, I18n::translate(BusyTitle(m_waitingFor)), LinesView::Style::Title);
+    char title[LinesView::k_lineLength];
+    if (m_adding && (m_waitingFor == k_reqAudioPair || m_waitingFor == k_reqAudioConnect)) {
+      stepTitle(title, sizeof(title), 3, I18n::Message::WirelessAddPairTitle);     // étape 3 : appairage
+    } else {
+      strlcpy(title, I18n::translate(BusyTitle(m_waitingFor)), sizeof(title));
+    }
+    m_view.setLine(0, title, LinesView::Style::Title);
     showActivity(1, 5, BusyIcon(m_waitingFor));
     next = wrap(m_message[0] != 0 && m_waitingFor != 0 ? m_message : I18n::translate(I18n::Message::WirelessBusyHint),
                 6, 10, LinesView::Style::Text);

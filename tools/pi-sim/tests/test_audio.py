@@ -433,3 +433,108 @@ def test_sync_test_command_flashes_and_beeps_together():
     sound = argv[argv.index("-i", argv.index("-i") + 1) + 1]
     assert "lt(mod(t\\,1)\\,0.1)" in video and "lt(mod(t\\,1)\\,0.1)" in sound
     assert "d=10" in video and "d=10" in sound and argv[-1] == "/x/mire.mp4"
+
+
+# --- Lot 4 (16 décembre) : calibrage qui ne reste jamais muet, casques connus, son d'essai ---
+
+class _SilentSpeaker:
+    """Sortie qui ne s'ouvre jamais (radio occupée) : rien n'est écrit."""
+    def __init__(self):
+        self.gain, self.written, self.ended, self.last_error = 1.0, 0, False, "ouverture de bluealsa : occupé"
+        self.closed = 0
+
+    def play(self, reader, clock):
+        pass
+
+    def close(self):
+        self.closed += 1
+
+
+def test_calibration_reports_silence_instead_of_a_dead_screen():
+    """Avant : sortie Bluetooth bloquée = ni bip ni éclair, aucun message."""
+    now = [100.0]
+    errors, flashes = [], []
+    speaker = _SilentSpeaker()
+    calibration = audio.Calibration(flashes.append, simulated=True, speaker=lambda: speaker,
+                                    on_error=errors.append, ready_timeout_s=6.0, clock=lambda: now[0])
+    calibration.started_at = now[0]
+    calibration.speaker = speaker
+    assert calibration.check_ready(now[0] + 5.9, None) == ""
+    text = calibration.check_ready(now[0] + 6.1, None)
+    assert text.startswith(audio.CALIBRATION_NO_SOUND) and "occupé" in text and "réessayez" in text
+    assert calibration.check_ready(now[0] + 9.0, None) == ""          # une seule fois
+    # Le son arrive : plus d'erreur, durée notée
+    other = audio.Calibration(flashes.append, simulated=True, clock=lambda: now[0])
+    other.started_at = 100.0
+    assert other.check_ready(101.5, 0.0) == "" and other.sounding_after == 1.5
+
+
+def test_calibration_stop_never_blocks():
+    import threading
+    import time as _time
+    release = threading.Event()
+
+    class Stuck(_SilentSpeaker):
+        def close(self):
+            release.wait(5)             # snd_pcm_close bloqué
+
+    calibration = audio.Calibration(lambda n: None, simulated=True, speaker=Stuck)
+    calibration.start()
+    began = _time.monotonic()
+    calibration.stop()
+    assert _time.monotonic() - began < 0.5
+    release.set()
+
+
+def test_service_calibration_error_when_headset_silent(tmp_path, monkeypatch):
+    session, service, headsets = _audio_service(tmp_path)
+    headsets.pair("F4:AF:E7:01:02:03")
+    monkeypatch.setattr(audio, "CALIBRATION_READY_S", 0.3)
+    real = audio.Calibration
+
+    def silent(*args, **kwargs):
+        kwargs["speaker"] = _SilentSpeaker
+        kwargs["ready_timeout_s"] = 0.3
+        return real(*args, **kwargs)
+    monkeypatch.setattr(audio, "Calibration", silent)
+    sent = _ask(session, service, bytes([ws.REQ_AUDIO_CALIBRATE, 1]),
+                lambda m: m[0] == ws.REP_RESULT and m[1] == ws.REQ_AUDIO_CALIBRATE and m[2] == ws.RESULT_ERROR)
+    error = [m for m in sent if m[0] == ws.REP_RESULT and m[2] == ws.RESULT_ERROR][-1]
+    assert "ne joue pas le son" in error.decode("utf-8", "replace")
+    assert not any(m[0] == ws.REP_AUDIO_FLASH for m in sent)
+    assert service.calibration is None
+
+
+def test_known_headsets_selection_first(tmp_path):
+    session, service, headsets = _audio_service(tmp_path)
+    headsets.pair("F4:AF:E7:01:02:03")
+    headsets.store.remember("00:11:22:33:44:55", "Casque du salon")      # mémorisé, éteint
+    headsets.store.data["dernier"] = "F4:AF:E7:01:02:03"
+    sent = _ask(session, service, bytes([ws.REQ_AUDIO_KNOWN]),
+                lambda m: m[0] == ws.REP_END and m[1] == ws.LIST_AUDIO_KNOWN)
+    entries = [m for m in sent if m[0] == ws.REP_ENTRY and m[1] == ws.LIST_AUDIO_KNOWN]
+    assert [e[4:].split(b"\0")[0] for e in entries] == [b"AirPods de Martin", b"Casque du salon"]
+    assert entries[0][3] & ws.ENTRY_SELECTED and entries[0][3] & ws.ENTRY_ACTIVE
+    assert not entries[1][3] & ws.ENTRY_ACTIVE and entries[1][3] & ws.ENTRY_SAVED
+    # Recherche : un casque mémorisé est signalé (« déjà connu »)
+    sent = _ask(session, service, bytes([ws.REQ_AUDIO_SCAN]), lambda m: m[0] == ws.REP_END)
+    scan = {e[4:].split(b"\0")[0]: e[3] for e in sent if e[0] == ws.REP_ENTRY and e[1] == ws.LIST_AUDIO}
+    assert scan[b"AirPods de Martin"] & ws.ENTRY_SAVED
+    voisin = next(name for name in scan if name.endswith(b"du voisin"))       # envoyé en NFKD
+    assert not scan[voisin] & ws.ENTRY_SAVED
+
+
+def test_test_tone_plays_and_reports(tmp_path):
+    reader = audio.ChimeReader(amplitude=0.5)
+    pcm = b"".join(iter(lambda: reader.read(4096), b""))
+    assert len(pcm) == int(round(audio.TEST_TONE_S * audio.RATE)) * audio.FRAME_BYTES or abs(
+        len(pcm) / audio.FRAME_BYTES / audio.RATE - audio.TEST_TONE_S) < 0.01
+    assert any(pcm[:4000])
+    session, service, headsets = _audio_service(tmp_path)
+    sent = _ask(session, service, bytes([ws.REQ_AUDIO_TEST]), lambda m: m[0] == ws.REP_RESULT)
+    assert [m for m in sent if m[0] == ws.REP_RESULT][-1][2] == ws.RESULT_ERROR      # aucun casque
+    headsets.pair("F4:AF:E7:01:02:03")
+    session.sent.clear()
+    sent = _ask(session, service, bytes([ws.REQ_AUDIO_TEST]), lambda m: m[0] == ws.REP_RESULT)
+    assert [m for m in sent if m[0] == ws.REP_RESULT][-1][2] == ws.RESULT_OK
+    assert audio.play_test_tone(speaker=_SilentSpeaker(), timeout_s=0.2).startswith(audio.CALIBRATION_NO_SOUND)

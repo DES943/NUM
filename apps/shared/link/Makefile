@@ -29,6 +29,7 @@ apps_src += apps/shared/link/module_info.cpp apps/shared/link/num_icons.cpp apps
 
 tests_src += $(num_link_src) apps/shared/link/module_info.cpp apps/shared/link/notifications.cpp apps/shared/link/presence.cpp $(addprefix apps/shared/link/test/,\
   link.cpp \
+  drawable_text.cpp \
   files.cpp \
   fast.cpp \
 )

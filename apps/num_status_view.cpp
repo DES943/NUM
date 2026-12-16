@@ -1,3 +1,4 @@
+#include <apps/shared/link/drawable_text.h>
 #include "num_status_view.h"
 #include <apps/shared/link/module_info.h>
 #include <apps/shared/link/num_icons.h>
@@ -163,63 +164,10 @@ void NumStatusView::drawIcons(KDContext * ctx, KDCoordinate right) const {
   }
 }
 
-/* Texte du Pi (UTF-8 NFC) pour SmallFont, qui n'a pas les lettres
- * accentuées précomposées mais dessine les accents combinants : é -> e +
- * U+0301, etc. « » deviennent '"', ’ une apostrophe, œ « oe » ; un autre
- * caractère hors ASCII, '?'. Coupé à capacity sans casser un caractère. */
+/* Texte du Pi pour SmallFont : Link::DrawableText (lettres accentuées
+ * décomposées, « » ’ tirets et espaces spéciaux remplacés) */
 static void ForSmallFont(const char * in, char * out, size_t capacity) {
-  struct Map { uint16_t code; char base; uint8_t mark; };   // mark : octet bas de U+03xx
-  static constexpr Map k_map[] = {
-    {0xC0, 'A', 0x80}, {0xC2, 'A', 0x82}, {0xC4, 'A', 0x88}, {0xC7, 'C', 0xA7}, {0xC8, 'E', 0x80},
-    {0xC9, 'E', 0x81}, {0xCA, 'E', 0x82}, {0xCB, 'E', 0x88}, {0xCE, 'I', 0x82}, {0xCF, 'I', 0x88},
-    {0xD4, 'O', 0x82}, {0xD6, 'O', 0x88}, {0xD9, 'U', 0x80}, {0xDB, 'U', 0x82}, {0xDC, 'U', 0x88},
-    {0xE0, 'a', 0x80}, {0xE2, 'a', 0x82}, {0xE4, 'a', 0x88}, {0xE7, 'c', 0xA7}, {0xE8, 'e', 0x80},
-    {0xE9, 'e', 0x81}, {0xEA, 'e', 0x82}, {0xEB, 'e', 0x88}, {0xEE, 'i', 0x82}, {0xEF, 'i', 0x88},
-    {0xF4, 'o', 0x82}, {0xF6, 'o', 0x88}, {0xF9, 'u', 0x80}, {0xFB, 'u', 0x82}, {0xFC, 'u', 0x88},
-    {0xFF, 'y', 0x88},
-  };
-  size_t o = 0;
-  const uint8_t * p = reinterpret_cast<const uint8_t *>(in);
-  while (*p != 0) {
-    uint32_t code = *p;
-    int extra = code < 0x80 ? 0 : (code >= 0xF0 ? 3 : (code >= 0xE0 ? 2 : 1));
-    code = extra == 0 ? code : (extra == 1 ? code & 0x1F : (extra == 2 ? code & 0x0F : code & 0x07));
-    p++;
-    for (int i = 0; i < extra && (*p & 0xC0) == 0x80; i++) {
-      code = (code << 6) | (*p++ & 0x3F);
-    }
-    char piece[4];
-    size_t length = 0;
-    if (code < 0x80) {
-      piece[length++] = static_cast<char>(code);
-    } else if (code == 0xAB || code == 0xBB || code == 0x201C || code == 0x201D) {
-      piece[length++] = '"';
-    } else if (code == 0x2019 || code == 0x2018) {
-      piece[length++] = '\'';
-    } else if (code == 0x153) {
-      piece[length++] = 'o';
-      piece[length++] = 'e';
-    } else if (code == 0xA0 || code == 0x202F) {
-      piece[length++] = ' ';
-    } else {
-      piece[length++] = '?';
-      for (const Map & m : k_map) {
-        if (m.code == code) {
-          piece[0] = m.base;
-          piece[length++] = static_cast<char>(0xCC);       // U+03xx en UTF-8 : CC xx
-          piece[length++] = static_cast<char>(m.mark);
-          break;
-        }
-      }
-    }
-    if (o + length >= capacity) {
-      break;
-    }
-    for (size_t i = 0; i < length; i++) {
-      out[o++] = piece[i];
-    }
-  }
-  out[o] = 0;
+  Link::DrawableText(in, out, capacity);
 }
 
 static Icon NoticeIcon(uint8_t kind) {

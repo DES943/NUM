@@ -1725,13 +1725,15 @@ renvoie. Messages ≤ 255 octets.
 | OUBLIER LE CASQUE | `0x15` | nom `\0` |
 | DÉCONNECTER LE CASQUE | `0x16` | — |
 | RÉGLAGES DU SON | `0x17` | volume u8 (%), réglage fin i16 (ms, positif : son plus tôt, −300 à 300 autour du calcul automatique) : gardés pour le casque connecté (réponse : CASQUE ; aucune pendant le calibrage) |
-| CALIBRER | `0x18` | u8 : 1 commencer, 0 finir (RÉSULTAT) ; pendant le calibrage, le Pi joue un bip par seconde et envoie ÉCLAIR au moment où chaque bip sort du casque, moins le réglage fin (que RÉGLAGES DU SON change en direct) |
+| CALIBRER | `0x18` | u8 : 1 commencer, 0 finir (RÉSULTAT) ; pendant le calibrage, le Pi joue des bips numérotés 1 à 4 (toutes les 1,5 s) et envoie ÉCLAIR au moment où chaque bip sort du casque, moins le réglage fin (que RÉGLAGES DU SON change en direct). Si aucun son ne sort du casque dans les 6 s (sortie Bluetooth qui ne s'ouvre pas), RÉSULTAT erreur « Le casque ne joue pas le son : … » et le calibrage s'arrête ; sans casque connecté, RÉSULTAT erreur tout de suite |
 | MOT DE PASSE DU RÉSEAU | `0x19` | mot de passe\0 (8 à 63 caractères ASCII) du réseau NUM-xxxx, tapé deux fois sur la calculatrice (Connexions > Module > Changer le mot de passe du réseau) : `num-wifi mot-de-passe-reseau --stdin` le garde ; réseau allumé : appliqué tout de suite (RÉSEAU CRÉÉ), sinon RÉSULTAT OK. CRÉER reprend ensuite toujours ce mot de passe (l'octet `1` de CRÉER, tirage d'un nouveau mot de passe, n'est plus envoyé par la calculatrice) |
+| CASQUES CONNUS | `0x1A` | — (liste, genre 4 : casques mémorisés par le Pi, le choisi d'abord, puis le connecté, puis du plus récemment vu ; drapeaux d'ENTRÉE 1 connecté, 2 et 5 mémorisé, 6 choisi ; un Pi plus ancien ne répond pas) |
+| SON D'ESSAI | `0x1B` | — (trois notes do-mi-sol dans le casque connecté ; RÉSULTAT en cours, puis fait « son joué sur … » ou erreur si rien n'est sorti du casque) |
 
 | Réponse | Code | Contenu |
 |---|---|---|
 | ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté, 4 arrêt et redémarrage du Pi acceptés, 5 Wi-Fi du Pi bloqué, 6 redémarrage du Pi conseillé), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
-| ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module, 3 casque audio), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth), nom |
+| ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module, 3 casque audio, 4 casque connu), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth, 5 casque déjà mémorisé par le Pi, 6 casque choisi), nom |
 | FIN DE LISTE | `0x83` | genre u8, nombre u8, drapeaux u8 (bit 0 erreur, bit 1 le Pi partage son réseau et ne peut pas chercher : la calculatrice l'affiche sans redemander), texte de l'erreur |
 | RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu, 4 mot de passe demandé), texte |
 | RÉSEAU CRÉÉ | `0x85` | nom, mot de passe, adresse du Pi |

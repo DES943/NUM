@@ -40,6 +40,8 @@ constexpr uint8_t k_reqAudioDisconnect = 0x16;
 constexpr uint8_t k_reqAudioSettings = 0x17;   // volume u8, décalage i16 (gardés pour ce casque)
 constexpr uint8_t k_reqAudioCalibrate = 0x18;  // u8 : 1 commencer, 0 finir
 constexpr uint8_t k_reqApPassword = 0x19;     // mot de passe\0 du réseau NUM-xxxx (8 à 63)
+constexpr uint8_t k_reqAudioKnown = 0x1A;     // casques mémorisés : entrées AudioKnown, puis FIN
+constexpr uint8_t k_reqAudioTest = 0x1B;      // son d'essai sur le casque connecté : RÉSULTAT une fois joué
 
 // Réponses
 constexpr uint8_t k_repStatus = 0x81;
@@ -52,7 +54,7 @@ constexpr uint8_t k_repAudio = 0x87;
 constexpr uint8_t k_repAudioFlash = 0x88;      // le bip du calibrage sort du casque maintenant
 
 enum class WifiMode : uint8_t { None = 0, Client = 1, AccessPoint = 2, Unavailable = 3 };
-enum class ListKind : uint8_t { Networks = 0, Known = 1, Modules = 2, Audio = 3 };
+enum class ListKind : uint8_t { Networks = 0, Known = 1, Modules = 2, Audio = 3, AudioKnown = 4 };
 // PasswordNeeded : réseau protégé sans profil utilisable sur le Pi (inconnu,
 // ou mot de passe enregistré refusé) : la saisie du mot de passe s'ouvre
 enum class ResultStatus : uint8_t { Ok = 0, Error = 1, Pending = 2, CodeNeeded = 3, PasswordNeeded = 4 };
@@ -62,6 +64,8 @@ constexpr uint8_t k_entryActive = 2;
 constexpr uint8_t k_entryKnown = 4;
 constexpr uint8_t k_entryBluetooth = 8;   // module vu en Bluetooth seulement
 constexpr uint8_t k_entryNetwork = 16;    // module : seulement son réseau NUM-xxxx est visible (le rejoindre d'abord)
+constexpr uint8_t k_entrySaved = 32;      // casque déjà mémorisé par NUM (« Ajouter un casque » : déjà connu)
+constexpr uint8_t k_entrySelected = 64;   // casque sélectionné : celui qui joue le son des vidéos
 constexpr uint8_t k_statusWifiControl = 1;
 constexpr uint8_t k_statusBluetooth = 2;
 constexpr uint8_t k_statusLinked = 4;

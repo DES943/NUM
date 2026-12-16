@@ -81,12 +81,18 @@ public:
   void viewDidDisappear() override;
 
 private:
+  /* Son (Labo > Médias > Son) : Audio ; « Ajouter un casque » : AddIntro
+   * (consigne), List (casques trouvés), Busy (appairage), AddTest (son
+   * d'essai), Calibrate, puis un message ; « Casques connus » : List, puis
+   * HeadsetMenu (choisir, recalibrer, oublier) */
   enum class Mode : uint8_t { Home, ModuleMenu, Audio, List, Password, Code, Message, Busy, PiState, Confirm, Shutdown,
-                              Calibrate };
+                              Calibrate, AddIntro, AddTest, HeadsetMenu };
   enum class Item : uint8_t { Connect, Create, Stop, Forget, Modules, Unlink, Bluetooth, PiState,
                               RestartWifi, RebootPi, PowerOffPi, Refresh, Audio, ModuleMenu,
                               AudioSearch, AudioReconnect, AudioDisconnect, AudioForget, AudioVolume,
-                              AudioOffset, NewPassword, AudioCalibrate };
+                              AudioOffset, NewPassword, AudioCalibrate,
+                              AudioAdd, AudioKnown, HeadsetChoose, HeadsetCalibrate, HeadsetForget,
+                              TestHeard, TestReplay };
   static constexpr int k_maxEntries = 24;
   static constexpr int k_maxItems = 12;
   static constexpr uint64_t k_piStatePeriodMs = 2000;   // état du Pi redemandé
@@ -100,6 +106,12 @@ private:
   static constexpr int k_volumeStep = 10;
   static constexpr int k_offsetStep = 10;
   static constexpr uint64_t k_flashMs = 100;            // éclair du calibrage
+  /* Calibrage sans aucun éclair passé ce délai : le module n'arrive pas à
+   * jouer le son (il envoie aussi son erreur après 6 s) */
+  static constexpr uint64_t k_calibrationSilentMs = 9000;
+  static constexpr int k_addSteps = 5;                  // « Ajouter un casque » : étapes numérotées
+  static constexpr int k_panelFirst = 3;                // calibrage : pavé des lignes 3 à 7
+  static constexpr int k_panelLast = 7;
 
   int m_activityFirst = -1;    // anneau d'activité de l'écran en cours de rendu
   int m_activityLast = -1;
@@ -143,6 +155,15 @@ private:
   void renderConfirm();
   void renderShutdown();
   void renderCalibrate();
+  void renderAddIntro();
+  void renderAddTest();
+  void renderHeadsetMenu();
+  void startCalibration(bool fromAnnouncedDelay);
+  void validateCalibration();
+  void cancelCalibration();
+  void requestTestTone();
+  void stepTitle(char * buffer, size_t size, int step, I18n::Message title) const;
+  int calibratedDelay() const;
   void stopCalibration();
   void confirm();
   void askPiState();
@@ -209,6 +230,16 @@ private:
   uint64_t m_flashUntil;             // calibrage : écran éclairé jusqu'à cet instant
   uint8_t m_flashNumber;             // calibrage : numéro du dernier bip annoncé (1 à 4)
   bool m_calibrating;                // le Pi joue les bips
+  bool m_flashSeen;                  // calibrage : au moins un éclair reçu (le son sort du casque)
+  bool m_silentShown;                // calibrage : « aucun bip » affiché
+  uint64_t m_calibrationStartedAt;   // calibrage : départ (aucun éclair après k_calibrationSilentMs : erreur)
+  int m_calibrationStartOffset;      // réglage avant le calibrage (Retour l'y remet)
+  bool m_adding;                     // parcours « Ajouter un casque » en cours (titres numérotés)
+  bool m_soundOnly;                  // ouvert par Labo > Médias > Son : Retour revient au Labo
+  enum class TestState : uint8_t { Playing, Heard, Failed };
+  TestState m_testState;             // son d'essai (étape 4)
+  char m_headset[k_nameSize];        // casque choisi (ajout ou casques connus)
+  uint8_t m_headsetFlags;            // ses drapeaux (k_entryActive, k_entrySelected)
 };
 
 }

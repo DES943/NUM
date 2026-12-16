@@ -380,6 +380,12 @@ class AudioError(Exception):
     pass
 
 
+def _stamp(seen: str) -> float:
+    """« 2026-12-16 10:32 » -> nombre croissant avec la date (0 si illisible)."""
+    digits = "".join(c for c in seen if c.isdigit())
+    return float(digits) if digits else 0.0
+
+
 # --- Casques : le vrai (bluetoothctl) ---
 
 class SystemAudio:
@@ -474,16 +480,48 @@ class SystemAudio:
                     if not self.info(address)["paired"]:
                         raise AudioError(explain(out, "appairage"))
                 self.policy.known.add(address.upper())
+                self._disconnect_others(address)
                 return self._connect_locked(address)
             finally:
                 self.policy.done(address)
 
     def connect(self, address: str) -> dict:
+        """Choisir un casque : l'autre casque connecté est déconnecté (un seul
+        à la fois), celui-ci devient le casque sélectionné (« dernier »)."""
         with self._lock:
+            self._disconnect_others(address)
             return self._connect_locked(address)
+
+    def _disconnect_others(self, address: str) -> None:
+        for other in list(self.store.headsets):
+            if other.upper() != address.upper():
+                try:
+                    if self.info(other)["connected"]:
+                        self._ctl("disconnect", other)
+                except AudioError:
+                    pass
+
+    def known(self) -> list:
+        """Casques mémorisés par NUM, le sélectionné d'abord, puis les plus
+        récemment vus : [{adresse, nom, connecte, choisi, decalage}]."""
+        found = []
+        for address, entry in self.store.headsets.items():
+            try:
+                connected = self.info(address)["connected"]
+            except AudioError:
+                connected = False
+            found.append({"adresse": address, "nom": entry.get("nom") or address, "connecte": connected,
+                          "choisi": address == self.store.last, "decalage": self.store.offset_for(address),
+                          "vu": entry.get("vu", "")})
+        found.sort(key=lambda d: (not d["choisi"], not d["connecte"], -_stamp(d["vu"])))
+        return found
 
     def _connect_locked(self, address: str) -> dict:
         self._bluealsa(True)
+        try:
+            self._ctl("trust", address)     # reconnexion automatique par BlueZ ensuite
+        except AudioError:
+            pass
         out = ""
         for attempt in range(CONNECT_TRIES):
             out = self._ctl("--timeout", "15", "connect", address, timeout=20)
@@ -611,7 +649,7 @@ def explain(output: str, what: str) -> str:
         return "Son Bluetooth indisponible sur le Pi (bluealsa)"
     if "page-timeout" in text or "timeout" in text or "host is down" in text:
         return "Le casque ne répond pas : rapprochez-le du Pi"
-    return f"Échec de la {what} du casque"
+    return f"Échec de la {what} du casque : rallumez-le, rapprochez-le du Pi, puis réessayez"
 
 
 # --- Casques : simulé ---
@@ -671,6 +709,13 @@ class SimulatedAudio:
 
     def disconnect(self, address: str = None) -> None:
         self.current = None
+
+    def known(self) -> list:
+        found = [{"adresse": a, "nom": e.get("nom") or a, "connecte": a == self.current,
+                  "choisi": a == self.store.last, "decalage": self.store.offset_for(a), "vu": e.get("vu", "")}
+                 for a, e in self.store.headsets.items()]
+        found.sort(key=lambda d: (not d["choisi"], not d["connecte"], -_stamp(d["vu"])))
+        return found
 
     def forget(self, address: str) -> None:
         address = address.upper()
@@ -945,6 +990,67 @@ class ToneReader:
 
     def close(self) -> None:
         self._closed = True
+
+
+class ChimeReader:
+    """Son d'essai du parcours « Ajouter un casque » : do, mi, sol (0,25 s
+    chacun, attaque et chute douces), puis le silence de fin. Fini : read()
+    rend b"" après TEST_TONE_S."""
+
+    NOTES_HZ = (523.25, 659.25, 783.99)
+    NOTE_S = 0.25
+
+    def __init__(self, amplitude: float = 0.5):
+        import math
+        note = int(self.NOTE_S * RATE)
+        ramp = int(0.01 * RATE)
+        pcm = bytearray()
+        for pitch in self.NOTES_HZ:
+            for i in range(note):
+                envelope = min(1.0, i / ramp, (note - i) / ramp)
+                value = int(32767 * amplitude * envelope * math.sin(2 * math.pi * pitch * i / RATE))
+                sample = value.to_bytes(2, "little", signed=True)
+                pcm += sample + sample
+        pcm += bytes(int(0.3 * RATE) * FRAME_BYTES)     # le temps que la dernière note sorte
+        self._pcm = bytes(pcm)
+        self._at = 0
+
+    def read(self, size: int) -> bytes:
+        size = size // FRAME_BYTES * FRAME_BYTES
+        data = self._pcm[self._at:self._at + size]
+        self._at += len(data)
+        return data
+
+    def pids(self) -> list:
+        return []
+
+    def close(self) -> None:
+        self._at = len(self._pcm)
+
+
+TEST_TONE_S = len(ChimeReader.NOTES_HZ) * ChimeReader.NOTE_S + 0.3
+
+
+def play_test_tone(simulated=False, gain=1.0, log=print, timeout_s=None, speaker=None) -> str:
+    """Joue ChimeReader sur le casque connecté et attend la fin ; rend ""
+    si le son est sorti, sinon le texte d'erreur pour la calculatrice."""
+    timeout_s = CALIBRATION_READY_S + TEST_TONE_S if timeout_s is None else timeout_s
+    if speaker is None:
+        make = (lambda: FakeOutput()) if simulated else (lambda: open_output(log=log))
+        speaker = Speaker(make, log, name="son : essai")
+    speaker.gain = gain
+    speaker.play(ChimeReader(amplitude=0.0 if simulated else 0.5), AudioClock())
+    end = time.monotonic() + timeout_s
+    try:
+        while time.monotonic() < end and not speaker.ended:
+            time.sleep(0.05)
+        if speaker.written > 0 and speaker.ended:
+            time.sleep(0.25)            # tampons et casque : la fin sort avant de fermer
+            return ""
+        reason = getattr(speaker, "last_error", None)
+        return CALIBRATION_NO_SOUND + (f" ({reason})" if reason else "") + CALIBRATION_NO_SOUND_ACTION
+    finally:
+        close_quietly(speaker, "son : fin de l'essai")
 
 
 # Calibrage : bips numérotés, de hauteur montante (do, mi, sol, do aigu),
@@ -1640,8 +1746,31 @@ def store_audio_in_numv(source: str, numv_path: str, log=print) -> bool:
     return True
 
 
+# Calibrage : si rien ne sort du casque après ce délai (sortie Bluetooth qui
+# ne s'ouvre pas, radio occupée), la calculatrice reçoit une erreur claire au
+# lieu d'un écran muet sans éclair (lot 4, 16 décembre)
+CALIBRATION_READY_S = 6.0
+CALIBRATION_NO_SOUND = "Le casque ne joue pas le son"
+CALIBRATION_NO_SOUND_ACTION = " : vérifiez qu'il est allumé et connecté (Son > Casques connus), puis réessayez."
+
+
+def close_quietly(closable, name="son : fermeture") -> None:
+    """close() dans un fil à part : une sortie ALSA bloquée (casque parti en
+    pleine écriture) ne doit jamais figer la boucle de num-link."""
+    if closable is None:
+        return
+    threading.Thread(target=lambda: _close_now(closable), daemon=True, name=name).start()
+
+
+def _close_now(closable) -> None:
+    try:
+        closable.close()
+    except Exception:
+        pass
+
+
 class Calibration:
-    """Assistant de calibrage (Labo > Connexions > Casque audio > Calibrer).
+    """Assistant de calibrage (Labo > Son > Calibrer).
 
     Des bips numérotés 1 à 4, de hauteur montante (NumberedTones), toutes
     les CALIBRATION_PERIOD_S (1,5 s, plus que tout retard possible) ; au
@@ -1650,11 +1779,19 @@ class Calibration:
     allume l'écran de la calculatrice avec le numéro n. Comme chaque bip a
     sa hauteur et son numéro, l'écart ne peut pas être pris pour un autre
     d'une période. Le volume est celui réglé pour ce casque (gain), jamais
-    le maximum. Le réglage manuel (flèches) ne sert qu'à affiner."""
+    le maximum. Le réglage manuel (flèches) ne sert qu'à affiner.
+
+    Les éclairs suivent le son réellement écrit : sans son, pas d'éclair.
+    Si rien n'est sorti après ready_timeout_s, on_error(texte) est appelé une
+    fois (la calculatrice l'affiche) ; le journal dit quand le casque joue."""
 
     def __init__(self, on_flash, headset_delay_ms=None, offset_ms=0, simulated=False, log=print,
-                 flash_lag_ms=20, speaker=None, gain=1.0):
+                 flash_lag_ms=20, speaker=None, gain=1.0, on_error=None, ready_timeout_s=CALIBRATION_READY_S,
+                 clock=time.monotonic):
         self.on_flash, self._log = on_flash, log
+        self.on_error = on_error
+        self.ready_timeout_s = ready_timeout_s
+        self._now = clock
         self.headset_delay_s = (headset_delay_ms if headset_delay_ms is not None
                                 else DEFAULT_HEADSET_DELAY_MS) / 1000
         self.offset_s = clamp_offset(offset_ms) / 1000
@@ -1665,6 +1802,9 @@ class Calibration:
         self.flashes = 0
         self._shown = 0                 # dernier bip (rang depuis le départ) annoncé
         self.speaker = None
+        self.started_at = None
+        self.sounding_after = None      # s entre le départ et le premier son écrit
+        self.failed = False             # on_error déjà appelé
         self._stop = threading.Event()
         self._thread = None
 
@@ -1688,6 +1828,18 @@ class Calibration:
             return calibration_number(heard)
         return 0
 
+    def check_ready(self, now: float, heard) -> str:
+        """Pur : texte d'erreur à envoyer maintenant (une seule fois), ou ""."""
+        if heard is not None:
+            if self.sounding_after is None and self.started_at is not None:
+                self.sounding_after = now - self.started_at
+            return ""
+        if self.failed or self.started_at is None or now - self.started_at < self.ready_timeout_s:
+            return ""
+        self.failed = True
+        reason = getattr(self.speaker, "last_error", None)
+        return CALIBRATION_NO_SOUND + (f" ({reason})" if reason else "") + CALIBRATION_NO_SOUND_ACTION
+
     def start(self) -> None:
         clock = AudioClock(headset_delay_s=self.headset_delay_s)
         clock.start(0.0)
@@ -1700,13 +1852,27 @@ class Calibration:
         self.speaker.gain = self.gain
         self.speaker.play(NumberedTones(amplitude=0.0 if self.simulated else 0.5), clock)
         self._clock = clock
+        self.started_at = self._now()
         self._thread = threading.Thread(target=self._run, daemon=True, name="son : calibrage (éclairs)")
         self._thread.start()
 
     def _run(self):
         clock = self._clock
+        logged = False
         while not self._stop.is_set():
+            now = self._now()
             heard = clock.heard(time.monotonic())
+            error = self.check_ready(now, heard)
+            if error:
+                self._log(f"calibrage : {error}")
+                if self.on_error is not None:
+                    try:
+                        self.on_error(error)
+                    except Exception:
+                        pass
+            if heard is not None and not logged:
+                logged = True
+                self._log(f"calibrage : le casque joue ({self.sounding_after:.1f} s après le départ)")
             if heard is not None:
                 heard += self.flash_lag_s - self.offset_s
             number = self.due(heard)
@@ -1719,12 +1885,10 @@ class Calibration:
             self._stop.wait(0.004)
 
     def stop(self) -> None:
+        """Ne bloque jamais : la sortie se ferme dans son propre fil."""
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
-        if self.speaker is not None:
-            self.speaker.close()
-            self.speaker = None
+        speaker, self.speaker = self.speaker, None
+        close_quietly(speaker, "son : fin du calibrage")
 
 
 def sync_test_command(path, seconds=60, width=320, height=240, fps=30) -> list:
