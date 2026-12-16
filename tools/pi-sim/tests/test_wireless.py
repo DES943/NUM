@@ -583,3 +583,34 @@ def test_bridge_retries_get_spaced_when_nobody_answers(tmp_path):
     link.retry_max_s, link.failures = None, 0           # Mac (--link wifi) : délai fixe
     assert [link.next_delay() for _ in range(3)] == [2.0, 2.0, 2.0]
     assert store.is_self(store.ident) and store.is_self(name="NUM-AAAA") and not store.is_self(b"x" * 8, "NUM-BBBB")
+
+
+def test_misplaced_pair_file_is_moved_home(tmp_path, monkeypatch):
+    """Ancien bug : les clés allaient dans « --sans-fil --bluetooth » (dossier
+    courant) ; elles reviennent dans ~/.config/num-link/sans-fil.json."""
+    import json
+    import os
+    from pisim import wireless
+    work = tmp_path / "pi-sim"
+    work.mkdir()
+    old = work / "--sans-fil"
+    old.write_text(json.dumps({"moi": {"id": "00" * 16}, "pairs": {}}))
+    os.utime(old, (1, 1))
+    new = work / "--sans-fil --bluetooth"
+    new.write_text(json.dumps({"moi": {"id": "11" * 16}, "pairs": {}}))
+    (work / "--sans-fil-autre").write_text("pas du json")
+    target = tmp_path / "config" / "num-link" / "sans-fil.json"
+    assert wireless.migrate_misplaced(str(target), str(work)) == str(new)
+    assert json.loads(target.read_text())["moi"]["id"] == "11" * 16
+    assert (target.parent / "sans-fil.ancien-1.json").exists()
+    assert not new.exists() and not old.exists()
+    # Déjà en place : rien ne bouge
+    assert wireless.migrate_misplaced(str(target), str(work)) is None
+
+
+def test_service_options_never_become_the_pair_file(monkeypatch, tmp_path):
+    from pisim import secure
+    monkeypatch.setenv("PISIM_SANS_FIL", "--sans-fil --bluetooth")
+    monkeypatch.delenv("PISIM_SANS_FIL_FICHIER", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert secure.default_config_path("num-link") == str(tmp_path / "num-link" / "sans-fil.json")

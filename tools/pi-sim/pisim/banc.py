@@ -105,19 +105,33 @@ class Driver:
     def present(self) -> bool:
         return self.session.connected and time.monotonic() - self.present_at < PRESENT_TIMEOUT_S
 
-    def order(self, op: int, args: bytes = b"", timeout: float = 5.0, raw: bool = False):
+    def order(self, op: int, args: bytes = b"", timeout: float = 5.0, raw: bool = False,
+              resend: float = 0.0):
+        """resend > 0 (ordres sans effet, lus seulement) : renvoyé avec le même
+        numéro après resend secondes sans réponse."""
         ident = self.next_id
         self.next_id = self.next_id % 65535 + 1
         payload = bytes((ORDER, ident & 0xFF, ident >> 8, op)) + args
-        end = time.monotonic() + timeout
-        while not self.session.send_normal(PORT, payload):
-            if time.monotonic() > end or not self.session.connected:
-                raise BenchError("ordre non envoyé (liaison)")
-            self.pump()
-            time.sleep(0.001)
+        start = time.monotonic()
+        end = start + timeout
+
+        def send():
+            while not self.session.send_normal(PORT, payload):
+                if time.monotonic() > end or not self.session.connected:
+                    raise BenchError("ordre non envoyé (liaison)")
+                self.pump()
+                time.sleep(0.001)
+            return time.monotonic()
+
+        sent_at = send()
         while ident not in self.results:
-            if time.monotonic() > end:
-                raise BenchError(f"pas de réponse à l'ordre {op} en {timeout:g} s")
+            now = time.monotonic()
+            if now > end:
+                present = now - self.present_at
+                raise BenchError(f"pas de réponse à l'ordre {op} en {timeout:g} s "
+                                 f"(dernier PRÉSENT il y a {present:.1f} s)")
+            if resend and now - sent_at > resend:
+                sent_at = send()
             if not self.session.connected:
                 raise BenchError("calculatrice déconnectée")
             self.pump()
@@ -336,7 +350,9 @@ def _rgb(pixels):
 
 def t_pairs(d, args):
     from . import wireless
-    store = wireless.open_store(wireless.PI_APP, "NUM")
+    # Le vrai nom du module : open_store renomme la fiche « moi » à ce nom
+    # (avec « NUM », le banc renommait le module sur le disque)
+    store = wireless.open_store(wireless.PI_APP, wireless.pi_name())
     pairs = [entry.get("nom") for entry in store.data.get("pairs", {}).values()]
     selves = [n for n in pairs if n and store.is_self(name=n)]
     return not selves, {"module": store.name, "appairages": pairs, "vers_soi": selves}
@@ -357,7 +373,7 @@ def t_video(d, args):
     settings = PlaySettings(sound=bool(args.get("son")))
     start = time.monotonic()
     d.server.play(name, settings)
-    report = d.order(OP_TILES_REPORT)
+    report = d.order(OP_TILES_REPORT, timeout=8.0, resend=1.5)
     d.order(OP_TILES, struct.pack("<BH", TILES_OFF, 0))
     ips = report.get("ips_x10", 0) / 10
     report.update(video=name, son_demande=bool(args.get("son")), ips=ips,
@@ -389,7 +405,7 @@ def _game(d, args, folder):
                 worker.join(5)
         except ImportError:
             pass
-    report = d.order(OP_TILES_REPORT)
+    report = d.order(OP_TILES_REPORT, timeout=8.0, resend=1.5)
     d.order(OP_TILES, struct.pack("<BH", TILES_OFF, 0))
     report["ips"] = report.get("ips_x10", 0) / 10
     return report.get("images", 0) > 0, report

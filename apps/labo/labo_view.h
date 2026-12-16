@@ -31,13 +31,13 @@ struct Screen {
  * seule fois : pas de fond effacé puis repeint, donc pas de clignotement. */
 class LaboView : public View {
 public:
-  LaboView(const Screen * screen) : View(), m_screen(screen) {}
+  LaboView(const Screen * screen) : View(), m_screen(screen), m_firstRow(0) {}
   void drawRect(KDContext * ctx, KDRect rect) const override;
 
-  void reloadAll() { markRectAsDirty(bounds()); }
+  void reloadAll() { followSelection(); markRectAsDirty(bounds()); }
   void reloadCode() { markRectAsDirty(boxesRect()); }
   void reloadInfo() { markRectAsDirty(infoRect()); }
-  void reloadTabs() { markRectAsDirty(KDRect(0, 0, bounds().width(), bounds().height())); }
+  void reloadTabs() { followSelection(); markRectAsDirty(KDRect(0, 0, bounds().width(), bounds().height())); }
   void reloadRows(int first, int last);
   void reloadDiagnosticLine(int line) { markRectAsDirty(diagnosticLineRect(line)); }
   void reloadScene() { markRectAsDirty(sceneRect()); }
@@ -58,6 +58,11 @@ private:
   KDRect boxRect(int i) const;
   KDRect infoRect() const;
   KDRect rowRect(int row) const;
+  KDRect listRect() const;
+  /* Défilement de la liste (comme le menu d'accueil) : la rangée choisie est
+   * toujours entière à l'écran. Vrai si la liste a bougé. */
+  bool followSelection();
+  int visibleRows() const;
   KDRect diagnosticLineRect(int line) const;
   KDRect sceneRect() const { return KDRect(0, 36, bounds().width(), 50); }
   KDRect noModuleRowRect(int row) const;
@@ -78,6 +83,7 @@ private:
   static void FillExcept(KDContext * ctx, KDRect area, KDRect hole, KDColor color);
 
   const Screen * m_screen;
+  int m_firstRow;   // première rangée affichée
 };
 
 }

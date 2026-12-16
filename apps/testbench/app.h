@@ -59,6 +59,10 @@ private:
   BenchView::State m_state;
   BenchView m_view;
   uint64_t m_lastPresent;
+  // Réponse que la file du canal 2 n'a pas pu prendre : renvoyée au tour
+  // suivant (sinon le Pi attendait pour rien, vu pendant les jeux)
+  uint8_t m_pendingReply[Link::Session::k_normalMaxPayload];
+  size_t m_pendingReplyLength;
   // Discussion
   uint32_t m_chatReceived;
   char m_chatLast[48];

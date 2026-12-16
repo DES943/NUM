@@ -115,6 +115,7 @@ Controller::Controller(Responder * parent, Link::Session * session, Link::FileSe
   m_state{false, 0, 0, {0}, {0}},
   m_view(&m_state),
   m_lastPresent(0),
+  m_pendingReplyLength(0),
   m_chatReceived(0),
   m_chatLast{0},
   m_tiles(TilesMode::Off),
@@ -173,7 +174,12 @@ void Controller::setOrder(const char * text) {
 void Controller::reply(uint16_t id, Status status, const Result & result) {
   uint8_t message[Link::Session::k_normalMaxPayload];
   size_t n = result.encode(id, status, message, sizeof(message));
-  m_session->sendNormal(k_port, message, n);
+  if (m_pendingReplyLength > 0 || !m_session->sendNormal(k_port, message, n)) {
+    // Le Pi renvoie les ordres sans effet restés sans réponse ; la plus
+    // récente réponse est gardée
+    memcpy(m_pendingReply, message, n);
+    m_pendingReplyLength = n;
+  }
   if (status == Status::Ok) {
     m_state.ok++;
   } else {
@@ -192,6 +198,7 @@ void Controller::update() {
   if (connected != m_state.connected) {
     m_state.connected = connected;
     if (!connected) {
+      m_pendingReplyLength = 0;
       stopTiles();
       m_screenActive = false;
     }
@@ -222,7 +229,10 @@ void Controller::update() {
       }
     }
   }
-  if (now - m_lastPresent >= k_presentMs) {
+  if (m_pendingReplyLength > 0 && m_session->sendNormal(k_port, m_pendingReply, m_pendingReplyLength)) {
+    m_pendingReplyLength = 0;
+  }
+  if (m_pendingReplyLength == 0 && now - m_lastPresent >= k_presentMs) {
     uint8_t present[5];
     if (m_session->sendNormal(k_port, present, EncodePresent(m_state.ok, m_state.failed, present))) {
       m_lastPresent = now;

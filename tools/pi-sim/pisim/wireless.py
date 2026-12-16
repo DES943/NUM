@@ -133,7 +133,48 @@ def config_path(app: str) -> str:
     folder = os.environ.get("PISIM_SANS_FIL_DIR")
     if folder:
         return os.path.join(folder, f"{app}.json")
-    return secure.default_config_path(app)
+    path = secure.default_config_path(app)
+    if not os.environ.get("PISIM_SANS_FIL_FICHIER"):
+        migrate_misplaced(path)
+    return path
+
+
+MISPLACED_PREFIX = "--sans-fil"
+
+
+def migrate_misplaced(path: str, folder: str = ".") -> str | None:
+    """Ancien bug : PISIM_SANS_FIL (options du service, « --sans-fil
+    --bluetooth ») servait aussi de chemin, et les clés d'appairage allaient
+    dans un fichier de ce nom, dans le dossier courant de pi-sim. Si le vrai
+    fichier n'existe pas, le plus récent de ces fichiers y est déplacé (même
+    identité, mêmes pairs) ; les autres restent à côté, renommés
+    sans-fil.ancien-N.json. Renvoie le fichier repris, ou None."""
+    if os.path.exists(path):
+        return None
+    try:
+        names = [n for n in os.listdir(folder) if n.startswith(MISPLACED_PREFIX)]
+    except OSError:
+        return None
+    candidates = []
+    for name in names:
+        full = os.path.join(folder, name)
+        try:
+            with open(full, encoding="utf-8") as f:
+                if "moi" not in json.load(f):
+                    continue
+            candidates.append((os.path.getmtime(full), full))
+        except (OSError, ValueError):
+            continue
+    if not candidates:
+        return None
+    candidates.sort(reverse=True)
+    target_dir = os.path.dirname(path)
+    os.makedirs(target_dir, mode=0o700, exist_ok=True)
+    newest = candidates[0][1]
+    os.replace(newest, path)
+    for index, (_, other) in enumerate(candidates[1:], 1):
+        os.replace(other, os.path.join(target_dir, f"sans-fil.ancien-{index}.json"))
+    return newest
 
 
 def pi_name(root: str = "/") -> str:
@@ -1271,7 +1312,13 @@ class RelayLink:
         if connection.transport == "Wi-Fi" and connection.address:
             self.server.store.note(connection.ident, adresse=connection.address[0])
         self.server.store.seen(connection.ident, connection.name)
-        self.log(f"sans fil : « {connection.name} » connecté ({connection.address[0] if connection.address else '?'})")
+        if connection.transport == "local":
+            # Le pont s'attache tout de suite ; il n'est connecté qu'une fois
+            # l'échange établi avec l'autre module (bridge.py le journalise)
+            self.log(f"sans fil : « {connection.name} » prêt, en attente de l'autre module")
+        else:
+            where = connection.address[0] if connection.address else connection.transport
+            self.log(f"sans fil : « {connection.name} » connecté ({where})")
         if self._relaying:
             self._offered = True
             self._offer_calculator()

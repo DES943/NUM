@@ -30,6 +30,7 @@ sur le port du catalogue (§8.7) ; pi-sim répond par des POSITION.
 import math
 import os
 import re
+import sys
 import shutil
 import subprocess
 import time
@@ -98,6 +99,14 @@ ADAPT_MIN_FPS = 7.5
 QUALITY_STEPS = (0, 4, 8, 16, 32, 64)
 REFRESH_SHARE = 30              # --delta : 1/30 des tuiles inchangées renvoyées à chaque image
 
+
+
+def _interactive() -> bool:
+    """Sortie dans un terminal (ligne de progression réécrite avec \\r) ?"""
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
 
 def stride_for(ratio: float, margin: float = 1.05) -> float:
     """Écart (en images de la source) entre deux images envoyées quand une
@@ -1802,6 +1811,7 @@ class Streamer:
         preparing = False
         prepare_began = last_prepare = 0.0
         last_report, images_at_report, bytes_at_report = start, 0, 0
+        last_logged = start
         rate_mark = (start, 0)
         last_position = 0.0
         period = 1.0 / self.fps
@@ -2002,14 +2012,22 @@ class Streamer:
                             load += f"  avance {u['ahead_s']:4.1f} s"
                     if self.quality:
                         load += f"  qualité -{self.quality}"
-                    print(f"\r  {(self.images - images_at_report) / span:5.1f} images/s  "
-                          f"{(self.bytes - bytes_at_report) / 1024 / span:6.1f} Ko/s  "
-                          f"{self.tiles} tuiles{load}   ", end="", flush=True)
+                    line = (f"  {(self.images - images_at_report) / span:5.1f} images/s  "
+                            f"{(self.bytes - bytes_at_report) / 1024 / span:6.1f} Ko/s  "
+                            f"{self.tiles} tuiles{load}")
+                    if _interactive():
+                        print(f"\r{line}   ", end="", flush=True)
+                    elif self.images - images_at_report:
+                        # Journal (service) : pas de \r, que journald rangeait
+                        # en « [429B blob data] » ; une ligne toutes les 5 s
+                        if now - last_logged >= 5:
+                            print(line.strip(), flush=True)
+                            last_logged = now
                     last_report, images_at_report, bytes_at_report = now, self.images, self.bytes
         except KeyboardInterrupt:
             interrupted = True
         sent_seconds = clock() - start
-        if report:
+        if report and _interactive():
             print()
         try:
             if self.stopped:

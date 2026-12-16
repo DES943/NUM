@@ -511,8 +511,10 @@ def server_handshake(pipe, store: "PairStore", guard: PairingGuard, show_code=No
 # --- Clés d'appairage, hors git ---
 
 def default_config_path(app: str) -> str:
-    """~/.config/<app>/sans-fil.json (PISIM_SANS_FIL pour les essais)."""
-    override = os.environ.get("PISIM_SANS_FIL")
+    """~/.config/<app>/sans-fil.json (PISIM_SANS_FIL_FICHIER pour les essais).
+    Pas PISIM_SANS_FIL : le service num-link y met ses options
+    (« --sans-fil --bluetooth »), qui devenaient le nom du fichier."""
+    override = os.environ.get("PISIM_SANS_FIL_FICHIER")
     if override:
         return override
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")

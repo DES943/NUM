@@ -8,7 +8,6 @@ using NumIcons::Icon;
 
 static constexpr KDCoordinate k_iconGap = 2;
 static constexpr KDCoordinate k_miniSize = 9;   // hauteur des mini-icônes
-static constexpr KDCoordinate k_top = 2;        // collées en haut
 
 /* Mini-icônes de la barre du haut (9 lignes, bit 10 = colonne de gauche,
  * largeur propre à chacune) : plus petites que NumIcons (14), pour laisser
@@ -147,17 +146,19 @@ void NumStatusView::drawIcons(KDContext * ctx, KDCoordinate right) const {
   int n = IconsFor(m_status, icons);
   KDCoordinate x = right - iconsWidth();
   KDCoordinate height = bounds().height();
-  ctx->fillRect(KDRect(x, 0, right - x, k_top), background);
-  ctx->fillRect(KDRect(x, k_top + k_miniSize, right - x, height - k_top - k_miniSize), background);
+  // Centrées sur la hauteur de la barre, comme la batterie
+  const KDCoordinate top = height > k_miniSize ? (height - k_miniSize) / 2 : 0;
+  ctx->fillRect(KDRect(x, 0, right - x, top), background);
+  ctx->fillRect(KDRect(x, top + k_miniSize, right - x, height - top - k_miniSize), background);
   for (int i = 0; i < n; i++) {
-    KDPoint origin(x, k_top);
+    KDPoint origin(x, top);
     if (icons[i] == Mini::Wifi) {
       DrawMiniBars(ctx, origin, m_status.signal, color, dim, background);
     } else {
       DrawMini(ctx, icons[i], origin, m_status.session ? color : dim, background);
     }
     x += MiniWidth(icons[i]);
-    ctx->fillRect(KDRect(x, k_top, k_iconGap, k_miniSize), background);
+    ctx->fillRect(KDRect(x, top, k_iconGap, k_miniSize), background);
     x += k_iconGap;
   }
 }

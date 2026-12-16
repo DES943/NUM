@@ -173,7 +173,40 @@ KDRect LaboView::infoRect() const {
 }
 
 KDRect LaboView::rowRect(int row) const {
-  return KDRect(0, k_listTop + row * k_rowHeight, bounds().width(), k_rowHeight);
+  return KDRect(0, k_listTop + (row - m_firstRow) * k_rowHeight, bounds().width(), k_rowHeight);
+}
+
+KDRect LaboView::listRect() const {
+  return KDRect(0, k_listTop, bounds().width(), bounds().height() - k_listTop);
+}
+
+int LaboView::visibleRows() const {
+  int rows = (bounds().height() - k_listTop) / k_rowHeight;
+  return rows > 0 ? rows : 1;
+}
+
+bool LaboView::followSelection() {
+  const Menu * menu = m_screen->menu;
+  int first = m_firstRow;
+  if (menu == nullptr || m_screen->mode != Screen::Mode::Menu) {
+    first = 0;
+  } else {
+    int count = Menu::NumberOfEntries(menu->tab());
+    int visible = visibleRows();
+    int row = menu->row();
+    if (row < first) {
+      first = row;
+    } else if (row >= first + visible) {
+      first = row - visible + 1;
+    }
+    int maxFirst = count > visible ? count - visible : 0;
+    first = first < 0 ? 0 : (first > maxFirst ? maxFirst : first);
+  }
+  if (first == m_firstRow) {
+    return false;
+  }
+  m_firstRow = first;
+  return true;
 }
 
 KDRect LaboView::diagnosticLineRect(int line) const {
@@ -188,6 +221,10 @@ KDRect LaboView::noModuleRowRect(int row) const {
 void LaboView::reloadRows(int first, int last) {
   if (first > last) {
     int t = first; first = last; last = t;
+  }
+  if (followSelection()) {
+    markRectAsDirty(listRect());
+    return;
   }
   markRectAsDirty(rowRect(first).unionedWith(rowRect(last)));
 }
@@ -343,14 +380,16 @@ void LaboView::drawMenu(KDContext * ctx, KDRect rect) const {
   ctx->fillRect(KDRect(0, k_tabHeight, width, k_listTop - k_tabHeight).intersectedWith(rect), Palette::BackgroundApps);
   // Entrées : nom, puis une ligne d'explication
   int count = Menu::NumberOfEntries(menu->tab());
-  for (int row = 0; row < count; row++) {
+  // Rangées sous les onglets (défilement) : jamais dessinées
+  KDRect clip = rect.intersectedWith(listRect());
+  for (int row = m_firstRow; row < count; row++) {
     KDRect r = rowRect(row);
-    if (!rect.intersects(r)) {
+    if (!clip.intersects(r)) {
       continue;
     }
     DrawEntryRow(ctx, r, Menu::EntryAt(menu->tab(), row), row == menu->row());
   }
-  KDCoordinate listBottom = k_listTop + count * k_rowHeight;
+  KDCoordinate listBottom = k_listTop + (count - m_firstRow) * k_rowHeight;
   ctx->fillRect(KDRect(0, listBottom, width, bounds().height() - listBottom).intersectedWith(rect), Palette::BackgroundApps);
 }
 
