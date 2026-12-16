@@ -66,9 +66,12 @@ protège et verrouille la flash interne. Il n'écrit ni OTP ni protection RDP.
 
 ## 3. Le mode de secours dépend du bootloader
 
-Correction de la première version de cette étude : 6 + reset n'est **pas**
-câblé dans la calculatrice. Il est géré par le bootloader 1.1.4 (le 1.1.3 du
-dépôt ne le gérait pas du tout). Conséquences :
+Mise à jour du 16 décembre 2026 : 6 + reset passe par **deux** chemins. Le
+bootloader 1.1.4 le gère (le 1.1.3 du dépôt ne le gérait pas), et NumWorks
+documente en plus un câblage de la touche 6 sur la broche BOOT0, qui joue
+seulement si les octets d'option sont ceux d'usine. Le test de la section 1
+ne dit pas lequel a agi : voir [demarrage.md](demarrage.md), section 6. Tant
+que ce n'est pas mesuré, on raisonne comme si seul le bootloader comptait :
 
 - Tant que le bootloader est intact, 6 + reset marche toujours, même si les
   deux slots sont effacés ou cassés : il agit avant tout OS.
