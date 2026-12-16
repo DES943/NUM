@@ -614,3 +614,53 @@ def test_service_options_never_become_the_pair_file(monkeypatch, tmp_path):
     monkeypatch.delenv("PISIM_SANS_FIL_FICHIER", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert secure.default_config_path("num-link") == str(tmp_path / "num-link" / "sans-fil.json")
+
+
+def test_connected_only_after_a_round_trip_and_lost_when_echoes_stop(setup, monkeypatch):
+    """Lot 1 : « relié » (F_PEER) seulement après un ÉCHO revenu ; plus de
+    réponse pendant VERIFY_S : « connexion… » (F_PEER_WAITING), sans attendre
+    la coupure à LOST_S. Un pair plus ancien (aucun écho) reste jugé à ce
+    qu'il envoie."""
+    from pisim import presence
+    _pair(setup)
+    setup.until(lambda: setup.relay.peer is not None and setup.relay.peer.echo_capable)
+    peer = setup.relay.peer
+    assert wireless.peer_verified(peer) and peer.rtt_ms is not None and peer.rtt_ms < 1000
+    assert setup.mac_link.verified()
+    flags, _ = presence.compute_state(peer="Mac-test", peer_verified=True)
+    assert flags & presence.F_PEER and not flags & presence.F_PEER_WAITING
+    flags, _ = presence.compute_state(peer="Mac-test", peer_verified=False)
+    assert flags & presence.F_PEER_WAITING and not flags & presence.F_PEER
+    # Plus d'écho revenu depuis plus de VERIFY_S : non vérifié, même liaison ouverte
+    now = time.monotonic()
+    assert not peer.verified(now + wireless.VERIFY_S + 0.5)
+    assert not peer.closed
+    # Pair d'avant les échos : jugé à ce qu'il envoie (ses PING de chaque seconde)
+    peer.echo_capable = False
+    peer.opened_at = now - 10
+    assert peer.verified(now)
+    assert not peer.verified(now + wireless.VERIFY_S + 5)
+    health = peer.health()
+    assert health["echos_envoyes"] >= 1 and health["echos_revenus"] >= 1
+
+
+def test_echo_is_ignored_by_an_old_peer_reader():
+    """Un PING chargé (« ? » + n°) ne gêne pas un lecteur qui ignore la charge :
+    l'ancien code faisait `continue` sur tout REC_PING."""
+    assert wireless.ECHO_ASK != wireless.ECHO_ANSWER
+    assert len(wireless.ECHO_ASK + (1).to_bytes(4, "little")) == 5
+
+
+def test_bench_link_order_measures_latency_loss_throughput_and_reconnection(setup):
+    """num test lien (banc.t_lien) sur le pair accueilli : échos revenus,
+    débit mesuré, puis coupure volontaire et retour du Mac (il se reconnecte)."""
+    from types import SimpleNamespace
+    from pisim import banc
+    _pair(setup)
+    setup.until(lambda: setup.relay.peer is not None and setup.relay.peer.echo_capable)
+    driver = SimpleNamespace(server=SimpleNamespace(link=setup.relay), pump=setup.pump, log=setup.log.append)
+    ok, info = banc.t_lien(driver, {"echos": 5, "ko": 16})
+    assert ok, info
+    assert info["echos_revenus"] == 5 and info["pertes_pct"] == 0 and info["debit_ko_s"] > 0
+    ok, info = banc.t_lien(driver, {"echos": 3, "ko": 4, "coupure": "oui", "attente": 15})
+    assert ok and info["reconnexion_s"] is not None, info

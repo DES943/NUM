@@ -603,6 +603,8 @@ pilotage. Ensuite, par SSH sur le Pi :
 | `num test volume [--volume N]` | VOLUME de la calculatrice reçu par le Pi |
 | `num test ecran` | capture d'écran PNG dans `~/NUM-tests` |
 | `num test pairs` | appairages du module, jamais vers lui-même |
+| `num test calibrage` | calibrage du son joué par num-link : sortie Bluetooth ouverte, éclairs envoyés |
+| `num test lien [--echos N] [--ko K] [--coupure]` | lien chiffré avec l'autre module (Wi-Fi ou BLE, celui qui sert) : latence (ÉCHO toutes les 100 ms : moyenne, médiane, p95, max), pertes, débit ce Pi → l'autre ; `--coupure` coupe la liaison et mesure la reconnexion. L'autre module doit avoir un pi-sim du Lot 1 (un plus ancien ignore les ÉCHOS : « non lancé ») |
 | `num test video [NOM] [--son] [--duree S]` | lecture affichée sur la calculatrice, i/s mesurées par elle |
 | `num test strates [--duree S]`, `num test veillees` | Jeux du Pi : images reçues et i/s |
 | `num test tout [--duree S]` | toute la campagne ; rapport `~/NUM-tests/rapport-DATE.txt` et `.json`, résultats aussi dans le journal |

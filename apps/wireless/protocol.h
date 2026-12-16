@@ -73,6 +73,7 @@ constexpr uint8_t k_statusPeer = 8;
 constexpr uint8_t k_statusPower = 0x10;          // REDÉMARRER et ÉTEINDRE acceptés (liaison USB)
 constexpr uint8_t k_statusWifiStuck = 0x20;      // le gardien du Pi voit son Wi-Fi bloqué
 constexpr uint8_t k_statusRebootAdvised = 0x40;  // réparations épuisées : redémarrer le Pi
+constexpr uint8_t k_statusPeerWaiting = 0x80;    // pair présent, aucun aller-retour depuis 3 s (Lot 1)
 constexpr uint8_t k_unknownByte = 255;
 
 constexpr size_t k_maxMessage = 255;

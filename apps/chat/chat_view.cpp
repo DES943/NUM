@@ -146,7 +146,9 @@ KDCoordinate ChatView::HistoryView::paint(KDContext * ctx) const {
   // Fil vide : on explique ou on en est
   if (m_state->count == 0) {
     const char * hint = "En attente d'une liaison…";
-    if (m_state->connection == Connection::WiredToRelay) {
+    if (m_state->connection == Connection::Connecting) {
+      hint = "Connexion au correspondant…";     // Lot 1 : pair muet depuis 3 s
+    } else if (m_state->connection == Connection::WiredToRelay) {
       hint = "Module relié : écrivez un message.";
     } else if (m_state->connection == Connection::Correspondent) {
       hint = "Correspondant connecté : écrivez-lui.";
@@ -230,7 +232,7 @@ KDCoordinate ChatView::HistoryView::paint(KDContext * ctx) const {
 void ChatView::StatusView::drawRect(KDContext * ctx, KDRect rect) const {
   KDColor bg = inputBackground();
   KDColor dot = KDColor::RGB24(0xE24B4A);
-  if (m_state->connection == Connection::WiredToRelay) {
+  if (m_state->connection == Connection::WiredToRelay || m_state->connection == Connection::Connecting) {
     dot = KDColor::RGB24(0xE88924);
   } else if (m_state->connection == Connection::Correspondent) {
     dot = KDColor::RGB24(0x1D9E75);

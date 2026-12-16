@@ -214,7 +214,12 @@ void FilesController::update() {
   if (m_selected >= count) {
     m_selected = count > 0 ? count - 1 : 0;
   }
-  m_view.setLine(6, I18n::translate(I18n::Message::FilesSendTitle));
+  // Lot 1 : l'état du lien avec l'autre module, vu par le Pi (aller-retour récent)
+  // (un Mac relié en direct n'envoie pas de nom de module : titre habituel)
+  I18n::Message sendTitle = Link::ModulePeerLinked() || Link::ModuleName()[0] == 0 ? I18n::Message::FilesSendTitle
+                            : (Link::ModulePeerWaiting() ? I18n::Message::FilesSendWaiting
+                                                         : I18n::Message::FilesSendNoPeer);
+  m_view.setLine(6, I18n::translate(sendTitle));
   char name[k_nameSize];
   if (count > 0 && scriptName(m_selected, name, sizeof(name))) {
     strlcpy(line, "< ", k_size);

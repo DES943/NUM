@@ -20,6 +20,7 @@ F_PEER = 1 << 3
 F_NEARBY = 1 << 4
 F_HEADSET = 1 << 5
 F_PEER_BLUETOOTH = 1 << 6
+F_PEER_WAITING = 1 << 7       # pair présent mais sans aller-retour récent : « connexion… » (Lot 1)
 
 # Genres de NOTIFY (apps/shared/link/notifications.h)
 N_MESSAGE = 1
@@ -40,7 +41,7 @@ WIFI_STABLE_S = 10.0          # un changement de Wi-Fi n'est notifié qu'après 
 
 
 def compute_state(wifi: dict = None, bluetooth=False, peer=None, peer_transport=None, nearby=False,
-                  headset=False):
+                  headset=False, peer_verified=True):
     """(drapeaux, signal) de MODULE. wifi : réponse de num-wifi etat (mode,
     signal) ; peer : nom du pair relié ou None ; peer_transport : « Bluetooth »
     ou autre ; nearby : un autre module vu récemment."""
@@ -55,10 +56,14 @@ def compute_state(wifi: dict = None, bluetooth=False, peer=None, peer_transport=
         flags |= F_HOTSPOT
     if bluetooth:
         flags |= F_BLUETOOTH
-    if peer:
+    if peer and peer_verified:
         flags |= F_PEER
         if peer_transport in ("Bluetooth", "ble"):     # PeerConnection ou WifiClientLink (pont)
             flags |= F_PEER_BLUETOOTH
+    elif peer:
+        # Liaison ouverte mais aucun aller-retour depuis 3 s (6 s en BLE) : pas
+        # « relié » (un message ne passerait pas), « connexion… » à la place
+        flags |= F_PEER_WAITING
     elif nearby:
         flags |= F_NEARBY
     if headset:
@@ -188,13 +193,15 @@ class ModuleWatcher:
             self._wifi_state, self._headset = wifi_state, headset
 
     def _peer(self):
+        """(nom, transport, vérifié) du pair relié, ou (None, None, False)."""
+        from .wireless import peer_verified
         bridge = getattr(self.service, "bridge", None)
         if bridge is not None and getattr(bridge, "connected", False):
-            return bridge.peer_name, getattr(bridge.remote_link, "transport", None)
+            return bridge.peer_name, getattr(bridge.remote_link, "transport", None), peer_verified(bridge)
         peer = getattr(self.relay, "peer", None)
         if peer is not None and getattr(peer, "transport", None) != "local":
-            return peer.name, getattr(peer, "transport", None)
-        return None, None
+            return peer.name, getattr(peer, "transport", None), peer_verified(peer)
+        return None, None, False
 
     def _nearby(self):
         modules = getattr(self.service, "modules", None) or {}
@@ -214,10 +221,11 @@ class ModuleWatcher:
     def snapshot(self) -> dict:
         with self._lock:
             wifi_state, headset = dict(self._wifi_state), self._headset
-        peer, transport = self._peer()
+        peer, transport, verified = self._peer()
         return {"wifi": wifi_state, "reseau": wifi_state.get("reseau") if wifi_state.get("mode") == "client" else None,
                 "borne": wifi_state.get("borne") if wifi_state.get("mode") == "client" else None,
                 "hotspot": wifi_state.get("mode") == "point d'accès", "peer": peer, "transport": transport,
+                "peer_verified": verified,
                 "headset": headset, "bluetooth": bool(getattr(self.bluetooth, "active", False)),
                 "nearby": self._nearby()}
 
@@ -234,7 +242,7 @@ class ModuleWatcher:
                 self.notify(kind, text)
         self._last = noticed
         flags, signal = compute_state(snap["wifi"], snap["bluetooth"], snap["peer"], snap["transport"],
-                                      snap["nearby"], bool(snap["headset"]))
+                                      snap["nearby"], bool(snap["headset"]), snap.get("peer_verified", True))
         return flags, signal, snap["peer"] or ""
 
 

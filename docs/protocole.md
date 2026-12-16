@@ -268,7 +268,9 @@ Facultatif ensuite : le nom du pair relié (24 octets au plus) et `\0`.
 Drapeaux : bit 0 relié à un Wi-Fi, 1 héberge son réseau `NUM-xxxx`, 2
 Bluetooth allumé, 3 un pair (Mac, autre module) est relié, 4 un autre
 module est à portée, 5 casque audio connecté, 6 le pair passe par le
-Bluetooth. La calculatrice garde le nom et l'état jusqu'au reset
+Bluetooth, 7 un pair est présent mais aucun aller-retour avec lui depuis
+3 s (6 s en BLE) : « connexion… » (bit 3 alors à 0, `docs/sans-fil.md`).
+La calculatrice garde le nom et l'état jusqu'au reset
 (Paramètres > À propos > Module NUM, Labo > Diagnostic, icône de
 connexion du Labo) et répond `MODULE_ACK` ; sans accusé, pi-sim renvoie
 chaque seconde, 5 fois au plus. Le relais ne transmet jamais un `MODULE`
@@ -1732,7 +1734,7 @@ renvoie. Messages ≤ 255 octets.
 
 | Réponse | Code | Contenu |
 |---|---|---|
-| ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté, 4 arrêt et redémarrage du Pi acceptés, 5 Wi-Fi du Pi bloqué, 6 redémarrage du Pi conseillé), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
+| ÉTAT | `0x81` | mode u8 (0 aucun, 1 client, 2 réseau du Pi, 3 non pilotable), signal u8 (%, 255 inconnu), appareils u8 (réseau du Pi, 255 inconnu), drapeaux u8 (bit 0 Wi-Fi pilotable, 1 Bluetooth actif, 2 module relié, 3 pair connecté, 4 arrêt et redémarrage du Pi acceptés, 5 Wi-Fi du Pi bloqué, 6 redémarrage du Pi conseillé, 7 pair présent sans aller-retour depuis 3 s : « connexion… », bits 2 et 3 alors à 0), puis nom du Pi, réseau, adresse, pair ou module (chaînes) |
 | ENTRÉE | `0x82` | genre u8 (0 réseau, 1 mémorisé, 2 module, 3 casque audio, 4 casque connu), signal u8, drapeaux u8 (bit 0 protégé, 1 actuel ou relié, 2 mémorisé ou appairé, 3 vu en Bluetooth, 5 casque déjà mémorisé par le Pi, 6 casque choisi), nom |
 | FIN DE LISTE | `0x83` | genre u8, nombre u8, drapeaux u8 (bit 0 erreur, bit 1 le Pi partage son réseau et ne peut pas chercher : la calculatrice l'affiche sans redemander), texte de l'erreur |
 | RÉSULTAT | `0x84` | demande u8, état u8 (0 fait, 1 erreur, 2 en cours, 3 code attendu, 4 mot de passe demandé), texte |

@@ -1010,7 +1010,7 @@ def build_parser() -> argparse.ArgumentParser:
     testing = sub.add_parser("test", help="piloter l'app Banc de test de la calculatrice (num test liste|tout|…)")
     testing.add_argument("quoi", nargs="?", default="liste",
                          help="liste, tout, info, ping, bench, discussion, fichiers, notifications, volume, "
-                              "ecran, pairs, video, strates, veillees, calibrage")
+                              "ecran, pairs, video, strates, veillees, calibrage, lien")
     testing.add_argument("nom", nargs="?", help="video : nom de la vidéo dans la bibliothèque")
     testing.add_argument("--json", action="store_true", help="résultat en JSON")
     testing.add_argument("--canal", type=int, choices=range(4), help="bench : un seul canal (0 à 3)")
@@ -1019,6 +1019,10 @@ def build_parser() -> argparse.ArgumentParser:
     testing.add_argument("--duree", type=int, default=None, help="video, jeux, tout : secondes (10 ou 15)")
     testing.add_argument("--vers", metavar="NUM-xxxx", help="discussion : autre module")
     testing.add_argument("--volume", type=int, default=40, help="volume : pourcentage envoyé (40)")
+    testing.add_argument("--coupure", action="store_true",
+                         help="lien : coupe la liaison avec l'autre module et mesure la reconnexion")
+    testing.add_argument("--echos", type=int, default=None, help="lien : nombre d'échos de latence (30)")
+    testing.add_argument("--ko", type=int, default=None, help="lien : Ko envoyés pour le débit (128, BLE 32)")
     return parser
 
 
@@ -1219,7 +1223,8 @@ def _dispatch(args) -> int:
     if args.command == "test":
         from . import banc
         options = {"canal": args.canal, "lien": args.lien, "son": args.son, "vers": args.vers,
-                   "nom": args.nom, "volume": args.volume}
+                   "nom": args.nom, "volume": args.volume, "echos": args.echos, "ko": args.ko,
+                   "coupure": "oui" if args.coupure else None}
         if args.duree is not None:
             options["duree"] = args.duree
         return banc.command(args.quoi, {k: v for k, v in options.items() if v is not None}, args.json)

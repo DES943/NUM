@@ -26,6 +26,8 @@ constexpr uint8_t k_modulePeer = 1 << 3;        // un pair (Mac, autre module) e
 constexpr uint8_t k_moduleNearby = 1 << 4;      // un autre module NUM est à portée
 constexpr uint8_t k_moduleHeadset = 1 << 5;     // casque audio connecté
 constexpr uint8_t k_modulePeerBluetooth = 1 << 6;   // le pair passe par le Bluetooth
+// Pair présent mais aucun aller-retour depuis 3 s (6 s en BLE) : « connexion… », pas « relié » (Lot 1)
+constexpr uint8_t k_modulePeerWaiting = 1 << 7;
 constexpr uint8_t k_moduleUnknownSignal = 255;
 
 struct ModuleState {
@@ -54,6 +56,8 @@ bool ModuleStateReceived();
 /* Le module branché a un pair relié (Mac, autre module, en Wi-Fi ou en
  * Bluetooth) : la calculatrice parle alors à quelqu'un à travers son Pi */
 bool ModulePeerLinked();
+// Pair présent mais muet depuis 3 s : « connexion au correspondant… » (Lot 1)
+bool ModulePeerWaiting();
 
 }
 

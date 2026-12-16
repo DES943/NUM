@@ -34,6 +34,9 @@ public:
      * survit aux sessions : le Pi le renvoie à chaque changement (pair
      * parti compris) et à chaque rebranchement. */
     bool relay = m_session.remoteCapabilities() & Link::Session::k_capabilityRelay;
+    if (relay && Link::ModulePeerWaiting()) {
+      return Connection::Connecting;
+    }
     return relay && !Link::ModulePeerLinked() ? Connection::WiredToRelay : Connection::Correspondent;
   }
 

@@ -84,6 +84,7 @@ STATUS_FLAG_WIFI_CONTROL, STATUS_FLAG_BLUETOOTH, STATUS_FLAG_LINKED, STATUS_FLAG
 STATUS_FLAG_POWER = 0x10            # REDÉMARRER et ÉTEINDRE acceptés (calculatrice en USB sur ce Pi)
 STATUS_FLAG_WIFI_STUCK = 0x20       # le gardien voit le Wi-Fi bloqué (docs/sans-fil.md §5.1)
 STATUS_FLAG_REBOOT_ADVISED = 0x40   # réparations épuisées : redémarrer le Pi
+STATUS_FLAG_PEER_WAITING = 0x80     # pair présent, aucun aller-retour depuis 3 s : « connexion… » (Lot 1)
 RESULT_OK, RESULT_ERROR, RESULT_PENDING, RESULT_CODE = 0, 1, 2, 3
 RESULT_PASSWORD = 4      # CONNECTER : réseau protégé sans profil utilisable, demander le mot de passe
 
@@ -735,13 +736,16 @@ class WirelessService:
         if self.bluetooth is not None and self.bluetooth.active:
             flags |= STATUS_FLAG_BLUETOOTH
         peer = ""
+        from .wireless import peer_verified
         if self.bridge is not None and self.bridge.connected:
-            flags |= STATUS_FLAG_LINKED
+            # Lot 1 : « relié » seulement avec un aller-retour récent ; sinon
+            # « connexion… » (drapeau 7), le nom du pair reste affiché
+            flags |= STATUS_FLAG_LINKED if peer_verified(self.bridge) else STATUS_FLAG_PEER_WAITING
             peer = self.bridge.peer_name or ""
         elif self.bridge is not None:
             pass                        # pont en route : ni « connecté » ni pair tant que l'échange n'est pas établi
         elif self.relay is not None and self.relay.peer is not None:
-            flags |= STATUS_FLAG_PEER
+            flags |= STATUS_FLAG_PEER if peer_verified(self.relay.peer) else STATUS_FLAG_PEER_WAITING
             peer = self.relay.peer.name
         return encode_status(mode, self.store.name, state.get("reseau", ""), state.get("adresse") or "", peer,
                              state.get("signal"), state.get("clients"), flags)

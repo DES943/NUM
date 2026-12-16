@@ -86,6 +86,10 @@ bool ModulePeerLinked() {
   return s_stateReceived && (s_state.flags & k_modulePeer);
 }
 
+bool ModulePeerWaiting() {
+  return s_stateReceived && !(s_state.flags & k_modulePeer) && (s_state.flags & k_modulePeerWaiting);
+}
+
 bool ModuleStateReceived() {
   return s_stateReceived;
 }

@@ -62,9 +62,22 @@ du pair.
   de nom et avahi renommait le Pi (`…-3.local`).
 - **Reconnexion automatique** : le Mac réessaie toutes les 2 s, en
   cherchant de nouveau le Pi (son adresse a pu changer). Chaque bout envoie
-  un PING chiffré après 1 s de silence ; 5 s sans rien reçu = liaison
-  perdue. La session NUM Link reprend par un nouveau HELLO ; Discussion
-  garde son historique.
+  chaque seconde un ÉCHO chiffré (`REC_PING` « ? » + n° u32, l'autre
+  répond aussitôt `REC_PING` « ! » + le même n° ; un pi-sim plus ancien
+  ignore la charge d'un PING, dans les deux sens) ; 5 s sans rien reçu
+  (10 s en BLE) = liaison perdue. La session NUM Link reprend par un
+  nouveau HELLO ; Discussion garde son historique.
+- **« Connecté » seulement après un aller-retour** (Lot 1) : un pair n'est
+  « relié » (MODULE bit 3, ÉTAT bit 2/3 : icône, Discussion verte,
+  Connexions, Fichiers) que si un ÉCHO est revenu depuis moins de 3 s
+  (6 s en BLE) ; sinon « connexion… » (MODULE bit 7, ÉTAT bit 7). Seuil :
+  3 battements manqués ; le Wi-Fi en économie d'énergie retarde jusqu'à
+  ~0,3 s (DTIM) et une retransmission TCP coûte 0,2 à 1 s, donc 1 ou 2
+  échos en retard ne font pas clignoter l'état, mais au-delà de 3 s un
+  message tapé ne passerait visiblement pas. Avec un pair d'avant les
+  échos, l'état suit ce qu'il envoie (ses PING de chaque seconde). Journal :
+  « sans fil : « X » vérifié (Wi-Fi, aller-retour N ms) » / « sans réponse
+  depuis 3 s : connexion… ». Mesure : `num test lien [--coupure]`.
 - **Canaux** : ceux de NUM Link, inchangés (0 contrôle, 1 fiable, 2 normal,
   3 rapide), puisque les trames passent telles quelles.
 - **Canal 3 : contrôle de flux de bout en bout** (compte rendu P2 : 39 % de

@@ -36,6 +36,30 @@ DEFAULT_PORT = 5560
 KEEPALIVE_S = 1.0           # PING chiffré après 1 s sans rien envoyer
 LOST_S = 5.0                # 5 s sans rien reçu : liaison perdue
 BLE_LOST_S = 10.0           # Bluetooth : une radio chargée peut se taire plus longtemps
+# Lot 1 : « connecté » seulement après un aller-retour réussi. Chaque seconde,
+# un ÉCHO chiffré (REC_PING « ? » + n° u32) auquel le pair répond tout de
+# suite (REC_PING « ! » + même n°) ; un pi-sim plus ancien ignore la charge
+# d'un PING, dans les deux sens. La liaison est « vérifiée » si un écho est
+# revenu depuis moins de VERIFY_S : 3 battements manqués. Pourquoi 3 s : le
+# Wi-Fi en économie d'énergie retarde jusqu'à ~0,3 s (DTIM), une
+# retransmission TCP coûte 0,2 à 1 s ; 1 ou 2 échos en retard ne doivent pas
+# faire clignoter l'état, mais au-delà de 3 s un message tapé ne passerait
+# visiblement pas. Bluetooth : 6 s (radio partagée avec le Wi-Fi, BLE_LOST_S
+# 10 s). Après LOST_S/BLE_LOST_S, la liaison est fermée comme avant.
+ECHO_S = 1.0
+VERIFY_S = 3.0
+BLE_VERIFY_S = 6.0
+ECHO_ASK, ECHO_ANSWER = b"?", b"!"
+
+
+def peer_verified(peer) -> bool:
+    """Lot 1 : le pair (PeerConnection, WifiClientLink, pont) a-t-il répondu
+    à un aller-retour récemment ? Un objet sans verified() compte comme vérifié."""
+    check = getattr(peer, "verified", None)
+    if check is None:
+        return True
+    value = check() if callable(check) else check
+    return bool(value)
 RETRY_S = 2.0               # Mac : nouvel essai de connexion
 BRIDGE_RETRY_MAX_S = 60.0   # pont Pi ↔ Pi : essais espacés (2, 4, 8… 60 s) tant que l'autre module est absent
 ADVERTISE_RETRY_S = 5.0     # Pi : avahi-publish arrêté, relancé
@@ -429,6 +453,19 @@ class PeerConnection:
         self.pipe, self.channel, self.address = pipe, channel, address
         self.transport = "Bluetooth" if address and address[0] == "Bluetooth" else "Wi-Fi"
         self.lost_s = BLE_LOST_S if self.transport == "Bluetooth" else LOST_S
+        self.verify_s = BLE_VERIFY_S if self.transport == "Bluetooth" else VERIFY_S
+        # Échos (Lot 1) : n° suivant, envois en attente {n°: instant}, dernier
+        # retour, aller-retour mesuré (ms), et si le pair sait répondre
+        self.opened_at = time.monotonic()
+        self._echo_seq = 0
+        self._echo_out = {}
+        self._next_echo = 0.0
+        self.last_echo = None
+        self.rtt_ms = None
+        self.echo_capable = False
+        self.echoes_sent = self.echoes_back = 0
+        self._echo_lock = threading.Lock()
+        self.rtts = deque(maxlen=512)        # (n°, aller-retour ms) : num test lien
         self.name = channel.peer_name
         self.ident = channel.peer_id
         self._events = queue.Queue(maxsize=EVENT_QUEUE)
@@ -474,12 +511,76 @@ class PeerConnection:
                 kind, data = self.channel.receive()
                 self._last_rx = time.monotonic()
                 if kind == secure.REC_PING:
+                    self._on_ping(data)
                     continue
                 if not self._put((kind, data)) or kind == secure.REC_BYE:
                     return
         except (OSError, ConnectionError, TimeoutError, secure.SecureError) as error:
             if not self.closed:
                 self._put((None, str(error) or type(error).__name__))
+
+    def _on_ping(self, data: bytes) -> None:
+        if data[:1] == ECHO_ASK and len(data) >= 5:
+            self.send(secure.REC_PING, ECHO_ANSWER + bytes(data[1:5]), urgent=True)
+        elif data[:1] == ECHO_ANSWER and len(data) >= 5:
+            seq = int.from_bytes(data[1:5], "little")
+            with self._echo_lock:
+                sent = self._echo_out.pop(seq, None)
+            if sent is not None:
+                now = time.monotonic()
+                self.last_echo = now
+                self.rtt_ms = (now - sent) * 1000
+                self.echo_capable = True
+                self.echoes_back += 1
+                self.rtts.append((seq, self.rtt_ms))
+
+    def send_echo(self, now: float = None, pad: int = 0) -> int:
+        """Envoie un ÉCHO (pad octets de bourrage, ignorés par le pair :
+        mesure du débit) ; rend son n°."""
+        now = time.monotonic() if now is None else now
+        self._echo_seq = (self._echo_seq + 1) & 0xFFFFFFFF
+        with self._echo_lock:
+            self._echo_out[self._echo_seq] = now
+            while len(self._echo_out) > 512:         # échos perdus : oubliés
+                self._echo_out.pop(next(iter(self._echo_out)))
+        self.echoes_sent += 1
+        seq = self._echo_seq
+        self.send(secure.REC_PING, ECHO_ASK + seq.to_bytes(4, "little") + bytes(pad), urgent=True)
+        return seq
+
+    def verified(self, now: float = None) -> bool:
+        """Vrai si un aller-retour a réussi depuis moins de verify_s. Pair
+        plus ancien (aucun écho revenu après verify_s) : vrai si on a reçu
+        quelque chose depuis moins de verify_s (ses PING de chaque seconde)."""
+        if self.closed:
+            return False
+        now = time.monotonic() if now is None else now
+        if self.echo_capable:
+            return now - self.last_echo <= self.verify_s
+        if now - self.opened_at < self.verify_s:
+            return False                     # pas encore d'aller-retour : « connexion… »
+        return now - self._last_rx <= self.verify_s
+
+    def note_health(self, log) -> None:
+        """Journal : passage de « connexion… » à « vérifié » et retour."""
+        state = self.verified()
+        if state == getattr(self, "_noted", None):
+            return
+        previous, self._noted = getattr(self, "_noted", None), state
+        if state:
+            rtt = "" if self.rtt_ms is None else f", aller-retour {self.rtt_ms:.0f} ms"
+            log(f"sans fil : « {self.name} » vérifié ({self.transport}{rtt})")
+        elif previous:
+            log(f"sans fil : « {self.name} » sans réponse depuis {self.verify_s:.0f} s : connexion…")
+
+    def health(self, now: float = None) -> dict:
+        """Pour num test lien et le journal : état, aller-retour, échos."""
+        now = time.monotonic() if now is None else now
+        return {"verifie": self.verified(now), "transport": self.transport,
+                "rtt_ms": None if self.rtt_ms is None else round(self.rtt_ms, 1),
+                "echos_envoyes": self.echoes_sent, "echos_revenus": self.echoes_back,
+                "pair_recent": self.echo_capable, "silence_s": round(now - self._last_rx, 2),
+                "ouvert_depuis_s": round(now - self.opened_at, 1)}
 
     def _put(self, event) -> bool:
         while not self.closed:
@@ -645,7 +746,7 @@ class PeerConnection:
             self.datagram(D_PROBE)
 
     def tick(self) -> bool:
-        """PING si on n'a rien envoyé depuis 1 s ; False si plus rien n'est
+        """ÉCHO chaque seconde (sert de PING) ; False si plus rien n'est
         reçu depuis 5 s (Wi-Fi coupé)."""
         if self.closed:
             return False
@@ -653,7 +754,10 @@ class PeerConnection:
         if now - self._last_rx > self.lost_s:
             self.close(f"plus de nouvelles depuis {self.lost_s:.0f} s")
             return False
-        if now - self._last_tx >= KEEPALIVE_S:
+        if now >= self._next_echo:
+            self._next_echo = now + ECHO_S
+            self.send_echo(now)              # sert aussi de PING
+        elif now - self._last_tx >= KEEPALIVE_S:
             self.send(secure.REC_PING)
         return not self.closed
 
@@ -1123,6 +1227,10 @@ class RelayLink:
         self._return_credits()
         if not peer.tick():
             self._detach(f"« {peer.name} » : {peer.reason}")
+            return
+        note = getattr(peer, "note_health", None)        # LocalPeer (pont) : rien à mesurer
+        if note is not None:
+            note(self.log)
 
     # --- Canal 3 du pair : gardé jusqu'à ce que l'USB le prenne (P2) ---
 
@@ -1459,6 +1567,15 @@ class WifiClientLink:
             time.sleep(0.01)
         return self.wifi_report if self._wifi_answer.is_set() else None
 
+    def verified(self) -> bool:
+        """Lot 1 : un aller-retour chiffré a réussi depuis moins de 3 s (6 s en BLE)."""
+        conn = self.conn
+        return conn is not None and conn.verified()
+
+    def health(self) -> dict:
+        conn = self.conn
+        return conn.health() if conn is not None else {"verifie": False, "transport": self.transport}
+
     def close(self) -> None:
         self._stop.set()
         if self.conn is not None:
@@ -1537,6 +1654,7 @@ class WifiClientLink:
         if not connection.tick():
             self._lost(connection.reason)
             return
+        connection.note_health(self._log)
         if self._reopen_at is not None and time.monotonic() >= self._reopen_at:
             self._reopen_at = None
             if self.calc_up:

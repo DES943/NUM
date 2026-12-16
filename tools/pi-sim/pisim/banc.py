@@ -43,6 +43,8 @@ TESTS = {
     "video": "lecture d'une vidéo, i/s mesurées des deux côtés (NOM, --son, --duree)",
     "strates": "Jeux du Pi : Strates, i/s reçues (--duree)",
     "veillees": "Jeux du Pi : Veillées, i/s reçues (--duree)",
+    "calibrage": "calibrage du son joué par num-link (casque connecté)",
+    "lien": "lien avec l'autre module : latence, pertes, débit (--coupure oui : reconnexion)",
     "tout": "toute la campagne, rapport daté dans ~/NUM-tests",
 }
 
@@ -455,10 +457,105 @@ def t_calibrage(d, args):
         "note": "à l'oreille : bips 1 à 4 ; à l'œil : Labo > Médias > Son > Calibrer"}
 
 
+def _peer_link(d):
+    """La liaison chiffrée avec l'autre module : pair accueilli par ce Pi
+    (RelayLink.peer) ou hôte rejoint par le pont (Bridge.remote_link.conn)."""
+    relay = getattr(d.server, "link", None)
+    peer = getattr(relay, "peer", None)
+    if peer is not None and hasattr(peer, "send_echo"):
+        return peer, "accueilli"
+    for service in getattr(relay, "services", []) or []:
+        bridge = getattr(service, "bridge", None)
+        conn = getattr(getattr(bridge, "remote_link", None), "conn", None)
+        if conn is not None and hasattr(conn, "send_echo"):
+            return conn, "rejoint"
+    return None, None
+
+
+def _wait_echoes(d, conn, seqs, timeout):
+    """Attend les retours des n° seqs ; rend {n°: ms}."""
+    wanted = set(seqs)
+    end = time.monotonic() + timeout
+    got = {}
+    while time.monotonic() < end and len(got) < len(wanted):
+        d.pump()
+        for seq, ms in list(conn.rtts):
+            if seq in wanted:
+                got[seq] = ms
+        time.sleep(0.005)
+    return got
+
+
+def _percentile(values, fraction):
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1))))]
+
+
+def t_lien(d, args):
+    """Lien avec l'autre module (Wi-Fi ou BLE, celui qui sert) : latence
+    (ÉCHO chiffré, 1 toutes les 100 ms), pertes, débit (ÉCHOS bourrés de
+    1000 octets, ce Pi -> l'autre) et, avec coupure=1, temps de reconnexion
+    après une coupure volontaire. L'autre module doit avoir un pi-sim
+    récent (Lot 1) : un plus ancien ignore les ÉCHOS."""
+    conn, role = _peer_link(d)
+    if conn is None:
+        return None, {"raison": "aucun module relié (Labo > Connexions > Se connecter à un module)"}
+    info = {"pair": conn.name, "transport": conn.transport, "role": role,
+            "verifie": conn.verified(), "silence_s": round(time.monotonic() - conn._last_rx, 2)}
+    # Latence et pertes
+    count = int(args.get("echos", 30))
+    seqs = []
+    for _ in range(count):
+        seqs.append(conn.send_echo())
+        end = time.monotonic() + 0.1
+        while time.monotonic() < end:
+            d.pump()
+            time.sleep(0.005)
+    got = _wait_echoes(d, conn, seqs, 3.0 if conn.transport != "Bluetooth" else 6.0)
+    if not got:
+        info.update(echos_envoyes=count, echos_revenus=0,
+                    note="aucun ÉCHO revenu : l'autre module a un pi-sim d'avant le Lot 1 (à mettre à jour), "
+                         "ou la liaison ne passe plus")
+        return (None if conn.verified() else False), info
+    values = list(got.values())
+    info.update(echos_envoyes=count, echos_revenus=len(got), pertes_pct=round(100 * (count - len(got)) / count, 1),
+                rtt_moyen_ms=round(sum(values) / len(values), 1), rtt_median_ms=round(_percentile(values, 0.5), 1),
+                rtt_p95_ms=round(_percentile(values, 0.95), 1), rtt_max_ms=round(max(values), 1))
+    # Débit ce Pi -> l'autre (ÉCHOS bourrés, petites réponses)
+    kilo = int(args.get("ko", 32 if conn.transport == "Bluetooth" else 128))
+    pad = 1000
+    start = time.monotonic()
+    burst = [conn.send_echo(pad=pad) for _ in range(max(1, kilo * 1024 // (pad + 5)))]
+    back = _wait_echoes(d, conn, burst, 20.0)
+    elapsed = time.monotonic() - start
+    if back:
+        info.update(debit_ko_s=round(len(back) * (pad + 5) / 1024 / elapsed, 1), debit_envoye_ko=kilo,
+                    debit_pertes_pct=round(100 * (len(burst) - len(back)) / len(burst), 1))
+    # Reconnexion après une coupure volontaire
+    if str(args.get("coupure", "")).lower() in ("1", "oui", "true"):
+        name = conn.name
+        cut = time.monotonic()
+        conn.close("num test lien : coupure volontaire")
+        reconnected = None
+        while time.monotonic() - cut < float(args.get("attente", 60)):
+            d.pump()
+            again, _ = _peer_link(d)
+            if again is not None and again is not conn and again.verified():
+                reconnected = time.monotonic() - cut
+                break
+            time.sleep(0.05)
+        info.update(coupure=True, reconnexion_s=None if reconnected is None else round(reconnected, 2))
+        if reconnected is None:
+            info["note"] = f"« {name} » pas revenu en {args.get('attente', 60)} s"
+            return False, info
+    ok = info["pertes_pct"] <= 5 and info["rtt_p95_ms"] < (600 if conn.transport == "Bluetooth" else 200)
+    return ok, info
+
+
 RUNNERS = {"info": t_info, "ping": t_ping, "bench": t_bench, "discussion": t_discussion,
            "fichiers": t_fichiers, "notifications": t_notifications, "volume": t_volume,
            "ecran": t_ecran, "pairs": t_pairs, "video": t_video, "strates": t_strates,
-           "veillees": t_veillees, "calibrage": t_calibrage}
+           "veillees": t_veillees, "calibrage": t_calibrage, "lien": t_lien}
 CAMPAIGN = ["info", "ping", "bench", "discussion", "fichiers", "notifications", "volume",
             "pairs", "video", "strates", "veillees", "ecran", "calibrage"]
 

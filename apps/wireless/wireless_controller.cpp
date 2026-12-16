@@ -1853,14 +1853,19 @@ void WirelessController::renderStatusCard(int first) {
   }
   // Appareil relié : Mac, autre module
   bool peer = m_status.flags & (k_statusLinked | k_statusPeer);
+  bool waiting = !peer && (m_status.flags & k_statusPeerWaiting);
   if (peer) {
     strlcpy(line, m_status.peer, k_size);
     strlcat(line, I18n::translate((m_status.flags & k_statusLinked) ? I18n::Message::WirelessLinkedTag
                                                                    : I18n::Message::WirelessConnectedTag), k_size);
+  } else if (waiting) {
+    // Lot 1 : liaison ouverte mais sans réponse depuis 3 s : un message ne passerait pas
+    strlcpy(line, m_status.peer, k_size);
+    strlcat(line, I18n::translate(I18n::Message::WirelessPeerWaitingTag), k_size);
   } else {
     strlcpy(line, I18n::translate(I18n::Message::WirelessNoPeer), k_size);
   }
-  m_view.setLine(first + 2, line, peer ? Style::Card : Style::Dim, Icon::Link, 255, false,
+  m_view.setLine(first + 2, line, peer ? Style::Card : (waiting ? Style::Error : Style::Dim), Icon::Link, 255, false,
                  (m_status.flags & k_statusBluetooth) ? I18n::translate(I18n::Message::WirelessBluetoothTagShort) : nullptr);
   // Casque audio
   bool headset = m_audio.valid && (m_audio.flags & k_audioConnected);

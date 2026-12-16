@@ -63,7 +63,8 @@ static int IconsFor(const NumStatus & s, Mini icons[k_maxIcons]) {
   }
   if (s.flags & Link::k_modulePeer) {
     icons[n++] = Mini::Peer;
-  } else if (s.flags & Link::k_moduleNearby) {
+  } else if (s.flags & (Link::k_moduleNearby | Link::k_modulePeerWaiting)) {
+    // Pair muet depuis 3 s (Lot 1) : plus l'icône « relié », celle « à portée »
     icons[n++] = Mini::Nearby;
   }
   return n;

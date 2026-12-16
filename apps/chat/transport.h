@@ -5,7 +5,9 @@
 
 namespace Chat {
 
-enum class Connection { Disconnected, WiredToRelay, Correspondent };
+/* Connecting : le Pi a un pair, mais aucun aller-retour avec lui depuis 3 s
+ * (Lot 1) ; un message tapé ne passerait pas, pas de pastille verte. */
+enum class Connection { Disconnected, WiredToRelay, Connecting, Correspondent };
 
 class Transport {
 public:
