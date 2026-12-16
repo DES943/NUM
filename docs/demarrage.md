@@ -364,4 +364,5 @@ la modifie pas). Aucun code de NumBlocks (GPL-3) n'est repris.
 3. **Bootloader** (phase 3, sur GO écrit, seulement si le secours matériel est
    confirmé) : objectifs 2 et 4, et le vrai reset de l'objectif 1c. Préparé
    dans la branche locale `bootloader-num`, à partir des sources 1.1.4.
+   Préparation, scripts et procédure : [bootloader-num.md](bootloader-num.md).
 4. Tant que le GO n'est pas donné : reset → menu → 1 ou 3, comme aujourd'hui.
