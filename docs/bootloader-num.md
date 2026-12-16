@@ -389,7 +389,16 @@ après un reset voulu (`docs/demarrage.md` §3).
 ## 7. Ce qui n'est pas vérifié
 
 - Calculatrice du module A : tout est mesuré, par les deux chemins
-  (section 3). Calculatrice du module B : rien de mesuré.
+  (section 3).
+- Calculatrice du module B : installée le 16 décembre 2026 après son propre
+  GO. Deux sauvegardes par les deux chemins, toutes deux `a1edfd63…` et
+  identiques octet pour octet à celle de la calculatrice A ; octets d'option
+  identiques aussi (`~/NUM-sauvegardes/bootloader-num-061c/`). Écriture
+  réussie du premier coup avec le fichier complété à 64 Ko, relue deux fois
+  (`78b138fa…` sur 64 Ko, comme la A), octets d'option inchangés. Essais
+  faits par l'utilisateur (« le bootloader marche »), sans détail geste par
+  geste. Restauration :
+  `./tools/bootloader-num/restaurer.sh ~/NUM-sauvegardes/bootloader-num-061c/bootloader-20261216-224342-rom-a1edfd6383da.bin --pi admin@num-061c.local`.
 - La référence construite ici est identique au bootloader installé
   (section 2) : ce point est levé.
 - La disposition des octets d'option (RDP octet 1, nWRP octet 8,

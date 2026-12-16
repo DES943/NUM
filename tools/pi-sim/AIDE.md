@@ -722,7 +722,7 @@ remis » (en rouge dans le fil) : parti mais jamais confirmé.
 ## 5. Sécurité
 
 - **Démarrer, flasher, secourir** (vérifié sur la calculatrice). Avec le
-  bootloader de NUM (calculatrice du module A depuis le 16 décembre 2026) :
+  bootloader de NUM (les deux calculatrices depuis le 16 décembre 2026) :
   reset seul démarre Epsilon, **4 tenu + reset** donne le menu, et NUM
   redémarre seul après une mise à jour. Avec le bootloader Upsilon 1.1.4
   officiel, tout reset donne le menu.

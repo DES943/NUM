@@ -815,7 +815,8 @@ bootloader officiel.
 **Le menu du bootloader lui-même ne s'affiche plus** (cas qui ne peut pas
 venir de `num flash`, qui n'écrit jamais la flash interne) : tenir **6**,
 appuyer sur **reset**, relâcher. La calculatrice démarre la ROM de ST
-(`0483:df11`, écran noir). Calculatrice du module A (bootloader de NUM) :
+(`0483:df11`, écran noir). Calculatrice du module A (celle du module B :
+même commande avec sa sauvegarde, `docs/bootloader-num.md` §7) :
 depuis le Mac, `./tools/bootloader-num/restaurer.sh
 ~/NUM-sauvegardes/bootloader/bootloader-20261216-212408-rom-a1edfd6383da.bin
 --pi UTILISATEUR@MODULE` remet le bootloader officiel sauvegardé (phrase

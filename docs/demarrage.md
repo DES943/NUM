@@ -15,10 +15,10 @@ Ce qui n'a pas pu être vérifié sans la calculatrice est marqué **à mesurer*
 
 ## 0. Ce qui est en place depuis le 16 décembre 2026
 
-L'étude ci-dessous décrit le bootloader officiel 1.1.4. La calculatrice du
-module A porte depuis le **bootloader de NUM** (1.1.4 « NUM1 »,
-[bootloader-num.md](bootloader-num.md)), installé par la ROM de ST et essayé
-sur la calculatrice. Celle du module B garde le bootloader officiel.
+L'étude ci-dessous décrit le bootloader officiel 1.1.4. Les calculatrices
+des modules A et B portent depuis le **bootloader de NUM** (1.1.4 « NUM1 »,
+[bootloader-num.md](bootloader-num.md)), installé par la ROM de ST : même
+binaire sur les deux, essayé geste par geste sur celle du module A.
 
 | Geste | Bootloader de NUM | Bootloader officiel |
 |---|---|---|
@@ -427,6 +427,7 @@ la modifie pas). Aucun code de NumBlocks (GPL-3) n'est repris.
    l'objectif 1c. Sources, scripts et procédure dans `tools/bootloader-num/`
    et [bootloader-num.md](bootloader-num.md) ; étiquette git
    `bootloader-num-v1`.
-4. Une calculatrice restée au bootloader officiel (module B) : reset → menu
-   → 1 ou 3. Y installer le bootloader de NUM demande les mêmes mesures, les
-   mêmes sauvegardes et un GO écrit propre à cette calculatrice.
+4. Une calculatrice restée au bootloader officiel : reset → menu → 1 ou 3.
+   Y installer le bootloader de NUM demande les mêmes mesures, les mêmes
+   sauvegardes et un GO écrit propre à cette calculatrice (fait pour celle du
+   module B le soir du 16 décembre 2026).

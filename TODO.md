@@ -9,7 +9,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 - [x] Phase 1 : étude du démarrage (`docs/demarrage.md`).
 - [x] Phase 2, code : DFU de NUM limité au slot A, fin de mise à jour par un vrai reset ; `num flash` (`pisim/flash.py`) ; Labo > Outils > Mise à jour (port 25) ; `deploy-pi.sh --flash` ; `docs/pi.md` §12.
 - [ ] **Flash à la main, une fois**, de l'image qui contient la phase 2 (webDFU, Windows), puis essais sur le module A, puis B : `num flash`, menu Mise à jour, refus d'une mauvaise image, `num flash --etat --sauver-bootloader` (octets d'option).
-- [x] Phase 3 : bootloader de NUM (reset = slot B, 4 + reset = menu, demande « slot A » en RAM) installé le 16 décembre 2026 sur la calculatrice du module A et essayé (`docs/bootloader-num.md`, étiquette `bootloader-num-v1`). Calculatrice du module B : bootloader officiel, rien de mesuré ; un GO écrit propre à elle serait nécessaire.
+- [x] Phase 3 : bootloader de NUM (reset = slot B, 4 + reset = menu, demande « slot A » en RAM) installé le 16 décembre 2026 sur les calculatrices des modules A et B, chacune après son GO écrit (`docs/bootloader-num.md`, étiquette `bootloader-num-v1`).
 
 ### Retours du 15 décembre 2026 (lots 0 à 7)
 - [x] Lot 0 : Strates fusionné, Veillées intégré comme Strates.
