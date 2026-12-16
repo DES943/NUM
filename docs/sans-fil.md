@@ -743,7 +743,10 @@ les deux Pi se disputaient le point d'accès. Maintenant :
    (`wireless.CROSSED_REASON`, `Bridge.stood_down`) et reste « relie ».
    Un module dont le pont tient déjà la calculatrice n'en ouvre pas un
    second (`WirelessService._held_by`). Une liaison fermée par le pair en
-   moins de 5 s fait attendre l'essai suivant (pas de boucle).
+   moins de 5 s fait attendre l'essai suivant (pas de boucle). Replié en
+   Bluetooth, « auto » réessaie le Wi-Fi toutes les 20 s (`WIFI_BACK_S`) ;
+   s'il répond, la liaison y repasse et l'ancienne n'est fermée que 3 s
+   après (`RETIRE_S`), une fois remplacée chez l'autre Pi.
 3. **Rôles** : un seul module héberge. Celui qui partage déjà son réseau le
    garde ; l'autre le rejoint. Au démarrage sans réseau connu, `num-wifi
    auto` rejoint le réseau d'un module déjà connu plutôt que d'en créer un

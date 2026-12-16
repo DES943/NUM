@@ -1105,3 +1105,28 @@ def test_central_notify_size_is_not_the_default_mtu_under_bluez():
     small = Characteristic()
     small.max_write_without_response_size = 0
     assert asyncio.run(ble.negotiated_sizes(Client(BluezBackend(None)), small)) == (ble.MIN_PACKET, ble.MIN_PACKET)
+
+
+def test_auto_transport_returns_to_wifi_when_it_comes_back(setup, monkeypatch):
+    """Diagnostic du 16/12 (output/diag-20261216/B/fin/journal-num-link-boot.txt:840-939) :
+    le pont de B, replié en Bluetooth pendant la coupure du Wi-Fi, y est
+    resté 7,5 min après le retour du Wi-Fi. En « auto », le Wi-Fi est
+    réessayé pendant le Bluetooth ; s'il répond, la liaison y repasse et la
+    Discussion continue."""
+    monkeypatch.setattr(wireless, "WIFI_BACK_S", 0.3)
+    test_auto_transport_falls_back_to_bluetooth_without_a_code(setup)
+    assert setup.relay.peer.transport == "Bluetooth"
+    setup.mac_link.target = ("127.0.0.1", setup.server.port)        # le Wi-Fi revient
+    setup.until(lambda: setup.mac_link.transport == "wifi" and setup.relay.peer is not None
+                and setup.relay.peer.transport == "Wi-Fi" and setup.mac_session.connected)
+    assert setup.mac_link.label == "Wi-Fi"
+    assert setup.mac_session.send_chat("de retour en Wi-Fi")
+    setup.until(lambda: "de retour en Wi-Fi" in setup.calc.chat)
+    received = []
+
+    def mac_reads():
+        while (m := setup.mac_session.receive_normal()) is not None:
+            received.append(m[1].decode())
+        return "reçu" in received
+    assert setup.calc.session.send_chat("reçu")
+    setup.until(mac_reads)

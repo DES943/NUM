@@ -66,6 +66,8 @@ BRIDGE_RETRY_MAX_S = 60.0   # pont Pi ↔ Pi : essais espacés (2, 4, 8… 60 s)
 # « relie » au démarrage) : un seul reste, celui du module à l'identifiant le
 # plus petit ; l'autre pont est fermé avec cette raison (bridge.Bridge.stood_down)
 CROSSED_REASON = "pont croisé : l'autre module tient la liaison"
+WIFI_BACK_S = 20.0          # « auto » replié en Bluetooth : le Wi-Fi est réessayé à cet intervalle
+RETIRE_S = 3.0              # ancienne liaison (Bluetooth) gardée après le passage en Wi-Fi, le temps que le Pi la remplace
 SHORT_LINK_S = 5.0          # liaison fermée par le pair aussi vite : l'essai suivant attend (refus, pont croisé)
 ADVERTISE_RETRY_S = 5.0     # Pi : avahi-publish arrêté, relancé
 # Contre-pression : au-delà de EVENT_QUEUE enregistrements reçus et pas encore
@@ -1544,6 +1546,8 @@ class WifiClientLink:
         self._wake = threading.Event()      # retry_now : l'attente entre deux essais s'arrête
         self._linked_at = None              # quand la liaison en cours s'est ouverte
         self._short_lost = False            # liaison fermée vite par le pair : attendre avant le prochain essai
+        self._wifi_tried_at = time.monotonic()  # « auto » en Bluetooth : dernier essai du Wi-Fi
+        self._retiring = None               # (liaison Bluetooth, fermée à cet instant) après le passage en Wi-Fi
         self._reopen_at = None
         self.always_active = False
         self.timeouts = 0
@@ -1629,6 +1633,9 @@ class WifiClientLink:
     def close(self) -> None:
         self._stop.set()
         self._wake.set()
+        if self._retiring is not None:
+            self._retiring[0].close("fin")
+            self._retiring = None
         if self.conn is not None:
             self.conn.close("fin", bye=True)
             self.conn = None
@@ -1645,8 +1652,17 @@ class WifiClientLink:
                 connection = self._ready.get_nowait()
             except queue.Empty:
                 break
+            if self.conn is not None:
+                # « auto » : le Wi-Fi est revenu pendant le Bluetooth. Le Pi
+                # remplace l'ancien pair à l'arrivée du nouveau ; l'ancienne
+                # liaison n'est fermée qu'ensuite (sans BYE ni coupure)
+                self._retiring = (self.conn, time.monotonic() + RETIRE_S)
+                self._log(f"{self.label} : le Wi-Fi répond de nouveau, la liaison y repasse")
+            if self.auto:
+                ble_link = connection.address is not None and connection.address[0] == "Bluetooth"
+                self.transport, self.label = ("ble", "Bluetooth") if ble_link else ("wifi", "Wi-Fi")
             self.conn = connection
-            self._linked_at = time.monotonic()
+            self._linked_at = self._wifi_tried_at = time.monotonic()
             self.peer_name = connection.name
             self.connections += 1
             self.flow_window = None
@@ -1661,6 +1677,9 @@ class WifiClientLink:
                 connection.send(secure.REC_FLOW, flow_message(BLE_FAST_WINDOW, FLOW_UNIT))
             where = "" if self.transport == "ble" else f" ({connection.address[0]}:{connection.address[1]})"
             self._log(f"{self.label} : connecté à « {connection.name} »{where}")
+        if self._retiring is not None and time.monotonic() >= self._retiring[1]:
+            self._retiring[0].close("passée en Wi-Fi")
+            self._retiring = None
         connection = self.conn
         if connection is None:
             return
@@ -1739,6 +1758,8 @@ class WifiClientLink:
         warned = None
         while not self._stop.is_set():
             if self.conn is not None or not self._ready.empty():
+                if self._wifi_due():
+                    self._try_wifi_back()
                 self._stop.wait(0.2)
                 continue
             if self._short_lost:
@@ -1772,6 +1793,23 @@ class WifiClientLink:
                 self._log(f"{self.label} : {message} ; {spacing}")
                 warned = message
             self._pause(delay)
+
+    def _wifi_due(self) -> bool:
+        return (self.auto and self.transport == "ble" and self.conn is not None and self._ready.empty()
+                and self._retiring is None and time.monotonic() - self._wifi_tried_at >= WIFI_BACK_S)
+
+    def _try_wifi_back(self) -> None:
+        """« auto » replié en Bluetooth : le Wi-Fi est-il revenu ? Une
+        liaison Wi-Fi établie remplace la liaison Bluetooth (poll)."""
+        self._wifi_tried_at = time.monotonic()
+        try:
+            connection = self._connect_wifi()
+        except Exception:
+            return                          # toujours pas : on reste en Bluetooth, en silence
+        if self._stop.is_set():
+            connection.close("fin", bye=True)
+            return
+        self._ready.put(connection)
 
     def _pause(self, delay: float) -> None:
         self._wake.wait(delay)
