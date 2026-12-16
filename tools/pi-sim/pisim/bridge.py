@@ -44,8 +44,11 @@ class LocalPeer:
     transport = "local"
     address = None
 
-    def __init__(self, name: str, ident: bytes):
+    def __init__(self, name: str, ident: bytes, target_ident: bytes = None, target_name: str = None):
         self.name, self.ident = name, ident
+        # Module visé par le pont : le relais reconnaît un pont croisé (wireless.CROSSED_REASON)
+        self.target_ident, self.target_name = target_ident, target_name
+        self.wake = None             # relance la connexion du pont (WifiClientLink.retry_now)
         self.closed = False
         self.reason = None
         self.bytes_in = self.bytes_out = 0
@@ -182,7 +185,9 @@ class Bridge:
         # Nom du module visé (jamais celui de ce module : « pont vers NUM-5B12 »
         # sur NUM-5B12 faisait croire à un pont vers soi)
         self.target_name = target_name or ble_name
-        self.peer = LocalPeer(f"pont vers {self.target_name or 'un autre module'}", store.ident)
+        self.peer = LocalPeer(f"pont vers {self.target_name or 'un autre module'}", store.ident,
+                              target_ident=want_id, target_name=self.target_name)
+        self.peer.wake = self.remote_link.retry_now
         local_session = Session(send_bytes=lambda data: self.local_link.send(data),
                                 close_link=lambda: None, log=self._log_local,
                                 hello=Hello(name=f"{store.name} (module)"[:32], window=WIRELESS_WINDOW,
@@ -234,6 +239,13 @@ class Bridge:
     def error(self):
         return self.remote_link.error
 
+    @property
+    def stood_down(self) -> bool:
+        """Pont croisé : le pont de l'autre module tient la liaison, celui-ci
+        s'est retiré (le module reste « relié »)."""
+        from .wireless import CROSSED_REASON
+        return self.peer.closed and self.peer.reason == CROSSED_REASON
+
     def describe(self) -> str:
         if self.error:
             return f"pont : {self.error}"
@@ -260,6 +272,9 @@ class Bridge:
 
     def poll(self) -> None:
         if self.closed or self._busy:
+            return
+        if self.stood_down:
+            self.close()
             return
         self._pump_links()
         for side, other in ((self.local, self.remote), (self.remote, self.local)):

@@ -737,6 +737,13 @@ les deux Pi se disputaient le point d'accès. Maintenant :
    "auto")` ; Mac : `--link sans-fil`). Une liaison perdue se refait toute
    seule ; un module relié quand le Pi s'arrête est relié de nouveau au
    démarrage (`relie` dans `sans-fil.json`), sauf après « Délier ».
+   Les deux modules étant « relie », chacun rouvre un pont vers l'autre :
+   un **seul** reste, celui du module à l'identifiant le plus petit
+   (`RelayLink._settle_crossed`) ; l'autre se retire sans erreur
+   (`wireless.CROSSED_REASON`, `Bridge.stood_down`) et reste « relie ».
+   Un module dont le pont tient déjà la calculatrice n'en ouvre pas un
+   second (`WirelessService._held_by`). Une liaison fermée par le pair en
+   moins de 5 s fait attendre l'essai suivant (pas de boucle).
 3. **Rôles** : un seul module héberge. Celui qui partage déjà son réseau le
    garde ; l'autre le rejoint. Au démarrage sans réseau connu, `num-wifi
    auto` rejoint le réseau d'un module déjà connu plutôt que d'en créer un

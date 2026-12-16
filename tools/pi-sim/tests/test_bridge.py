@@ -328,3 +328,41 @@ def test_host_calculator_in_labo_is_notified_by_its_own_pi(pair):
     pair.a.calc.connect()
     pair.until(lambda: "Tu es là ?" in pair.a.calc.chat)
     assert pair.a.calc.chat.count("Tu es là ?") == 1
+
+
+def test_crossed_bridges_settle_on_a_single_one(pair):
+    """Diagnostic du 16/12 (output/diag-20261216, A/journal-num-link-avant-essais.txt:136) :
+    les deux modules sont « relie » et rouvrent chacun un pont vers l'autre au
+    démarrage. Chaque connexion entrante remplaçait le pont local : quatre
+    liaisons, et aucune calculatrice tenue par le pont qui la sert. Un seul
+    pont doit rester (celui du module à l'identifiant le plus petit), et la
+    Discussion passer dans les deux sens."""
+    _link_with_code(pair)
+    pair.bridge.close()
+    pair.b.relay.services.remove(pair.bridge)
+    pair.until(lambda: pair.a.session.connected and pair.b.session.connected)
+    bridge_b = Bridge(pair.b.relay, pair.b.store, target=("127.0.0.1", pair.a.server.port),
+                      want_id=pair.a.store.ident, log=pair.log.append, retry_s=0.2, target_name="NUM-AAAA")
+    bridge_a = Bridge(pair.a.relay, pair.a.store, target=("127.0.0.1", pair.b.server.port),
+                      want_id=pair.b.store.ident, log=pair.log.append, retry_s=0.2, target_name="NUM-BBBB")
+    pair.b.relay.services.append(bridge_b)
+    pair.a.relay.services.append(bridge_a)
+    try:
+        keeper, other = (bridge_a, bridge_b) if pair.a.store.ident < pair.b.store.ident else (bridge_b, bridge_a)
+        pair.until(lambda: other.stood_down and keeper.local.ready and keeper.remote.ready)
+        assert not keeper.stood_down
+        assert pair.a.calc.session.send_chat("de A")
+        pair.until(lambda: "de A" in pair.b.calc.chat)
+        assert pair.b.calc.session.send_chat("de B")
+        pair.until(lambda: "de B" in pair.a.calc.chat)
+        # Stable : plus aucun remplacement pendant 2 s
+        mark = len(pair.log)
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end:
+            pair.pump()
+            time.sleep(0.005)
+        assert not [m for m in pair.log[mark:] if "remplacé" in str(m) or "croisé" in str(m)]
+        assert keeper.connected and keeper.local.ready and keeper.remote.ready
+    finally:
+        bridge_a.close()
+        bridge_b.close()

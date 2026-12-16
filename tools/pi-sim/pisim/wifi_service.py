@@ -415,7 +415,13 @@ class WirelessService:
     def poll(self) -> None:
         if self.bridge is not None:
             self.bridge.poll()
-            if self.bridge.error and not getattr(self.bridge, "reported", False):
+            if getattr(self.bridge, "stood_down", False):
+                # Pont croisé : celui de l'autre module tient la liaison ;
+                # le module reste « relie » (reprise au prochain démarrage)
+                self._log("sans-fil : pont retiré, celui de l'autre module tient la liaison")
+                bridge, self.bridge = self.bridge, None
+                bridge.close()
+            elif self.bridge.error and not getattr(self.bridge, "reported", False):
                 self.bridge.reported = True
                 self._reply(encode_result(REQ_LINK, RESULT_ERROR, self.bridge.error))
                 self._close_bridge()
@@ -1010,12 +1016,28 @@ class WirelessService:
         if self.store.is_self(ident, name):
             self._reply(encode_result(REQ_LINK, RESULT_ERROR, "c'est ce module lui-même"))
             return
+        if self._held_by(ident, name):
+            self._code = None
+            self._remember_link(name, True)
+            if not resumed:
+                self._reply(encode_result(REQ_LINK, RESULT_OK, f"relié à « {name} »"))
+            return
         self.bridge = make(self.relay, self.store, target=target, want_id=ident, pair_code=pair_code,
                            transport=transport, log=self._log, target_name=name, **options)
         if resumed:
             self.bridge.resumed = True
         else:
             self._reply(encode_result(REQ_LINK, RESULT_PENDING, f"connexion à « {name} »…"))
+
+    def _held_by(self, ident, name) -> bool:
+        """Le pont de ce module-là tient déjà notre calculatrice (connexion
+        entrante) : en ouvrir un second ferait deux ponts croisés."""
+        peer = getattr(self.relay, "peer", None)
+        if peer is None or getattr(peer, "closed", False) or getattr(peer, "transport", "") == "local":
+            return False
+        if ident is not None and getattr(peer, "ident", None) is not None:
+            return peer.ident == ident
+        return getattr(peer, "name", None) == name
 
     def resume_link(self) -> bool:
         """Au démarrage de pi-sim : le module relié au moment de l'arrêt (et
@@ -1025,6 +1047,9 @@ class WirelessService:
             return False
         for ident, name, entry in self.store.pairs():
             if entry.get("relie") and self.store.key_for(ident) is not None and not self.store.is_self(ident, name):
+                if self._held_by(ident, name):
+                    self._log(f"sans-fil : « {name} » tient déjà la liaison, pas de second pont")
+                    return False
                 self._log(f"sans-fil : reconnexion automatique à « {name} » (relié avant l'arrêt)")
                 self._start_bridge(name, None, False, resumed=True)
                 return True

@@ -62,6 +62,11 @@ def peer_verified(peer) -> bool:
     return bool(value)
 RETRY_S = 2.0               # Mac : nouvel essai de connexion
 BRIDGE_RETRY_MAX_S = 60.0   # pont Pi ↔ Pi : essais espacés (2, 4, 8… 60 s) tant que l'autre module est absent
+# Deux modules reliés ouvrent chacun un pont vers l'autre (les deux sont
+# « relie » au démarrage) : un seul reste, celui du module à l'identifiant le
+# plus petit ; l'autre pont est fermé avec cette raison (bridge.Bridge.stood_down)
+CROSSED_REASON = "pont croisé : l'autre module tient la liaison"
+SHORT_LINK_S = 5.0          # liaison fermée par le pair aussi vite : l'essai suivant attend (refus, pont croisé)
 ADVERTISE_RETRY_S = 5.0     # Pi : avahi-publish arrêté, relancé
 # Contre-pression : au-delà de EVENT_QUEUE enregistrements reçus et pas encore
 # traités, le fil de lecture attend, ne lit plus la socket, et TCP freine
@@ -1401,7 +1406,45 @@ class RelayLink:
             self.inner.send(encode(Frame(Channel.CONTROL, Type.PAIRING_NOTICE, payload=notice.payload)))
             notice.retry_at = now + PAIRING_RETRY
 
+    @staticmethod
+    def _crossed(bridge, incoming) -> bool:
+        """bridge (LocalPeer du pont de ce module) et incoming (connexion
+        venue d'un autre module) relient les deux mêmes modules."""
+        if getattr(bridge, "transport", "") != "local" or getattr(incoming, "transport", "") == "local":
+            return False
+        target = getattr(bridge, "target_ident", None)
+        name = getattr(bridge, "target_name", None)
+        # Le nom aussi : une fiche en double peut donner au pont un ancien identifiant
+        return ((target is not None and target == getattr(incoming, "ident", None))
+                or (name is not None and name == getattr(incoming, "name", None)))
+
+    def _settle_crossed(self, connection) -> bool:
+        """Pont de ce module et pont de l'autre module, l'un vers l'autre :
+        le pont du module à l'identifiant le plus petit reste, l'autre est
+        fermé (CROSSED_REASON). True : connection est refusée."""
+        current = self.peer
+        if current is None or getattr(current, "closed", False):
+            return False
+        bridge, incoming = (current, connection) if current.transport == "local" else (connection, current)
+        if not self._crossed(bridge, incoming):
+            return False
+        keep = bridge if self.server.store.ident < incoming.ident else incoming
+        drop = incoming if keep is bridge else bridge
+        drop.close(CROSSED_REASON, bye=True)
+        self.log(f"sans fil : pont croisé avec « {incoming.name} » : "
+                 + ("ce module garde son pont" if keep is bridge else "le pont de l'autre module reste"))
+        if keep is bridge:
+            wake = getattr(bridge, "wake", None)
+            if wake is not None:
+                wake()                      # notre pont se reconnecte tout de suite
+        if drop is connection:
+            return True
+        self.peer = None
+        return False
+
     def _attach(self, connection: PeerConnection) -> None:
+        if self._settle_crossed(connection):
+            return
         if self.peer is not None:
             self.peer.close("remplacé par un autre pair", bye=True)
             self.log(f"sans fil : « {self.peer.name} » remplacé par « {connection.name} »")
@@ -1498,6 +1541,9 @@ class WifiClientLink:
         self.connections = 0
         self._ready = queue.Queue()
         self._stop = threading.Event()
+        self._wake = threading.Event()      # retry_now : l'attente entre deux essais s'arrête
+        self._linked_at = None              # quand la liaison en cours s'est ouverte
+        self._short_lost = False            # liaison fermée vite par le pair : attendre avant le prochain essai
         self._reopen_at = None
         self.always_active = False
         self.timeouts = 0
@@ -1582,9 +1628,16 @@ class WifiClientLink:
 
     def close(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self.conn is not None:
             self.conn.close("fin", bye=True)
             self.conn = None
+
+    def retry_now(self) -> None:
+        """Nouvel essai sans attendre (pont croisé : l'autre module attend le nôtre)."""
+        self.failures = 0
+        self._short_lost = False
+        self._wake.set()
 
     def poll(self) -> None:
         while True:
@@ -1593,6 +1646,7 @@ class WifiClientLink:
             except queue.Empty:
                 break
             self.conn = connection
+            self._linked_at = time.monotonic()
             self.peer_name = connection.name
             self.connections += 1
             self.flow_window = None
@@ -1672,6 +1726,9 @@ class WifiClientLink:
 
     def _lost(self, reason):
         connection, self.conn = self.conn, None
+        if self._linked_at is not None and time.monotonic() - self._linked_at < SHORT_LINK_S:
+            self._short_lost = True         # refusée aussitôt : pas de boucle de reconnexion
+        self._linked_at = None
         if connection is not None:
             connection.close(reason)
         self._calc_gone("calculatrice injoignable")
@@ -1683,6 +1740,10 @@ class WifiClientLink:
         while not self._stop.is_set():
             if self.conn is not None or not self._ready.empty():
                 self._stop.wait(0.2)
+                continue
+            if self._short_lost:
+                self._short_lost = False
+                self._pause(self.next_delay())
                 continue
             try:
                 connection = self._connect_once()
@@ -1710,7 +1771,11 @@ class WifiClientLink:
                            f"{self.retry_max_s:g} s)") if self.retry_max_s else f"nouvel essai toutes les {self.retry_s:g} s"
                 self._log(f"{self.label} : {message} ; {spacing}")
                 warned = message
-            self._stop.wait(delay)
+            self._pause(delay)
+
+    def _pause(self, delay: float) -> None:
+        self._wake.wait(delay)
+        self._wake.clear()
 
     def next_delay(self) -> float:
         """Délai avant le prochain essai : fixe, ou doublé à chaque échec de

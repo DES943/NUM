@@ -525,6 +525,8 @@ def default_config_path(app: str) -> str:
     return os.path.join(base, app, "sans-fil.json")
 
 
+_SAVE_LOCK = threading.RLock()     # PairStore._save
+
 class PairStore:
     """Identité de cette machine et clés d'appairage de ses pairs, dans un
     fichier JSON en mode 600 (dossier 700), hors du dépôt."""
@@ -663,14 +665,17 @@ class PairStore:
                 if not self.is_self(bytes.fromhex(i), e.get("nom"))]
 
     def _save(self) -> None:
-        folder = os.path.dirname(self.path)
-        if folder:
-            os.makedirs(folder, mode=0o700, exist_ok=True)
-        tmp = self.path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=1)
-        os.replace(tmp, self.path)
+        # Un fil à la fois : la poignée de main du serveur et celle du pont
+        # (deux ponts croisés) écrivaient le même .tmp, l'une perdait son os.replace
+        with _SAVE_LOCK:
+            folder = os.path.dirname(self.path)
+            if folder:
+                os.makedirs(folder, mode=0o700, exist_ok=True)
+            tmp = self.path + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=1)
+            os.replace(tmp, self.path)
         try:
             os.chmod(self.path, 0o600)
         except OSError:

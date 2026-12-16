@@ -448,3 +448,44 @@ def test_bridge_not_reported_before_the_exchange(tmp_path):
     assert b"pont vers" not in payload                         # ni pair ni « connecté »
     service.bridge.connected = True
     assert b"NUM-0F0F" in service.status_payload()
+
+
+class _IncomingPeer:
+    """Connexion entrante d'un autre module (son pont tient notre calculatrice)."""
+    transport = "Wi-Fi"
+    closed = False
+
+    def __init__(self, name, ident):
+        self.name, self.ident = name, ident
+
+
+def test_no_second_bridge_when_the_other_module_already_holds_the_link(tmp_path):
+    """Diagnostic du 16/12 : le pont de l'autre module tient déjà la
+    calculatrice ; « relier » (ou la reprise au démarrage) ouvrait un second
+    pont croisé. Réponse : déjà relié, sans pont, et le module reste « relie »."""
+    found = Found("NUM-0F0F", "192.168.1.9", 5560, b"\x0f" * 8)
+    session, service, store = _service(tmp_path, discover=lambda timeout: [found], make_bridge=FakeBridge)
+    store.remember(found.ident, "NUM-0F0F", b"k" * 32)
+    store.note(found.ident, relie=True)
+    service.relay.peer = _IncomingPeer("NUM-0F0F", found.ident)
+    assert not service.resume_link() and service.bridge is None
+    _ask(session, service, bytes([ws.REQ_MODULES]), lambda m: m[0] == ws.REP_END)
+    out = _ask(session, service, bytes([ws.REQ_LINK, 0]) + b"NUM-0F0F\0", lambda m: m[0] == ws.REP_RESULT)
+    assert out[-1][2] == ws.RESULT_OK and service.bridge is None
+    assert dict((n, e) for _, n, e in store.pairs())["NUM-0F0F"]["relie"] is True
+
+
+def test_bridge_that_stood_down_is_forgotten_silently(tmp_path):
+    """Pont croisé : le pont de ce module s'est retiré (wireless.CROSSED_REASON) ;
+    le service l'oublie sans erreur et le module reste « relie »."""
+    found = Found("NUM-0F0F", "192.168.1.9", 5560, b"\x0f" * 8)
+    session, service, store = _service(tmp_path, make_bridge=FakeBridge)
+    store.remember(found.ident, "NUM-0F0F", b"k" * 32)
+    store.note(found.ident, relie=True)
+    assert service.resume_link()
+    service.bridge.stood_down = True
+    session.sent.clear()
+    service.poll()
+    assert service.bridge is None
+    assert not any(m[0] == ws.REP_RESULT for m in session.sent)
+    assert dict((n, e) for _, n, e in store.pairs())["NUM-0F0F"]["relie"] is True
