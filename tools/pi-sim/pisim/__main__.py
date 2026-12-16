@@ -1023,6 +1023,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help="lien : coupe la liaison avec l'autre module et mesure la reconnexion")
     testing.add_argument("--echos", type=int, default=None, help="lien : nombre d'échos de latence (30)")
     testing.add_argument("--ko", type=int, default=None, help="lien : Ko envoyés pour le débit (128, BLE 32)")
+    testing.add_argument("--messages", type=int, default=None, help="lien : rafale de messages (100)")
     return parser
 
 
@@ -1223,7 +1224,7 @@ def _dispatch(args) -> int:
     if args.command == "test":
         from . import banc
         options = {"canal": args.canal, "lien": args.lien, "son": args.son, "vers": args.vers,
-                   "nom": args.nom, "volume": args.volume, "echos": args.echos, "ko": args.ko,
+                   "nom": args.nom, "volume": args.volume, "echos": args.echos, "ko": args.ko, "messages": args.messages,
                    "coupure": "oui" if args.coupure else None}
         if args.duree is not None:
             options["duree"] = args.duree

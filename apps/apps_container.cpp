@@ -276,7 +276,13 @@ bool AppsContainer::dispatchEvent(Ion::Events::Event event) {
     m_suspendTimer.reset();
     Ion::Backlight::setBrightness(GlobalPreferences::sharedGlobalPreferences()->brightnessLevel());
   } else if (event == Ion::Events::LinkData && Ion::USB::Link::hostIsConnected()) {
-    m_backlightDimmingTimer.reset();
+    /* La liaison empêche toujours l'extinction (elle fermerait l'app en
+     * plein échange), mais l'atténuation de l'écran seulement dans les apps
+     * qu'on regarde sans toucher au clavier (chauffe, autonomie) */
+    App::Snapshot * active = s_activeApp != nullptr ? s_activeApp->snapshot() : nullptr;
+    if (active != nullptr && active->descriptor()->keepsScreenLitOnLink()) {
+      m_backlightDimmingTimer.reset();
+    }
     m_suspendTimer.reset();
   }
   if (!didProcessEvent && alphaLockWantsRedraw) {
@@ -394,7 +400,7 @@ bool AppsContainer::updateNumStatus() {
     App::Descriptor::HomeVisibility visibility = descriptor->homeVisibility();
     status.visible = visibility != App::Descriptor::HomeVisibility::Always
       && (visibility != App::Descriptor::HomeVisibility::LaboEntry || Labo::Unlocked())
-      && !descriptor->fullScreen() && Link::CablePlugged();
+      && !descriptor->fullScreen() && !m_temporaryFullScreen && Link::CablePlugged();
   }
   if (status.visible) {
     status.session = Link::SessionConnected();
@@ -479,6 +485,7 @@ bool AppsContainer::switchTo(App::Snapshot * snapshot) {
   if (snapshot) {
     m_window.setTitle(snapshot->descriptor()->upperName());
   }
+  m_temporaryFullScreen = false;
   bool switched = Container::switchTo(snapshot);
   // NUM : répétition des flèches propre à l'application active (A2)
   App::Snapshot * active = s_activeApp != nullptr ? s_activeApp->snapshot() : nullptr;
@@ -608,6 +615,16 @@ OnBoarding::PromptController * AppsContainer::promptController() {
 
 void AppsContainer::redrawWindow(bool force) {
   m_window.redraw(force);
+}
+
+void AppsContainer::setTemporaryFullScreen(bool on) {
+  if (on == m_temporaryFullScreen) {
+    return;
+  }
+  m_temporaryFullScreen = on;
+  bool appFullScreen = s_activeApp != nullptr && s_activeApp->snapshot()->descriptor()->fullScreen();
+  m_window.hideTitleBarView(on || appFullScreen);
+  updateNumStatus();
 }
 
 bool AppsContainer::enterFlashMode() {

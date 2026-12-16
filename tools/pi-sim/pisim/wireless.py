@@ -465,7 +465,7 @@ class PeerConnection:
         self.echo_capable = False
         self.echoes_sent = self.echoes_back = 0
         self._echo_lock = threading.Lock()
-        self.rtts = deque(maxlen=512)        # (n°, aller-retour ms) : num test lien
+        self.rtts = deque(maxlen=2048)       # (n°, aller-retour ms) : num test lien (1 Mo = ~1000 échos)
         self.name = channel.peer_name
         self.ident = channel.peer_id
         self._events = queue.Queue(maxsize=EVENT_QUEUE)
@@ -541,7 +541,7 @@ class PeerConnection:
         self._echo_seq = (self._echo_seq + 1) & 0xFFFFFFFF
         with self._echo_lock:
             self._echo_out[self._echo_seq] = now
-            while len(self._echo_out) > 512:         # échos perdus : oubliés
+            while len(self._echo_out) > 2048:        # échos perdus : oubliés
                 self._echo_out.pop(next(iter(self._echo_out)))
         self.echoes_sent += 1
         seq = self._echo_seq

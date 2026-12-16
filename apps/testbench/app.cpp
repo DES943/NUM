@@ -408,6 +408,8 @@ void Controller::startTiles(TilesMode mode, uint16_t seconds, uint64_t now) {
   uint8_t port = mode == TilesMode::Video ? Video::k_port : static_cast<uint8_t>(Strates::Port);
   m_session->setFastHandler(port, this);
   m_session->setFastLatestOnly(port, mode == TilesMode::Games);
+  // Les tuiles couvrent tout l'écran : plus de barre du haut par-dessus
+  AppsContainer::sharedAppsContainer()->setTemporaryFullScreen(true);
 }
 
 void Controller::stopTiles() {
@@ -420,7 +422,8 @@ void Controller::stopTiles() {
   }
   m_tiles = TilesMode::Off;
   m_session->setFastHandler(0, nullptr);
-  // Les tuiles ont recouvert l'écran : tout est redessiné
+  // Les tuiles ont recouvert l'écran : barre du haut rendue, tout est redessiné
+  AppsContainer::sharedAppsContainer()->setTemporaryFullScreen(false);
   AppsContainer::sharedAppsContainer()->redrawWindow(true);
 }
 

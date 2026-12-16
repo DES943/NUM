@@ -48,3 +48,4 @@ tools/pi-sim/samples/.DS_Store
 tools/pi-sim/pisim/native/build/
 # Vidéos précalculées par pisim library --precalc
 .precalc/
+/campagnes/

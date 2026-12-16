@@ -59,6 +59,10 @@ public:
   void resetXNT() { m_XNTLoop.reset(); }
   OnBoarding::PromptController * promptController();
   void redrawWindow(bool force = false);
+  /* NUM : l'app dessine tout l'écran pour un temps (Banc de test : vidéo,
+   * jeux) : barre du haut et icônes du Labo cachées, sinon elles se
+   * redessinent par-dessus l'image (carré jaune). Remis à faux par switchTo. */
+  void setTemporaryFullScreen(bool on);
   // NUM : icônes du module et bandeau de notification (barre du haut) ; vrai si à redessiner
   bool updateNumStatus();
   // Ion::StorageDelegate
@@ -82,6 +86,7 @@ private:
   int m_currentAppIndex; // Home isn't included after the second app switching
   int m_lastAppIndex;
   AppsWindow m_window;
+  bool m_temporaryFullScreen = false;
   EmptyBatteryWindow m_emptyBatteryWindow;
   Shared::GlobalContext m_globalContext;
   MathToolbox m_mathToolbox;

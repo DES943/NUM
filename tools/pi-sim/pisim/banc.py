@@ -462,7 +462,7 @@ def _peer_link(d):
     (RelayLink.peer) ou hôte rejoint par le pont (Bridge.remote_link.conn)."""
     relay = getattr(d.server, "link", None)
     peer = getattr(relay, "peer", None)
-    if peer is not None and hasattr(peer, "send_echo"):
+    if peer is not None and hasattr(peer, "send_echo") and not peer.closed:
         return peer, "accueilli"
     for service in getattr(relay, "services", []) or []:
         bridge = getattr(service, "bridge", None)
@@ -521,6 +521,16 @@ def t_lien(d, args):
     info.update(echos_envoyes=count, echos_revenus=len(got), pertes_pct=round(100 * (count - len(got)) / count, 1),
                 rtt_moyen_ms=round(sum(values) / len(values), 1), rtt_median_ms=round(_percentile(values, 0.5), 1),
                 rtt_p95_ms=round(_percentile(values, 0.95), 1), rtt_max_ms=round(max(values), 1))
+    # Rafale de messages (100 ÉCHOS d'un coup, ~60 octets comme un message
+    # de Discussion) : tous revenus, dans l'ordre ?
+    burst_count = int(args.get("messages", 100))
+    started = time.monotonic()
+    burst_seqs = [conn.send_echo(pad=60) for _ in range(burst_count)]
+    burst_back = _wait_echoes(d, conn, burst_seqs, 10.0)
+    order = [seq for seq, _ in conn.rtts if seq in set(burst_seqs)]
+    info.update(rafale_messages=burst_count, rafale_revenus=len(burst_back),
+                rafale_dans_l_ordre=order == sorted(order),
+                rafale_s=round(time.monotonic() - started, 2))
     # Débit ce Pi -> l'autre (ÉCHOS bourrés, petites réponses)
     kilo = int(args.get("ko", 32 if conn.transport == "Bluetooth" else 128))
     pad = 1000
@@ -539,8 +549,10 @@ def t_lien(d, args):
         reconnected = None
         while time.monotonic() - cut < float(args.get("attente", 60)):
             d.pump()
-            again, _ = _peer_link(d)
-            if again is not None and again is not conn and again.verified():
+            again, again_role = _peer_link(d)
+            # La même liaison revenue (même rôle) : deux modules qui se sont
+            # chacun reliés à l'autre ont deux liaisons, l'autre ne compte pas
+            if again is not None and again is not conn and again_role == role and again.verified():
                 reconnected = time.monotonic() - cut
                 break
             time.sleep(0.05)
@@ -548,7 +560,8 @@ def t_lien(d, args):
         if reconnected is None:
             info["note"] = f"« {name} » pas revenu en {args.get('attente', 60)} s"
             return False, info
-    ok = info["pertes_pct"] <= 5 and info["rtt_p95_ms"] < (600 if conn.transport == "Bluetooth" else 200)
+    ok = (info["pertes_pct"] <= 5 and info["rtt_p95_ms"] < (600 if conn.transport == "Bluetooth" else 200)
+          and info["rafale_revenus"] == burst_count and info["rafale_dans_l_ordre"])
     return ok, info
 
 
