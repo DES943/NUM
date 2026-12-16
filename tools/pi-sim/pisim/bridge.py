@@ -192,6 +192,10 @@ class Bridge:
         self.local = Side("cette calculatrice", local_session, self.local_link)
         self.pong_host = None
         self._invited_at = -INVITE_EVERY_S
+        self._remote_invited_at = -INVITE_EVERY_S
+        # Lot 2 : fichiers « /envoyer » gardés jusqu'à ce que l'autre
+        # calculatrice ouvre Discussion ou Fichiers : (cible, nom, octets)
+        self.pending_files = deque()
         # Messages en attente pour chaque calculatrice, dans l'ordre : remis
         # dès que Discussion y est ouverte et que la file du canal 2 a de la
         # place ; annoncés par une notification sinon. Rien n'est jeté.
@@ -220,6 +224,11 @@ class Bridge:
         """Échange réellement établi : liaison chiffrée ouverte ET session
         (HELLO) ouverte avec l'autre module."""
         return self.remote_link.conn is not None and self.remote.session.connected
+
+    @property
+    def verified(self) -> bool:
+        """Lot 1 : établi ET un aller-retour chiffré récent avec l'autre module."""
+        return self.connected and self.remote_link.verified()
 
     @property
     def error(self):
@@ -274,6 +283,16 @@ class Bridge:
         self._invited_at = now
         notify(N_PONG_INVITE, f"{self.peer_name or 'Module'} vous invite à Pong")
 
+    def _invite_remote_to_pong(self, now: float) -> None:
+        """Lot 2 : cette calculatrice joue, l'autre n'est pas dans Pong : son
+        Pi la prévient (au plus une fois par minute)."""
+        hello = self.remote.session.remote_hello if self.remote.ready else None
+        if (hello is not None and hello.name == PONG_NAME) or now - self._remote_invited_at < INVITE_EVERY_S:
+            return
+        from .presence import N_PONG_INVITE
+        self._remote_invited_at = now
+        self.remote_notifier.add(N_PONG_INVITE, f"{self.store.name} vous invite à Pong")
+
     @property
     def mailbox(self):
         """Messages en attente pour cette calculatrice."""
@@ -304,6 +323,15 @@ class Bridge:
             payload = self.remote_notifier.due()
             if payload is not None:
                 self.remote.session.send_notice(payload)
+        elif self.remote_link.conn is not None:
+            # Lot 2 : l'autre calculatrice est ailleurs (Labo, Vidéo…) : son Pi
+            # la prévient lui-même (REC_NOTICE) ; TCP la porte, pas d'accusé
+            payload = self.remote_notifier.due()
+            if payload is not None and len(payload) > 4:
+                from . import secure
+                if self.remote_link.conn.send(secure.REC_NOTICE, payload[4:]):
+                    self.remote_notifier.acked(payload[:4])
+        self._send_pending_files()
 
     def _announce(self, side, text: str) -> None:
         """Message arrivé pour une calculatrice où Discussion est fermée."""
@@ -353,6 +381,8 @@ class Bridge:
                     self._log(f"Pong : {side.label} mène la partie")
                 if side is not self.local:
                     self._invite_to_pong(now)
+                else:
+                    self._invite_remote_to_pong(now)
                 if self.pong_host is side:
                     side.last_state = now
                     if other.ready:
@@ -364,6 +394,29 @@ class Bridge:
 
     # --- Fichiers ---
 
+    def _send_pending_files(self) -> None:
+        """Lot 2 : un fichier gardé part dès que sa calculatrice est prête."""
+        if not self.pending_files or self._busy:
+            return
+        target, name, data = self.pending_files[0]
+        if not target.ready:
+            return
+        self.pending_files.popleft()
+        self._busy = True
+        try:
+            def pump():
+                self.relay.poll()
+                self._pump_links()
+                if self.extra_pump is not None:
+                    self.extra_pump()
+            files.FileClient(target.session, pump).send(name, data)
+            self.transfers += 1
+            target.session.send_chat((f"[module] {name} reçu de l'autre calculatrice ({len(data)} octets)")[:CHAT_MAX])
+        except Exception as error:
+            self._log(f"pont : {name} non remis ({error})")
+        finally:
+            self._busy = False
+
     def _send_file(self, source: Side, target: Side, name: str) -> None:
         def say(side, text):
             side.session.send_chat(("[module] " + text)[:CHAT_MAX])
@@ -372,7 +425,32 @@ class Bridge:
             say(source, "usage : /envoyer NOM.py (un script Python de cette calculatrice)")
             return
         if not target.ready:
-            say(source, "l'autre calculatrice doit avoir Discussion ou Fichiers ouvert")
+            # Lot 2 : lu tout de suite ici, envoyé quand l'autre ouvre
+            # Discussion ou Fichiers ; elle est prévenue par une notification
+            self._busy = True
+            try:
+                def pump_source():
+                    self.relay.poll()
+                    self._pump_links()
+                    if self.extra_pump is not None:
+                        self.extra_pump()
+                data = files.FileClient(source.session, pump_source).get(name)
+            except Exception as error:
+                say(source, f"{name} : lecture impossible ({error})")
+                return
+            finally:
+                self._busy = False
+            self.pending_files.append((target, name, data))
+            say(source, f"{name} partira quand l'autre calculatrice ouvrira Discussion ou Fichiers")
+            from .presence import N_MESSAGE
+            sender = self.peer_name if target is self.local else self.store.name
+            text = f"{sender or 'Module'} vous envoie {name} : ouvrez Discussion"
+            if target is self.local:
+                notify = getattr(self.relay, "notify", None)
+                if notify is not None:
+                    notify(N_MESSAGE, text)
+            else:
+                self.remote_notifier.add(N_MESSAGE, text)
             return
         self._busy = True
         try:

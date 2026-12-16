@@ -1215,6 +1215,10 @@ class RelayLink:
                             self._hold_fast(frame, credit=False)
             elif kind == secure.REC_WIFI:
                 peer.send(secure.REC_WIFI, json.dumps(self.wifi_report()).encode("utf-8"))
+            elif kind == secure.REC_NOTICE and len(data) >= 2:
+                # Lot 2 : message, fichier ou invitation de l'autre module pendant
+                # que cette calculatrice est ailleurs que dans Discussion
+                self.notify(data[0], bytes(data[1:]).decode("utf-8", "replace"))
             elif kind == secure.REC_FLOW and len(data) >= 2:
                 self._down_window, self._down_unit = parse_flow(data)
                 self._down_outstanding = 0

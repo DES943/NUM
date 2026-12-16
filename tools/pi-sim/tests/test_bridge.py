@@ -305,3 +305,26 @@ def test_message_waits_when_the_other_side_is_not_in_discussion(pair):
     pair.a.calc.connect()
     pair.until(lambda: "Partie ?" in pair.a.calc.chat)
     assert pair.a.calc.chat.count("Partie ?") == 1
+
+
+def test_host_calculator_in_labo_is_notified_by_its_own_pi(pair):
+    """Lot 2 : A (hôte) est dans le Labo (« NUM Labo », pas relayé) : le pont
+    de B ne peut pas joindre la calculatrice A ; il envoie REC_NOTICE et le
+    relais de A la notifie lui-même. Le message arrive à la réouverture de
+    Discussion, une seule fois."""
+    from pisim.presence import N_MESSAGE
+    _link_with_code(pair)
+    hello = pair.a.calc.session.local_hello
+    hello.name = "NUM Labo"
+    pair.a.calc._drop()
+    pair.until(lambda: not pair.a.relay.calc_up)
+    pair.a.calc.connect()
+    pair.until(lambda: pair.a.relay.calc_up and not pair.bridge.remote.ready)
+    assert pair.b.calc.session.send_chat("Tu es là ?")
+    pair.until(lambda: any(n[0] == N_MESSAGE and "Tu es là ?" in n[1] for n in pair.a.calc.session.notices))
+    hello.name = "NUM"
+    pair.a.calc._drop()
+    pair.until(lambda: not pair.a.relay.calc_up)
+    pair.a.calc.connect()
+    pair.until(lambda: "Tu es là ?" in pair.a.calc.chat)
+    assert pair.a.calc.chat.count("Tu es là ?") == 1

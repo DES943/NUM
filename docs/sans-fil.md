@@ -686,6 +686,18 @@ calculatrice A ─USB─ Pi A (relais habituel) ══Wi-Fi ou BLE══ Pi B (p
   (droite) »), joue la raquette de droite et répond par une RAQUETTE,
   comme pi-sim ; après 3 s sans ÉTAT, elle redevient hôte. La **vidéo**
   reste locale (la bibliothèque n'est pas relayée).
+- **En arrière-plan** (Lot 2) : la liaison chiffrée entre les deux Pi
+  reste ouverte quelle que soit l'app des calculatrices. Un message pour
+  une calculatrice où Discussion est fermée attend dans le pont (dans
+  l'ordre, rien n'est jeté) et elle reçoit une notification « X vous a
+  envoyé : … » ; côté hôte (A), où le pont ne joint pas la calculatrice
+  tant qu'elle n'est pas dans Discussion, Fichiers ou Pong, le pont envoie
+  `REC_NOTICE` (9 : genre u8 + texte) et le relais de A la notifie
+  lui-même. Même chose pour un fichier `/envoyer` (lu tout de suite,
+  envoyé quand l'autre ouvre Discussion ou Fichiers, « X vous envoie
+  NOM.py ») et pour l'invitation à Pong (au plus une par minute, dans les
+  deux sens). Un Pi d'avant ignore `REC_NOTICE` : les deux modules
+  doivent être à jour.
 - **Appairage** : le code à 4 chiffres est tiré au hasard par le Pi A et
   affiché sur la calculatrice A (avis d'appairage, dans Discussion ou
   Sans-fil) ; on le tape sur la calculatrice B (Labo > Sans-fil > Modules

@@ -55,6 +55,10 @@ REC_FLOW = 5                # crédits actifs : fenêtre u16 (trames du canal 3)
 REC_CREDIT = 6              # Pi -> pair : u16 trames du canal 3 parties vers l'USB (ou jetées)
 REC_UDP = 7                 # chaque sens : « je sais faire UDP » (sur le port TCP de la liaison)
 REC_WIFI = 8                # Mac -> Pi : demande vide ; Pi -> Mac : JSON {borne, fixee, bascules} (banc)
+# Lot 2 : pont invité -> Pi hôte : NOTIFY à montrer à la calculatrice de l'hôte
+# quand sa Discussion (ou Pong) est fermée : genre u8 + texte UTF-8. Un Pi
+# d'avant l'ignore (enregistrement inconnu).
+REC_NOTICE = 9
 
 MAX_RECORD = 16384
 DMAGIC = b"NWD1"            # datagramme UDP (DatagramCipher)
