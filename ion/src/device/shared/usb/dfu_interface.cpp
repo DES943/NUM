@@ -32,6 +32,14 @@ void DFUInterface::StateData::push(Channel * c) const {
 void DFUInterface::wholeDataReceivedCallback(SetupPacket * request, uint8_t * transferBuffer, uint16_t * transferBufferLength) {
   if (request->bRequest() == (uint8_t) DFURequest::Download) {
     // Handle a download request
+    if (request->wLength() == 0) {
+      /* NUM : DNLOAD sans données = fin du DFU (processDownloadRequest a posé
+       * dfuMANIFESTSYNC). Le tampon porte encore le paquet SETUP, dont le
+       * premier octet (0x21) est aussi le code de la commande « adresse » :
+       * avec wValue = 0, la fin du DFU était lue comme une commande, l'état
+       * repassait à dfuDNLOADSYNC et la calculatrice ne partait jamais. */
+      return;
+    }
     if (request->wValue() == 0) {
       // The request is a special command
       switch (transferBuffer[0]) {

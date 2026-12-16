@@ -724,3 +724,43 @@ def test_service_note_from_the_labo(tmp_path):
     service.service()
     assert [d[:2] for p, d in session.sent] == [bytes([maj.RESULT, maj.R_IMAGE])] * 2
     assert flash.read_notes(tmp_path / "a.bin")["statut"] == "bug"
+
+
+class _FakeDfuDevice:
+    """Automate DFU de la calculatrice pour la fin du DFU, tel qu'il est dans
+    ion/src/device/shared/usb/dfu_interface.cpp : un DNLOAD sans données pose
+    MANIFEST-SYNC, puis, si wValue vaut 0 (calculatrices d'avant le correctif),
+    le paquet SETUP resté dans le tampon est lu comme une commande DfuSe."""
+
+    def __init__(self, fixed=False):
+        self.state, self.pointer, self.pending, self.left, self.fixed = 2, 0, None, None, fixed
+
+    def ctrl_transfer(self, request_type, request, value, index, data=None, timeout=None):
+        if request_type == 0xA1 and request == 3:               # GETSTATUS
+            if self.state == 3:                                 # DNLOAD-SYNC
+                self.pointer, self.state = self.pending, 5
+            elif self.state == 6:                               # MANIFEST-SYNC
+                self.left, self.state = self.pointer, 7
+            return bytes([0, 0, 0, 0, self.state, 0])
+        assert request_type == 0x21 and request == 1            # DNLOAD
+        if data:
+            assert value == 0 and data[0] == 0x21
+            self.pending, self.state = int.from_bytes(bytes(data[1:5]), "little"), 3
+            return len(data)
+        self.state = 6
+        if value == 0 and not self.fixed:
+            setup = bytes([request_type, request]) + value.to_bytes(2, "little") + index.to_bytes(2, "little")
+            self.pending, self.state = int.from_bytes(setup[1:5], "little"), 3
+        return 0
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_leave_really_ends_the_dfu(fixed):
+    device = _FakeDfuDevice(fixed)
+
+    class OneDevice(flash.Dfu):
+        _find = staticmethod(lambda ids: device)
+        _release = staticmethod(lambda found: None)
+
+    assert OneDevice(log=lambda text: None, tool="dfu-util").leave(flash.SLOT_A) is True
+    assert device.left == flash.SLOT_A

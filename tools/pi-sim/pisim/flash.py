@@ -433,7 +433,10 @@ class Dfu:
             device.ctrl_transfer(0x21, 1, 0, 0, bytes([0x21]) + address.to_bytes(4, "little"), timeout=2000)
             status()
             status()
-            device.ctrl_transfer(0x21, 1, 0, 0, None, timeout=2000)
+            # wValue = 2, comme dfu-util : avec wValue = 0, la calculatrice lit
+            # une commande DfuSe dans un tampon qui porte encore le paquet
+            # SETUP (0x21 = « adresse ») et ne part jamais (16 décembre 2026)
+            device.ctrl_transfer(0x21, 1, 2, 0, None, timeout=2000)
             try:
                 status()                                        # la calculatrice part ici
             except Exception:
