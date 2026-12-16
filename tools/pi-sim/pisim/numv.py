@@ -571,6 +571,79 @@ class NumvTiles:
         self._seek_to(self._index[0][2] if self._index else HEADER_SIZE)
 
 
+def decoded_images(path: str, start: float = 0.0):
+    """Images d'un .numv, recomposées à partir de ses tuiles : (instant s,
+    octets de l'image dans le format du fichier, palette RGB565 ou None),
+    depuis l'image clé qui précède start. Sert de source quand la
+    calculatrice demande un autre format que celui du .numv
+    (video.FileSource) : le .numv est alors converti comme une vidéo."""
+    from .video import CODING_MASK, INDEXED_LZ4, RGB565_LZ4, YUV420_LZ4, _lz4
+    tiles = NumvTiles(path)
+    fmt = tiles.fmt
+    width, height = fmt.width, fmt.height
+    half = width // 2
+    frame = bytearray(fmt.frame_size)
+    lz4 = _lz4()
+    try:
+        if start > 0:
+            tiles.seek(start)
+        colors = None
+        image = tiles._next
+        while image is not None:
+            if image[3] is not None:
+                colors = image[3]
+            for body in image[2]:
+                x, y = body[0] | body[1] << 8, body[2] | body[3] << 8
+                w, h, coding = body[4], body[5], body[6] & CODING_MASK
+                data = body[7:]
+                if fmt.yuv:
+                    size = w * h + 2 * (w // 2) * (h // 2)
+                else:
+                    size = w * h * fmt.bpp
+                if coding in (RGB565_LZ4, INDEXED_LZ4, YUV420_LZ4):
+                    if lz4 is None:
+                        raise VideoError("lz4 manque : python -m pip install lz4")
+                    data = lz4.decompress(data, uncompressed_size=size)
+                if len(data) < size:
+                    raise VideoError(".numv : tuile tronquée")
+                if fmt.yuv:
+                    for r in range(h):
+                        at = (y + r) * width + x
+                        frame[at:at + w] = data[r * w:(r + 1) * w]
+                    offset = w * h
+                    for plane in (width * height, width * height + half * (height // 2)):
+                        for r in range(h // 2):
+                            at = plane + (y // 2 + r) * half + x // 2
+                            frame[at:at + w // 2] = data[offset:offset + w // 2]
+                            offset += w // 2
+                else:
+                    bpp, line = fmt.bpp, w * fmt.bpp
+                    for r in range(h):
+                        at = ((y + r) * width + x) * bpp
+                        frame[at:at + line] = data[r * line:(r + 1) * line]
+            yield image[0] / 1000, bytes(frame), colors
+            image = tiles._read_image()
+    finally:
+        tiles.close()
+
+
+def decoded_picture(data: bytes, fmt, colors=None):
+    """Image Pillow RGB, à la taille du format, d'une image de
+    decoded_images()."""
+    from .video import _pil, fixed_palette565, rgb_from_565, yuv420_to_rgb
+    Image = _pil()
+    if fmt.yuv:
+        return yuv420_to_rgb(data, fmt.width, fmt.height)
+    if fmt.bpp == 2:
+        return Image.frombytes("RGB", (fmt.width, fmt.height), data, "raw", "BGR;16")
+    picture = Image.frombytes("P", (fmt.width, fmt.height), data)
+    flat = []
+    for value in (colors or fixed_palette565()):
+        flat.extend(rgb_from_565(value))
+    picture.putpalette(flat)
+    return picture.convert("RGB")
+
+
 # Pour les tests : relit les tuiles d'un .numv, image par image
 def iter_images(path: str):
     tiles = NumvTiles(path)

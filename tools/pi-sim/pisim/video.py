@@ -1133,6 +1133,9 @@ class FileSource:
         if os.path.isdir(path):
             self.decoder = "Pillow (dossier)"
             self._frames = self._folder(path)
+        elif lower.endswith(".numv"):
+            self.decoder = ".numv"
+            self._frames = self._numv(path, start)
         elif lower.endswith(IMAGE_EXTENSIONS):
             self.decoder = "Pillow"
             self._frames = self._pillow(path, start)
@@ -1176,6 +1179,18 @@ class FileSource:
                 return self._converter.convert(image)
         for i, name in enumerate(names):
             yield i / 10.0, (lambda name=name: load(name))      # 10 images/s
+
+    def _numv(self, path, start=0.0):
+        """Un .numv converti dans un autre format (taille, couleurs) que le
+        sien : ses images sont recomposées à partir des tuiles."""
+        self._need_pillow()
+        from . import numv
+        header = numv.read_header(path)
+        self.duration = header.duration_ms / 1000
+        self.frame_period = 1 / max(1, header.fps)
+        for t, data, colors in numv.decoded_images(path, start):
+            yield t, (lambda data=data, colors=colors:
+                      self._converter.convert(numv.decoded_picture(data, header.fmt, colors)))
 
     def _pillow(self, path, start=0.0):
         self._need_pillow()
