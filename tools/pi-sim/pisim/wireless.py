@@ -541,9 +541,9 @@ class PeerConnection:
                 self.echoes_back += 1
                 self.rtts.append((seq, self.rtt_ms))
 
-    def send_echo(self, now: float = None, pad: int = 0) -> int:
+    def send_echo(self, now: float = None, pad: int = 0, bulk: bool = False) -> int:
         """Envoie un ÉCHO (pad octets de bourrage, ignorés par le pair :
-        mesure du débit) ; rend son n°."""
+        mesure du débit ; bulk : par la voie ordinaire) ; rend son n°."""
         now = time.monotonic() if now is None else now
         self._echo_seq = (self._echo_seq + 1) & 0xFFFFFFFF
         with self._echo_lock:
@@ -552,7 +552,7 @@ class PeerConnection:
                 self._echo_out.pop(next(iter(self._echo_out)))
         self.echoes_sent += 1
         seq = self._echo_seq
-        self.send(secure.REC_PING, ECHO_ASK + seq.to_bytes(4, "little") + bytes(pad), urgent=True)
+        self.send(secure.REC_PING, ECHO_ASK + seq.to_bytes(4, "little") + bytes(pad), urgent=not bulk, bulk=bulk)
         return seq
 
     def verified(self, now: float = None) -> bool:
@@ -610,13 +610,15 @@ class PeerConnection:
             except queue.Empty:
                 return
 
-    def send(self, kind: int, payload: bytes = b"", urgent: bool = False) -> bool:
+    def send(self, kind: int, payload: bytes = b"", urgent: bool = False, bulk: bool = False) -> bool:
         """urgent : passe devant les données ordinaires (Bluetooth ; les
-        enregistrements autres que REC_DATA le sont toujours)."""
+        enregistrements autres que REC_DATA le sont toujours, sauf bulk :
+        ÉCHOS bourrés de la mesure de débit, qui ne doivent pas boucher la
+        voie prioritaire)."""
         if self.closed:
             return False
         if self._lanes:
-            return self._enqueue(kind, payload, urgent or kind != secure.REC_DATA)
+            return self._enqueue(kind, payload, urgent or (kind != secure.REC_DATA and not bulk))
         try:
             with self._lock:
                 self.channel.send(kind, payload)
@@ -643,8 +645,9 @@ class PeerConnection:
                 if self.closed or stalled:
                     payload = None
                 else:
-                    for start in range(0, max(1, len(payload)), LANE_PIECE):
-                        piece = payload[start:start + LANE_PIECE]
+                    piece_size = LANE_PIECE if kind == secure.REC_DATA else max(1, len(payload))
+                    for start in range(0, max(1, len(payload)), piece_size):
+                        piece = payload[start:start + piece_size]
                         self._bulk.append((kind, piece))
                         self._bulk_bytes += len(piece)
             self._lane_cond.notify_all()

@@ -1130,3 +1130,36 @@ def test_auto_transport_returns_to_wifi_when_it_comes_back(setup, monkeypatch):
         return "reçu" in received
     assert setup.calc.session.send_chat("reçu")
     setup.until(mac_reads)
+
+
+def test_throughput_echoes_go_through_the_ordinary_lane_over_ble():
+    """Diagnostic du 16/12 (output/diag-20261216/mesures/lien-ble) : num test
+    lien mesurait le débit BLE avec des ÉCHOS bourrés envoyés en urgent ;
+    ils saturaient la voie prioritaire (échos du pont revenus après 40 s).
+    Un ÉCHO bourré « bulk » part dans la voie ordinaire : un petit écho de
+    santé envoyé derrière 20 Ko d'échos bourrés passe devant."""
+    keys = [bytes([n]) * 32 for n in range(4)]
+    received = []
+
+    def radio(packet):
+        time.sleep(0.001)
+        pi_pipe.on_packet(packet)
+    pi_pipe = ble.PacketPipe(lambda p: None, 182)
+    mac_pipe = ble.PacketPipe(radio, 182, writer=True)
+    mac = secure.Channel(mac_pipe, secure.RecordCipher(keys[0], keys[1]), secure.RecordCipher(keys[2], keys[3]),
+                         b"pi", "NUM-test")
+    pi = secure.Channel(pi_pipe, secure.RecordCipher(keys[2], keys[3]), secure.RecordCipher(keys[0], keys[1]),
+                        b"mac", "Mac")
+    connection = wireless.PeerConnection(mac_pipe, mac, address=("Bluetooth", 0))
+    try:
+        bulk = [connection.send_echo(pad=1000, bulk=True) for _ in range(20)]
+        health = connection.send_echo()
+        order = []
+        while len(order) < 21:
+            kind, data = pi.receive()
+            assert kind == secure.REC_PING and data[:1] == wireless.ECHO_ASK
+            order.append(int.from_bytes(data[1:5], "little"))
+        assert order.index(health) <= 2                      # pas derrière les 20 Ko
+        assert [s for s in order if s != health] == bulk
+    finally:
+        connection.close()

@@ -494,7 +494,8 @@ def _percentile(values, fraction):
 def t_lien(d, args):
     """Lien avec l'autre module (Wi-Fi ou BLE, celui qui sert) : latence
     (ÉCHO chiffré, 1 toutes les 100 ms), pertes, débit (ÉCHOS bourrés de
-    1000 octets, ce Pi -> l'autre) et, avec coupure=1, temps de reconnexion
+    1000 octets par la voie ordinaire, fenêtre de 8 en BLE, 32 en Wi-Fi,
+    ce Pi -> l'autre) et, avec coupure=1, temps de reconnexion
     après une coupure volontaire. L'autre module doit avoir un pi-sim
     récent (Lot 1) : un plus ancien ignore les ÉCHOS."""
     conn, role = _peer_link(d)
@@ -531,16 +532,40 @@ def t_lien(d, args):
     info.update(rafale_messages=burst_count, rafale_revenus=len(burst_back),
                 rafale_dans_l_ordre=order == sorted(order),
                 rafale_s=round(time.monotonic() - started, 2))
-    # Débit ce Pi -> l'autre (ÉCHOS bourrés, petites réponses)
-    kilo = int(args.get("ko", 32 if conn.transport == "Bluetooth" else 128))
+    # Débit ce Pi -> l'autre (ÉCHOS bourrés, petites réponses) : par la voie
+    # ordinaire, comme un fichier, et au plus `fenetre` en route (sinon la
+    # mesure remplissait la voie prioritaire et faisait attendre le pont ;
+    # diagnostic du 16/12)
+    ble_link = conn.transport == "Bluetooth"
+    kilo = int(args.get("ko", 32 if ble_link else 128))
     pad = 1000
+    window = int(args.get("fenetre", 8 if ble_link else 32))
+    total = max(1, kilo * 1024 // (pad + 5))
     start = time.monotonic()
-    burst = [conn.send_echo(pad=pad) for _ in range(max(1, kilo * 1024 // (pad + 5)))]
-    back = _wait_echoes(d, conn, burst, 20.0)
+    end = start + 30.0
+    burst, back, sent_at = [], {}, {}
+    lost_after = 5.0                        # sans retour depuis 5 s : perdu, sa place se libère
+
+    def in_flight(now):
+        return sum(1 for seq in burst if seq not in back and now - sent_at[seq] < lost_after)
+    while time.monotonic() < end and len(back) < total:
+        now = time.monotonic()
+        if len(burst) == total and in_flight(now) == 0:
+            break                           # tout est revenu ou perdu
+        while len(burst) < total and in_flight(now) < window:
+            seq = conn.send_echo(pad=pad, bulk=True)
+            burst.append(seq)
+            sent_at[seq] = now
+        d.pump()
+        wanted = set(burst)
+        for seq, ms in list(conn.rtts):
+            if seq in wanted:
+                back[seq] = ms
+        time.sleep(0.002)
     elapsed = time.monotonic() - start
     if back:
         info.update(debit_ko_s=round(len(back) * (pad + 5) / 1024 / elapsed, 1), debit_envoye_ko=kilo,
-                    debit_pertes_pct=round(100 * (len(burst) - len(back)) / len(burst), 1))
+                    debit_pertes_pct=round(100 * (total - len(back)) / total, 1), debit_fenetre=window)
     # Reconnexion après une coupure volontaire
     if str(args.get("coupure", "")).lower() in ("1", "oui", "true"):
         name = conn.name
