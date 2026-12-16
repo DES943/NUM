@@ -538,3 +538,19 @@ def test_test_tone_plays_and_reports(tmp_path):
     sent = _ask(session, service, bytes([ws.REQ_AUDIO_TEST]), lambda m: m[0] == ws.REP_RESULT)
     assert [m for m in sent if m[0] == ws.REP_RESULT][-1][2] == ws.RESULT_OK
     assert audio.play_test_tone(speaker=_SilentSpeaker(), timeout_s=0.2).startswith(audio.CALIBRATION_NO_SOUND)
+
+
+def test_blocked_headset_is_never_reported_connected(tmp_path):
+    """Diagnostic du 16/12 (output/diag-20261216/mesures/redemarrage-A-3/journal-A.txt:95-100) :
+    AirPods bloqués (bluetoothctl block) ; à chaque redémarrage de A, ils
+    ouvrent un lien radio quelques secondes (« Connected: yes ») et A
+    annonçait « Casque connecté ». Un appareil bloqué n'est jamais le casque."""
+    blocked = INFO.replace("Connected: no", "Connected: yes").replace("Trusted: yes", "Trusted: yes\n\tBlocked: yes")
+    info = audio.parse_info(blocked)
+    assert info["blocked"] and info["connected"]
+    system = audio.SystemAudio.__new__(audio.SystemAudio)
+    system.store = type("Store", (), {"headsets": {"F4:AF:E7:01:02:03": {"nom": "AirPods de Martin"}}})()
+    system.info = lambda address: audio.parse_info(blocked)
+    assert system.connected() is None
+    system.info = lambda address: audio.parse_info(INFO.replace("Connected: no", "Connected: yes"))
+    assert system.connected() == ("F4:AF:E7:01:02:03", "AirPods de Martin")

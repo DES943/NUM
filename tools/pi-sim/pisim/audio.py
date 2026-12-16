@@ -79,7 +79,7 @@ def parse_devices(text: str) -> list:
 def parse_info(text: str) -> dict:
     """Sortie de « bluetoothctl info ADRESSE » -> dict (name, paired,
     trusted, connected, icon, class, uuids, rssi)."""
-    info = {"uuids": [], "paired": False, "trusted": False, "connected": False}
+    info = {"uuids": [], "paired": False, "trusted": False, "connected": False, "blocked": False}
     for line in text.splitlines():
         line = line.strip()
         if ":" not in line:
@@ -88,7 +88,7 @@ def parse_info(text: str) -> dict:
         key, value = key.strip().lower(), value.strip()
         if key in ("name", "alias") and "name" not in info:
             info["name"] = value
-        elif key in ("paired", "trusted", "connected"):
+        elif key in ("paired", "trusted", "connected", "blocked"):
             info[key] = value.lower().startswith("yes")
         elif key == "icon":
             info["icon"] = value
@@ -461,7 +461,9 @@ class SystemAudio:
         """(adresse, nom) du casque connecté, ou None."""
         for address in list(self.store.headsets) or []:
             info = self.info(address)
-            if info["connected"]:
+            # Bloqué (bluetoothctl block) : il peut ouvrir un lien radio
+            # quelques secondes, jamais un casque utilisable (16/12)
+            if info["connected"] and not info.get("blocked"):
                 return address, info.get("name") or self.store.headsets[address].get("nom", address)
         return None
 
