@@ -32,6 +32,8 @@ void disable();
 
 void invalidateDCache();
 void cleanDCache();
+// NUM (DFU) : écrit les lignes modifiées, puis oublie tout le cache de données
+void cleanInvalidateDCache();
 void enableDCache();
 void disableDCache();
 

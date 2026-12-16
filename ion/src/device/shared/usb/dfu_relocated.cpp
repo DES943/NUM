@@ -1,4 +1,5 @@
 #include <ion.h>
+#include <stdint.h>
 #include <ion/usb.h>
 #include <string.h>
 #include <assert.h>
@@ -83,6 +84,17 @@ void DFU(bool exitWithKeyboard, void * data) {
 
   /* 6- That's all. The DFU bootloader on the stack is now dead code that will
    * be overwritten when the stack grows. */
+}
+
+bool takeUpdateBootFlag() {
+#if NUM_DFU_SLOT_A_ONLY
+  volatile uint32_t * flag = reinterpret_cast<volatile uint32_t *>(k_updateBootFlagAddress);
+  bool set = *flag == k_updateBootFlagMagic;
+  *flag = 0;
+  return set;
+#else
+  return false;
+#endif
 }
 
 }

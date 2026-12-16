@@ -4,6 +4,7 @@
 #include <escher.h>
 #include "labo_view.h"
 #include "logic.h"
+#include "update.h"
 #include <apps/shared/link/session.h>
 
 namespace Labo {
@@ -34,6 +35,16 @@ private:
   bool handleNoticesEvent(Ion::Events::Event event);
   void updateLink();
   void openNotice(int index);
+  // Mise à jour de NUM par le module (update.h, port 25)
+  bool handleUpdateEvent(Ion::Events::Event event);
+  void openUpdate();
+  void receiveUpdate(const uint8_t * payload, size_t length);
+  void sendUpdate(const uint8_t * payload, size_t length);
+  void sendState();
+  /* Passage en DFU demandé par le module. Jamais depuis la minuterie : le
+   * changement d'app détruit ce contrôleur. Vrai : ne plus toucher à this. */
+  bool enterDfuIfRequested();
+  static bool SlotBExamActive();
 
   Screen m_screen;
   CodePad m_pad;
@@ -42,7 +53,10 @@ private:
   Lockout * m_lockout;
   Menu * m_menu;
   LaboView m_view;
+  Update::Model m_update;
   bool m_revealing;
+  bool m_dfuRequested;
+  bool m_listAsked;     // LISTE envoyée (elle attend que la session soit établie)
 };
 
 }

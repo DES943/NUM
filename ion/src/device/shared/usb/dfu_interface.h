@@ -16,7 +16,7 @@ namespace USB {
 class DFUInterface : public Interface {
 
 public:
-  DFUInterface(Device * device, Endpoint0 * ep0, uint8_t bInterfaceAlternateSetting) :
+  DFUInterface(Device * device, Endpoint0 * ep0, uint8_t bInterfaceAlternateSetting, uint32_t expectedSize = 0) :
     Interface(ep0),
     m_device(device),
     m_status(Status::OK),
@@ -28,9 +28,19 @@ public:
     m_largeBufferLength(0),
     m_writeAddress(0),
     m_bInterfaceAlternateSetting(bInterfaceAlternateSetting),
-    m_isErasingAndWriting(false)
+    m_isErasingAndWriting(false),
+    m_flashChanged(false),
+    m_expectedSize(expectedSize),
+    m_written(0),
+    m_verified(0),
+    m_drawnWritten(0),
+    m_drawnVerified(0)
   {
   }
+  /* NUM : taille de l'image annoncée par le module (0 : flash à la main,
+   * sans barre de progression). */
+  uint32_t expectedSize() const { return m_expectedSize; }
+  void drawProgressTrack();
   uint32_t addressPointer() const { return m_addressPointer; }
   void wholeDataReceivedCallback(SetupPacket * request, uint8_t * transferBuffer, uint16_t * transferBufferLength) override;
   void wholeDataSentCallback(SetupPacket * request, uint8_t * transferBuffer, uint16_t * transferBufferLength) override;
@@ -159,6 +169,12 @@ private:
    * software download, the calculator resets, which unlocks the "exit on
    * pressing back". */
   void willErase() { m_isErasingAndWriting = true; }
+  // NUM : barre de progression (écriture, puis relecture par le module)
+  void drawProgress();
+  constexpr static int k_progressX = 40;
+  constexpr static int k_progressY = 212;
+  constexpr static int k_progressWidth = 240;
+  constexpr static int k_progressHeight = 8;
 
   Device * m_device;
   Status m_status;
@@ -171,6 +187,12 @@ private:
   uint32_t m_writeAddress;
   uint8_t m_bInterfaceAlternateSetting;
   bool m_isErasingAndWriting;
+  bool m_flashChanged;   // la flash a changé depuis la dernière lecture
+  uint32_t m_expectedSize;
+  uint32_t m_written;
+  uint32_t m_verified;
+  int m_drawnWritten;
+  int m_drawnVerified;
 };
 
 }

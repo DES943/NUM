@@ -15,6 +15,23 @@ static constexpr I18n::Message sUSBConnectedMessages[] = {
   I18n::Message::ConnectedMessage6
 };
 
+static constexpr I18n::Message sModuleUpdateMessages[] = {
+  I18n::Message::ModuleUpdateTitle,
+  I18n::Message::ModuleUpdate1,
+  I18n::Message::ModuleUpdate2,
+  I18n::Message::ModuleUpdate3,
+  I18n::Message::BlankMessage,
+  I18n::Message::ModuleUpdate4,
+  I18n::Message::ModuleUpdate5,
+  I18n::Message::ModuleUpdate6
+};
+
+static bool sModuleUpdate;   // .bss, sans constructeur
+
+void SetModuleUpdate(bool moduleUpdate) {
+  sModuleUpdate = moduleUpdate;
+}
+
 static constexpr KDColor sUSBConnectedFGColors[] = {
   Palette::PrimaryText,
   Palette::PrimaryText,
@@ -39,7 +56,7 @@ USBConnectedController::ContentView::ContentView() {
     m_messageTextViews[i].setAlignment(0.5f, 0.5f);
     m_messageTextViews[i].setTextColor(sUSBConnectedFGColors[i]);
     m_messageTextViews[i].setBackgroundColor(Palette::BackgroundHard);
-    m_messageTextViews[i].setText(I18n::translate(sUSBConnectedMessages[i]));
+    m_messageTextViews[i].setText(I18n::translate(sModuleUpdate ? sModuleUpdateMessages[i] : sUSBConnectedMessages[i]));
   }
 }
 

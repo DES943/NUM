@@ -1,5 +1,9 @@
 # USB code
 
+# NUM : dans un slot (MODEL=bootloader), le DFU n'écrit que dans le slot A et
+# relance NUM à chaud à la fin (dfu_guard.h, docs/demarrage.md)
+SFLAGS += -DNUM_DFU_SLOT_A_ONLY=$(if $(filter bootloader,$(MODEL)),1,0)
+
 ion_device_usb_src += $(addprefix ion/src/device/shared/usb/, \
   calculator.cpp \
   dfu_interface.cpp\

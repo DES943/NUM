@@ -23,7 +23,11 @@ public:
   void poll();
   bool isSoftDisconnected() const;
   void detach();
-  void leave(uint32_t leaveAddress);
+  /* NUM (slot A) : leaveAddress = début du slot et en-tête valide : le
+   * nouveau NUM démarre tout de suite, sans le bootloader ; sinon reset
+   * (menu du bootloader). afterFlash : laissé en RAM pour le nouveau
+   * NUM (Ion::USB::takeUpdateBootFlag). */
+  void leave(uint32_t leaveAddress, bool afterFlash = false);
   bool resetOnDisconnect() { return m_resetOnDisconnect; }
   void setResetOnDisconnect(bool reset) { m_resetOnDisconnect = reset; }
 protected:

@@ -133,9 +133,11 @@ QUIZ_CASE(labo_menu_tabs) {
   quiz_assert(menu.selected() == Entry::Diagnostic);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Notices);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Testbench);
+  quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Update);
+  quiz_assert(NeedsModule(Entry::Update));    // c'est le module qui écrit
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Flash);
   quiz_assert(menu.moveRow(1) && menu.selected() == Entry::Hide);
-  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Tools)) == 5);
+  quiz_assert(Menu::NumberOfEntries(static_cast<int>(Tab::Tools)) == 6);
   menu.nextTab(1);
   quiz_assert(menu.tab() == static_cast<int>(Tab::Link));
   menu.nextTab(-1);

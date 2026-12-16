@@ -37,7 +37,9 @@ public:
   // NUM : le Labo (HomeVisibility::LaboEntry), nullptr s'il n'est pas compilé
   App::Snapshot * laboAppSnapshot();
   // Labo > Flash : mode mise à jour (DFU) à la demande ; faux si impossible
-  bool enterFlashMode();
+  /* expectedSize non nul : mise à jour pilotée par le module (taille de
+   * l'image, pour la barre de progression du mode DFU) */
+  bool enterFlashMode(uint32_t expectedSize = 0);
   /* NUM : ouvre l'app de la dernière notification (Maj + OK dans le Labo
    * et ses apps) ; faux s'il n'y en a pas */
   bool openLastNotice() { return openNotice(0); }

@@ -359,6 +359,9 @@ class Server:
         self.thumbnails = thumbnails if thumbnails is not None else Thumbnails(log=log)
         self._outbox = queue.Queue()    # messages prêts dans un fil (miniatures) -> boucle de service
         self._pending = deque()
+        # Mise à jour de NUM par le module (Labo > Outils > Mise à jour, num flash)
+        from .maj import UpdateService
+        self.update = UpdateService(session, log)
 
     def _pong_opponent(self):
         remote = getattr(self.session, "remote_hello", None)
@@ -373,6 +376,7 @@ class Server:
         # Sans lire les messages reçus : ils restent dans la file
         self.link.poll()
         self.session.tick()
+        self.update.service()
 
     def _send(self, data: bytes, timeout=3.0) -> bool:
         end = time.monotonic() + timeout
@@ -580,6 +584,7 @@ class Server:
 def run_library(link, session, log, library: Library, delta=False, fps=30, cache=None, precalc=None) -> int:
     """Sert la bibliothèque, calculatrice après calculatrice, jusqu'à Ctrl+C."""
     server = Server(link, session, library, log, delta, fps, cache, precalc)
+    server.update.listen()          # num flash : demandes par /run/num-link/maj.sock
     try:
         while True:
             video.wait_connected(link, session, log, timeout=None)
@@ -594,6 +599,7 @@ def run_library(link, session, log, library: Library, delta=False, fps=30, cache
         pass
     if precalc is not None:
         precalc.stop()
+    server.update.close()
     server.cache.close()
     log("bibliothèque arrêtée")
     return 0

@@ -20,6 +20,13 @@ void Deactivate();
 void RequestMenuOnNextOpen();
 bool TakeMenuRequest();
 
+/* NUM vient de redémarrer après un flash lancé depuis le Labo
+ * (Ion::USB::takeUpdateBootFlag) : le Labo se rouvre sur « Mise à jour
+ * terminée », sans le code, et sa liaison laisse le module vérifier la
+ * version. Le conteneur le demande, le Labo le consomme. */
+void RequestUpdateDone();
+bool TakeUpdateDone();
+
 /* Code du Labo accepté pour cette ouverture : la barre du haut ne montre
  * les icônes du module et les notifications qu'après (rien sur l'écran du
  * code, par discrétion). Posé par le Labo, lu par le conteneur. */

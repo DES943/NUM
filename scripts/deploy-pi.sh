@@ -26,6 +26,12 @@
 #                     dans le dossier personnel)
 #   --essai DOSSIER   ne se connecte pas : décompresse ici, dans DOSSIER, ce
 #                     qui partirait sur le Pi (pour vérifier la liste)
+#   --flash           après la mise à jour du Pi : envoie
+#                     builds/device/slotA/epsilon.A.bin dans ~/NUM-firmware/
+#                     du Pi et lance « num flash » (slot A de la calculatrice
+#                     seulement ; Labo ouvert sur la calculatrice, sinon la
+#                     commande dit quoi faire). Refusé si l'image ne vient
+#                     pas d'un commit de upsilon-dev. Voir docs/pi.md §12.
 #   -- …              options passées à install-pi.sh (--demarrage-rapide,
 #                     --garder-nom-hote, --selftest…)
 #   --installer, --incremental : anciens noms, acceptés (c'est le défaut)
@@ -50,6 +56,7 @@ INCREMENTAL=1
 RESTART_ONLY=0
 DEST="NUM/tools/pi-sim"
 TRIAL=""
+FLASH=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --installer|--incremental) shift ;;
@@ -58,6 +65,7 @@ while [ $# -gt 0 ]; do
         --complet) INCREMENTAL=0; shift ;;
         --dossier) DEST=$2; shift 2 ;;
         --essai) TRIAL=$2; shift 2 ;;
+        --flash) FLASH=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
         -*) echo "option inconnue : $1" >&2; usage >&2; exit 2 ;;
@@ -253,6 +261,32 @@ install_remote() {
     fi
 }
 
+# --flash : l'image du slot A part dans ~/NUM-firmware/ du Pi, puis « num
+# flash » l'écrit (adresse fixe 0x90000000, relecture, redémarrage, version
+# vérifiée). Seules les images construites depuis upsilon-dev partent : le
+# commit inscrit dans l'image (en-tête, +0x14) doit être dans son historique.
+IMAGE="$ROOT/builds/device/slotA/epsilon.A.bin"
+check_image() {
+    [ "$FLASH" = 1 ] || return 0
+    [ -f "$IMAGE" ] || { echo "--flash : image absente ($IMAGE) ; ./scripts/build-device.sh d'abord" >&2; exit 1; }
+    IMAGE_COMMIT=$(dd if="$IMAGE" bs=1 skip=20 count=8 2>/dev/null | tr -cd '0-9a-f')
+    [ -n "$IMAGE_COMMIT" ] || { echo "--flash : pas de commit dans l'en-tête de l'image" >&2; exit 1; }
+    if ! git -C "$ROOT" merge-base --is-ancestor "$IMAGE_COMMIT" upsilon-dev 2>/dev/null; then
+        echo "--flash refusé : l'image vient du commit $IMAGE_COMMIT, qui n'est pas dans upsilon-dev." >&2
+        exit 1
+    fi
+}
+flash_remote() {
+    [ "$FLASH" = 1 ] || return 0
+    name="epsilon.A-$IMAGE_COMMIT.bin"
+    echo "image du slot A ($IMAGE_COMMIT, $(($(wc -c < "$IMAGE") / 1024)) Ko) vers $next_target:NUM-firmware/$name"
+    # Écrite sous un nom provisoire : le Labo ne liste jamais une image à moitié copiée
+    # (le nom ne contient que des chiffres hexadécimaux : pas de guillemets à protéger)
+    ssh_pi "$next_target" "mkdir -p \"\$HOME/NUM-firmware\" && cat > \"\$HOME/NUM-firmware/.envoi.part\" && mv \"\$HOME/NUM-firmware/.envoi.part\" \"\$HOME/NUM-firmware/$name\"" < "$IMAGE"
+    ssh_pi -t "$next_target" "num flash $name --oui"
+}
+check_image
+
 next_target=$TARGET
 if [ "$INCREMENTAL" = 1 ]; then
     command -v rsync >/dev/null || { echo "Installer rsync sur l'ordinateur." >&2; exit 1; }
@@ -310,6 +344,9 @@ if [ "$INCREMENTAL" = 1 ]; then
             ;;
     esac
     remember "$next_target"
+    # Le Pi peut venir de changer de nom : même connexion SSH (-S), même cible
+    next_target=$TARGET
+    flash_remote
     exit 0
 fi
 
@@ -326,3 +363,5 @@ else
     echo "copie seule : pour installer ou mettre à jour le service, relancer sans --copie-seule"
 fi
 remember "$next_target"
+next_target=$TARGET
+flash_remote

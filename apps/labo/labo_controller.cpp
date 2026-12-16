@@ -1,5 +1,6 @@
 #include "labo_controller.h"
 #include "labo_code.h"
+#include "exam_probe.h"
 #include <apps/shared/link/module_info.h>
 #include <apps/shared/link/presence.h>
 #include <apps/shared/link/notifications.h>
@@ -12,6 +13,9 @@
 #include <ion.h>
 #include <ion/usb.h>
 #include <string.h>
+#if !NUM_LINK_USB
+#include <stdlib.h>
+#endif
 
 namespace Labo {
 
@@ -35,9 +39,21 @@ LaboController::LaboController(Responder * parentResponder, Link::Session * sess
   m_lockout(lockout),
   m_menu(menu),
   m_view(&m_screen),
-  m_revealing(false)
+  m_update(),
+  m_revealing(false),
+  m_dfuRequested(false),
+  m_listAsked(false)
 {
   m_screen.mode = openMenu ? HomeMode() : Screen::Mode::Code;
+  m_screen.update = &m_update;
+  m_screen.installedVersion = NUM_VERSION;
+  m_screen.installedPatch = Ion::patchLevel();
+  if (TakeUpdateDone()) {
+    // NUM vient de redémarrer après un flash lancé d'ici : pas de code
+    m_update.startDone();
+    m_screen.mode = Screen::Mode::Update;
+    SetUnlocked(true);
+  }
   m_screen.noModuleRow = 0;
   m_screen.phase = 0;
   m_screen.noticeRow = 0;
@@ -80,6 +96,7 @@ bool LaboController::handleEvent(Ion::Events::Event event) {
   m_screen.now = Ion::Timing::millis();
   if (event == Ion::Events::LinkData) {
     updateLink();
+    enterDfuIfRequested();       // peut fermer le Labo : rien après
     return true;
   }
   switch (m_screen.mode) {
@@ -103,6 +120,8 @@ bool LaboController::handleEvent(Ion::Events::Event event) {
       return handleNoModuleEvent(event);
     case Screen::Mode::Notices:
       return handleNoticesEvent(event);
+    case Screen::Mode::Update:
+      return handleUpdateEvent(event);
     case Screen::Mode::FlashCable:
       /* Câble branché : événement USBPlug (pas la minuterie, dont la boucle
        * suivrait encore ce contrôleur détruit par le changement d'app) */
@@ -228,17 +247,30 @@ void LaboController::openNotice(int index) {
 }
 
 /* Liaison du menu : seulement avec le câble (sans lui, rien à attendre).
- * Les messages du canal 2 ne sont pas pour le menu : jetés ; MODULE et
- * NOTIFY sont traités par la session elle-même. */
+ * Seuls les messages du service « Mise à jour » (port 25) sont pour le
+ * Labo ; les autres sont jetés. MODULE et NOTIFY sont traités par la
+ * session elle-même. */
 void LaboController::updateLink() {
   if (m_screen.mode == Screen::Mode::FlashCable || m_screen.mode == Screen::Mode::Code || !Link::CablePlugged()) {
     return;
   }
   m_session->update(m_screen.now);
+  if (m_screen.mode == Screen::Mode::Update && m_update.step() == Update::Step::Listing
+      && !m_listAsked && m_session->isConnected()) {
+    /* Le Labo vient peut-être d'être ouvert : la LISTE part quand la session
+     * est établie, et le délai de réponse compte à partir de là */
+    uint8_t payload[4];
+    sendUpdate(payload, Update::Model::EncodeList(payload, sizeof(payload)));
+    m_update.startListing(m_screen.now);
+    m_listAsked = true;
+  }
   uint8_t port;
-  uint8_t buffer[64];
+  uint8_t buffer[Update::k_maxPayload];
   size_t length;
   while (m_session->receiveNormal(&port, buffer, sizeof(buffer), &length)) {
+    if (port == Update::k_port) {
+      receiveUpdate(buffer, length < sizeof(buffer) ? length : sizeof(buffer));
+    }
   }
   if (m_screen.mode == Screen::Mode::Notices && Link::NoticeSerial() != m_noticeSerial) {
     m_noticeSerial = Link::NoticeSerial();
@@ -321,6 +353,9 @@ void LaboController::open(Entry entry) {
       m_noticeSerial = Link::NoticeSerial();
       setMode(Screen::Mode::Notices);
       return;
+    case Entry::Update:
+      openUpdate();
+      return;
     case Entry::Flash:
       /* Câble branché : mode mise à jour tout de suite (le conteneur ferme le
        * Labo, ce contrôleur n'existe plus au retour). Sinon, on attend le
@@ -339,6 +374,157 @@ void LaboController::open(Entry entry) {
   if (snapshot != nullptr) {
     AppsContainer::sharedAppsContainer()->switchTo(snapshot);
   }
+}
+
+/* ---------- Mise à jour de NUM par le module ---------- */
+
+/* Mode examen d'Epsilon dans le slot B, lu comme le bootloader le lit
+ * (exam_probe.h). Tant qu'il est actif, le bootloader démarre le slot B sans
+ * menu : NUM ne tourne normalement pas, mais on ne met rien à jour dans ce
+ * cas. Simulateur : NUM_EXAMEN_B=1 pour voir le refus. */
+bool LaboController::SlotBExamActive() {
+#if NUM_LINK_USB
+  return ExamProbe::SlotExamMode(reinterpret_cast<const uint8_t *>(0x90400000)) != 0;
+#else
+  const char * forced = getenv("NUM_EXAMEN_B");
+  return forced != nullptr && forced[0] == '1';
+#endif
+}
+
+void LaboController::sendUpdate(const uint8_t * payload, size_t length) {
+  if (length > 0) {
+    m_session->sendNormal(Update::k_port, payload, length);
+  }
+}
+
+void LaboController::sendState() {
+  uint8_t flags = (SlotBExamActive() ? Update::k_stateExam : 0)
+                | (m_update.step() == Update::Step::Done ? Update::k_stateAfterUpdate : 0);
+  uint8_t payload[48];
+  sendUpdate(payload, Update::Model::EncodeState(payload, sizeof(payload), flags, NUM_VERSION, Ion::patchLevel()));
+}
+
+void LaboController::openUpdate() {
+  if (SlotBExamActive()) {
+    m_update.fail(Update::Problem::Exam);
+  } else {
+    m_update.startListing(m_screen.now);
+    m_listAsked = false;         // envoyée par updateLink, session établie
+  }
+  setMode(Screen::Mode::Update);
+}
+
+void LaboController::receiveUpdate(const uint8_t * payload, size_t length) {
+  if (length == 0) {
+    return;
+  }
+  if (payload[0] == static_cast<uint8_t>(Update::Command::StateRequest)) {
+    sendState();
+    return;
+  }
+  switch (m_update.receive(payload, length, m_screen.now)) {
+    case Update::Event::EnterDfu:
+      m_dfuRequested = true;     // fait dans handleEvent (enterDfuIfRequested)
+      break;
+    case Update::Event::Redraw:
+      if (m_screen.mode == Screen::Mode::Update) {
+        m_view.reloadUpdate();
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+bool LaboController::enterDfuIfRequested() {
+  if (!m_dfuRequested) {
+    return false;
+  }
+  m_dfuRequested = false;
+  uint8_t payload[4];
+  if (SlotBExamActive()) {
+    sendUpdate(payload, Update::Model::EncodeReady(payload, sizeof(payload), Update::ReadyCode::ExamMode));
+    m_update.fail(Update::Problem::Exam);
+    setMode(Screen::Mode::Update);
+    return false;
+  }
+  sendUpdate(payload, Update::Model::EncodeReady(payload, sizeof(payload), Update::ReadyCode::EnteringDfu));
+  // PRÊT doit être confirmé avant la coupure : le Pi attend alors le DFU
+  uint64_t start = Ion::Timing::millis();
+  uint64_t now = start;
+  while (m_session->isConnected() && m_session->normalPending() && now - start < 300) {
+    m_session->update(now);
+    now = Ion::Timing::millis();
+  }
+  uint32_t size = m_update.flashSize();
+  m_session->close();
+  Ion::USB::Link::stop();
+  /* Le conteneur ferme le Labo : ce contrôleur n'existe plus au retour (qui
+   * n'a lieu que si le flash n'a pas commencé : Retour, câble retiré). */
+  AppsContainer::sharedAppsContainer()->enterFlashMode(size);
+  return true;
+}
+
+bool LaboController::handleUpdateEvent(Ion::Events::Event event) {
+  bool ok = event == Ion::Events::OK || event == Ion::Events::EXE;
+  switch (m_update.step()) {
+    case Update::Step::List:
+      if (event == Ion::Events::Up || event == Ion::Events::Down) {
+        if (m_update.move(event == Ion::Events::Down ? 1 : -1)) {
+          m_view.reloadUpdate();
+        }
+        return true;
+      }
+      if (ok) {
+        if (m_update.choose()) {
+          m_view.reloadUpdate();
+        }
+        return true;
+      }
+      break;
+    case Update::Step::Confirm:
+      if (ok) {
+        if (SlotBExamActive()) {
+          m_update.fail(Update::Problem::Exam);
+        } else {
+          uint8_t payload[Update::k_nameSize + 2];
+          sendUpdate(payload, Update::Model::EncodeInstall(payload, sizeof(payload), m_update.selectedImage()->name));
+          m_update.start(m_screen.now);
+        }
+        m_view.reloadUpdate();
+        return true;
+      }
+      if (event == Ion::Events::Back) {
+        m_update.cancel();
+        m_view.reloadUpdate();
+        return true;
+      }
+      break;
+    case Update::Step::Starting:
+      // Le Pi vérifie l'image : Retour attend sa réponse (ou le délai)
+      if (event == Ion::Events::Back) {
+        return true;
+      }
+      break;
+    case Update::Step::Failed:
+    case Update::Step::Done:
+      if (ok) {
+        setMode(HomeMode());
+        return true;
+      }
+      break;
+    default:
+      break;
+  }
+  if (event == Ion::Events::Back) {
+    setMode(HomeMode());
+    return true;
+  }
+  if (event == Ion::Events::USBPlug && !Link::CablePlugged() && m_update.step() != Update::Step::Done) {
+    setMode(Screen::Mode::NoModule);
+    return true;
+  }
+  return false;
 }
 
 void LaboController::updateLock(bool redraw) {
@@ -447,6 +633,10 @@ bool LaboController::fire() {
     updateLock(true);
   } else if (m_screen.mode == Screen::Mode::Diagnostic) {
     updateDiagnostic(true);
+  } else if (m_screen.mode == Screen::Mode::Update) {
+    if (m_update.tick(m_screen.now) == Update::Event::Redraw) {
+      m_view.reloadUpdate();
+    }
   } else if (m_screen.mode == Screen::Mode::NoModule) {
     if (Link::CablePlugged()) {
       setMode(Screen::Mode::Menu);   // filet si USBPlug a été manqué

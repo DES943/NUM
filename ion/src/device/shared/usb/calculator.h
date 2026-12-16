@@ -26,11 +26,11 @@ namespace USB {
 
 class Calculator : public Device {
 public:
-  static void PollAndReset(bool exitWithKeyboard)
+  static void PollAndReset(bool exitWithKeyboard, void * data)
     __attribute__((section(".dfu_entry_point"))) // Needed to pinpoint this symbol in the linker script
     __attribute__((used)) // Make sure this symbol is not discarded at link time
     ; // Return true if reset is needed
-  Calculator(const char * serialNumber) :
+  Calculator(const char * serialNumber, uint32_t expectedSize = 0) :
     Device(&m_dfuInterface),
     m_deviceDescriptor(
         0x0210, /* bcdUSB: USB Specification Number which the device complies
@@ -126,11 +126,13 @@ public:
       &m_interfaceStringDescriptor,    // Type = String, Index = 4
       &m_bosDescriptor                 // Type = BOS, Index = 0
     },
-    m_dfuInterface(this, &m_ep0, k_dfuInterfaceAlternateSetting)
+    m_dfuInterface(this, &m_ep0, k_dfuInterfaceAlternateSetting, expectedSize)
   {
   }
   uint32_t addressPointer() const { return m_dfuInterface.addressPointer(); }
   bool isErasingAndWriting() const { return m_dfuInterface.isErasingAndWriting(); }
+  // NUM : mise à jour pilotée par le module (taille annoncée)
+  void drawProgressTrack() { m_dfuInterface.drawProgressTrack(); }
 protected:
   Descriptor * descriptor(uint8_t type, uint8_t index) override;
   void setActiveConfiguration(uint8_t configurationIndex) override {
@@ -146,6 +148,9 @@ private:
   static constexpr uint8_t k_dfuInterfaceAlternateSetting = 0;
   static constexpr uint8_t k_webUSBVendorCode = 1;
   static constexpr uint8_t k_webUSBLandingPageIndex = 1;
+  // NUM : requête constructeur qui identifie ce DFU (calculator.cpp)
+  static constexpr uint8_t k_numVendorCode = 0x4E;
+  static constexpr uint16_t k_numVendorIndex = 0x4E55;
   static constexpr uint8_t k_microsoftOSVendorCode = 2;
 
   // WebUSB and MicrosoftOSDescriptor commands

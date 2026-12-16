@@ -5,6 +5,12 @@ Statut : **à faire**, **en cours** ou **fait**.
 
 ## En cours et à venir
 
+### Démarrage et mise à jour par le module (16 décembre 2026)
+- [x] Phase 1 : étude du démarrage (`docs/demarrage.md`).
+- [x] Phase 2, code : DFU de NUM limité au slot A et redémarrage à chaud du slot A ; `num flash` (`pisim/flash.py`) ; Labo > Outils > Mise à jour (port 25) ; `deploy-pi.sh --flash` ; `docs/pi.md` §12.
+- [ ] **Flash à la main, une fois**, de l'image qui contient la phase 2 (webDFU, Windows), puis essais sur le module A, puis B : `num flash`, menu Mise à jour, refus d'une mauvaise image, `num flash --etat --sauver-bootloader` (octets d'option).
+- [ ] Phase 3 : bootloader (reset = slot B, 4 + reset = menu), préparé dans la branche locale `bootloader-num`. **Attend un GO écrit** ; rien n'est écrit dans la flash interne avant.
+
 ### Retours du 15 décembre 2026 (lots 0 à 7)
 - [x] Lot 0 : Strates fusionné, Veillées intégré comme Strates.
 - [x] Lot 1 : son ouvert une fois par lecture, essais espacés ; vidéo sans son sur l'horloge système (« sans son ») ; .son.mka lu ; message de lecture clair ; nom + miniature.

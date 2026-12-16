@@ -1024,6 +1024,18 @@ def build_parser() -> argparse.ArgumentParser:
     testing.add_argument("--echos", type=int, default=None, help="lien : nombre d'échos de latence (30)")
     testing.add_argument("--ko", type=int, default=None, help="lien : Ko envoyés pour le débit (128, BLE 32)")
     testing.add_argument("--messages", type=int, default=None, help="lien : rafale de messages (100)")
+    flashing = sub.add_parser("flash", help="mettre NUM à jour : écrire une image dans le slot A de la calculatrice "
+                                            "(dfu-util, adresse fixe 0x90000000), relire, redémarrer, vérifier")
+    flashing.add_argument("image", nargs="?", help="image du slot A (epsilon.A.bin) ; un nom seul est cherché "
+                                                   "dans ~/NUM-firmware")
+    flashing.add_argument("--oui", action="store_true", help="ne pas demander de confirmation")
+    flashing.add_argument("--liste", action="store_true", help="lister les images de ~/NUM-firmware")
+    flashing.add_argument("--etat", action="store_true",
+                          help="calculatrice en mode mise à jour : slots, mode examen, octets d'option, empreinte "
+                               "du bootloader (lecture seule)")
+    flashing.add_argument("--sauver-bootloader", action="store_true",
+                          help="avec --etat : copie du bootloader (64 Ko) dans ~/NUM-firmware/sauvegardes")
+    flashing.add_argument("--depuis-labo", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
@@ -1229,6 +1241,19 @@ def _dispatch(args) -> int:
         if args.duree is not None:
             options["duree"] = args.duree
         return banc.command(args.quoi, {k: v for k, v in options.items() if v is not None}, args.json)
+    if args.command == "flash":
+        from . import flash
+        if args.liste:
+            return flash.show_images(print)
+        if args.etat or args.sauver_bootloader:
+            return flash.show_state(print, save_bootloader=args.sauver_bootloader)
+        if not args.image:
+            _log("quelle image ? pisim flash IMAGE (pisim flash --liste pour celles de ~/NUM-firmware)")
+            return 2
+        image = args.image
+        if not os.path.exists(image) and os.sep not in image and (flash.firmware_dir() / image).exists():
+            image = str(flash.firmware_dir() / image)
+        return flash.flash_image(image, print, assume_yes=args.oui, from_labo=args.depuis_labo)
     if args.command == "selftest":
         from . import selftest
         return selftest.run(_log, workers=args.workers, seconds=args.seconds, quick=args.rapide, source=args.video,

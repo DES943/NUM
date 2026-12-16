@@ -42,6 +42,18 @@ bool TakeMenuRequest() {
   return requested;
 }
 
+static bool s_updateDone;   // .bss, sans constructeur
+
+void RequestUpdateDone() {
+  s_updateDone = true;
+}
+
+bool TakeUpdateDone() {
+  bool requested = s_updateDone;
+  s_updateDone = false;
+  return requested;
+}
+
 static Visibility VisibilityOf(::App::Descriptor * descriptor) {
   switch (descriptor->homeVisibility()) {
     case ::App::Descriptor::HomeVisibility::LaboOnly:

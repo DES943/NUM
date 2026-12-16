@@ -622,3 +622,166 @@ calibrage, regarder l'écran, débrancher.
 Protocole : port 24 (ORDRE 0x01, RÉSULTAT 0x81 « clé=valeur;… », PRÉSENT
 0x82 ; capture sur le canal 1), `apps/testbench/orders.h` et
 `tools/pi-sim/pisim/banc.py`.
+
+## 12. Mise à jour de NUM : `num flash`
+
+Le module écrit lui-même une image de NUM dans le **slot A** de la
+calculatrice, la relit, relance NUM et vérifie sa version. Étude du
+démarrage, carte mémoire et raisons de chaque choix : `docs/demarrage.md`.
+
+### 12.1 En bref
+
+| Depuis | Commande |
+|---|---|
+| le Mac | `./scripts/build-device.sh`, puis `./scripts/deploy-pi.sh --flash` |
+| Windows | `tools\windows\deploy-pi.ps1 -Flash` (jamais lancé sous Windows à ce jour) |
+| le Pi (SSH) | `num flash epsilon.A-xxxxxxx.bin` |
+| la calculatrice | **Labo > Outils > Mise à jour** |
+
+`deploy-pi.sh --flash` met d'abord pi-sim à jour sur le Pi, puis envoie
+`builds/device/slotA/epsilon.A.bin` dans `~/NUM-firmware/` sous le nom
+`epsilon.A-COMMIT.bin` et lance `num flash … --oui`. Il refuse une image
+dont le commit (lu dans son en-tête) n'est pas dans `upsilon-dev`.
+
+### 12.2 Ce que fait `num flash IMAGE`
+
+`IMAGE` est un chemin, ou un nom cherché dans `~/NUM-firmware/`.
+
+1. **Image** : taille ≤ 4 Mo, mots magiques du slot, pile en RAM, point
+   d'entrée dans le slot A, en-tête « NUM x.y.z ». Un binpack, un
+   bootloader, une image du slot B ou un Upsilon ordinaire sont refusés.
+2. **Confirmation** (`--oui` pour s'en passer).
+3. **Mode mise à jour** : si le Labo est ouvert sur son menu, le module le
+   demande par la liaison (service « Mise à jour », port 25) et la
+   calculatrice y passe seule. Sinon la commande explique quoi faire et
+   attend 2 minutes : ouvrir le Labo, ou Labo > Outils > Flash, ou, si NUM
+   ne démarre plus, bouton reset puis **4** et **1** dans le menu du
+   bootloader.
+4. **Contrôles sur la calculatrice** (lectures DFU) : en-têtes des deux
+   slots, mode examen de chacun, lu comme le lit le bootloader. Mode examen
+   actif : refus, rien n'est écrit.
+5. **Écriture** par `dfu-util -d 0483:a291 -a 0 -s 0x90000000 -D IMAGE`. La
+   calculatrice affiche une barre de progression (orange : écriture ; verte :
+   relecture).
+6. **Relecture** complète du slot et comparaison octet par octet ; un
+   nouvel essai en cas d'écart, puis échec.
+7. **Redémarrage** : le DFU de NUM relance le slot A à chaud, sans passer par
+   le menu du bootloader, et NUM rouvre le Labo sur « Mise à jour
+   terminée ». Avec le DFU d'un NUM plus ancien ou celui du bootloader, la
+   commande fait un reset et affiche « Choisis le slot A sur la calculatrice
+   (touche 1), puis ouvre le Labo ».
+8. **Vérification** : le module attend 2 minutes que NUM réponde en USB et
+   compare sa version et son commit à ceux de l'image.
+
+Code de sortie : 0 version vérifiée ; 1 refus ou échec ; 3 image écrite et
+relue, mais version non vérifiée (NUM n'a pas répondu, ou le service
+num-link ne tourne pas).
+
+Autres formes :
+
+| Commande | Effet |
+|---|---|
+| `num flash --liste` | images de `~/NUM-firmware/` (version, commit, date, taille, ou la raison du refus) |
+| `num flash --etat` | lecture seule, calculatrice déjà en mode mise à jour (Labo > Outils > Flash) : slots, mode examen, `FLASH_OPTCR`/`OPTCR1`, empreinte du bootloader. Finir par Retour sur la calculatrice |
+| `num flash --etat --sauver-bootloader` | en plus, copie des 64 Ko du bootloader dans `~/NUM-firmware/sauvegardes/bootloader-DATE-SHA.bin` (+ `.sha256`) |
+
+### 12.3 Garde-fous
+
+Aucune option ne les lève.
+
+- **Adresse** : `0x90000000` est une constante de `pisim/flash.py`
+  (`SLOT_A`) ; `Dfu.write_slot_a` est le seul appel d'écriture et ne prend
+  pas d'adresse. La commande n'a pas d'option d'adresse.
+- **Côté calculatrice**, le DFU de NUM (`ion/src/device/shared/usb/`,
+  `dfu_guard.h`) refuse toute écriture et tout effacement hors de
+  `0x90000000`–`0x903FFFFF`, ainsi que l'effacement total : même un autre
+  outil (webDFU, `dfu-util` à la main) ne peut plus toucher au bootloader
+  ni au slot B par ce mode. Les verrous matériels posés par le bootloader
+  (flash interne, slot B) restent en place en plus.
+- **Avant** : taille et en-tête « NUM » de l'image ; mode examen.
+- **Après** : relecture et comparaison.
+- **Mode examen** : refus par le module (lecture DFU des deux slots) et par
+  le Labo (lecture directe du slot B, `apps/labo/exam_probe.h`) ; l'entrée
+  Mise à jour affiche alors « Mode examen actif dans le slot B ».
+- **Journal** : `~/NUM-firmware/journal.jsonl`, une ligne JSON au début et
+  une à la fin de chaque flash (date, image, taille, sha256, version,
+  commit, origine `commande` ou `labo`, slots avant, résultat, durée) ; un
+  refus d'image y est noté aussi. La sortie d'un flash lancé depuis le Labo
+  est dans `~/NUM-firmware/dernier-flash.log`.
+
+Quand NUM ne tourne pas et que le mode mise à jour vient du **bootloader**
+(reset, 4, 1), les deux slots sont déverrouillés par le bootloader : seule
+l'adresse fixe de `num flash` protège alors le slot B.
+
+### 12.4 Depuis la calculatrice : Labo > Outils > Mise à jour
+
+Le Labo demande au module la liste de `~/NUM-firmware/` (les 4 images les
+plus récentes : version et commit, fichier, date, taille ; une image refusée
+est grisée), montre la version installée, puis demande confirmation.
+OK : le module vérifie l'image, la calculatrice passe en mode mise à jour
+(écran « MISE À JOUR DE NUM », barre de progression), le module
+écrit, relit et relance NUM, qui s'ouvre sur « Mise à jour terminée », puis
+« Version vérifiée par le module ».
+
+L'entrée n'apparaît qu'avec le module branché. Elle refuse en mode examen,
+si le module ne répond pas (pi-sim trop ancien : « Mettez d'abord le module
+à jour »), si `dfu-util` manque sur le Pi, ou si l'image n'est pas un slot A
+de NUM. Captures : `docs/captures/labo-outils-maj.png`, `labo-maj-liste.png`,
+`labo-maj-confirmer.png`, `labo-maj-examen.png`, `labo-maj-terminee.png`,
+`labo-maj-module-muet.png`.
+
+Essais sans calculatrice : `PISIM_FLASH=simule PISIM_FIRMWARE_DIR=DOSSIER
+pisim library --link tcp` avec le simulateur (rien n'est écrit) ;
+`NUM_EXAMEN_B=1` et `NUM_MAJ_FAITE=1` sur le simulateur montrent le refus en
+mode examen et l'écran de fin.
+
+### 12.5 À savoir
+
+- Les scripts Python et les réglages de la calculatrice sont en RAM : une
+  mise à jour les efface, comme tout reset. Les sauvegarder avant
+  (`pisim ls py`, puis `pisim get NOM.py`).
+- Ne pas débrancher pendant l'écriture. Si cela arrive, la calculatrice
+  fait un reset : le slot A est incomplet, voir le secours ci-dessous.
+- Ne pas relancer num-link (ni `deploy-pi.sh` sans `--flash`) pendant une
+  mise à jour lancée depuis le Labo : le flash est un processus du service
+  et s'arrête avec lui. `num flash` lancé par SSH n'a pas cette limite.
+- `dfu-util`, le dossier `~/NUM-firmware/` et la règle udev de `0483:a291`
+  sont posés par `install-pi.sh` (donc par `deploy-pi.sh`).
+- La première fois, l'image qui apporte ces fonctions se flashe à la main
+  (webDFU depuis Windows) : un NUM plus ancien ne connaît pas le service
+  Mise à jour, et son DFU ne sait pas relancer le slot A.
+
+### 12.6 Secours
+
+**Le flash a échoué ou a été interrompu, la calculatrice affiche encore le
+mode mise à jour** : relancer la même commande `num flash`.
+
+**NUM ne démarre plus (écran figé ou noir après la mise à jour)** : le slot
+B et le bootloader sont intacts.
+
+1. Bouton **reset** (au dos) : le menu du bootloader s'affiche.
+2. Touche **4** (installation), puis **1** (mode flash des slots).
+3. Au choix : `num flash IMAGE` depuis le Pi, avec une image qui marchait
+   (les précédentes restent dans `~/NUM-firmware/`) ; ou, depuis Windows,
+   webDFU de TI-Planet dans Chrome ou Edge, `epsilon.A.bin` dans le **slot
+   A** uniquement.
+4. Reset, puis **1** pour démarrer NUM.
+
+Pour un examen, rien de tout cela n'est nécessaire : reset, puis **3**
+démarre Epsilon (slot B).
+
+**Le menu du bootloader lui-même ne s'affiche plus** (cas qui ne peut pas
+venir de `num flash`, qui n'écrit jamais la flash interne) : tenir **6**,
+appuyer sur **reset**, relâcher. La calculatrice démarre la ROM de ST
+(`0483:df11`, écran noir). Depuis Windows, dans Chrome ou Edge, ouvrir le
+webDFU de TI-Planet en mode récupération : il charge son outil en RAM, qui
+permet de réinstaller le bootloader Upsilon ; reflasher ensuite le slot A
+comme ci-dessus. Attention : **6 + reset ne permet pas, seul, d'écrire le
+slot A** ; la ROM de ST ne connaît que la flash interne
+(`docs/demarrage.md` §6). `num flash` le dit s'il trouve la calculatrice
+dans ce mode.
+
+Protocole : port 25, `docs/protocole.md` §8.9. Code : `pisim/flash.py`,
+`pisim/maj.py`, `apps/labo/update.h`, `apps/labo/exam_probe.h`,
+`ion/src/device/shared/usb/dfu_guard.h`. Tests : `tests/test_flash.py`,
+`apps/labo/test/update.cpp`, `ion/test/dfu_guard.cpp`.

@@ -1,5 +1,6 @@
 #include <ion.h>
 #include <ion/usb.h>
+#include <stdlib.h>
 
 namespace Ion {
 namespace USB {
@@ -16,6 +17,19 @@ void clearEnumerationInterrupt() {
 }
 
 void DFU(bool, void*) {
+}
+
+bool takeUpdateBootFlag() {
+#if defined(__APPLE__) || defined(__linux__)
+  // Captures du simulateur : écran « mise à jour terminée » du Labo
+  static bool taken = false;
+  const char * forced = getenv("NUM_MAJ_FAITE");
+  if (!taken && forced != nullptr && forced[0] == '1') {
+    taken = true;
+    return true;
+  }
+#endif
+  return false;
 }
 
 void enable() {

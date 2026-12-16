@@ -1,6 +1,7 @@
 #include "apps_container.h"
 #include "labo/session.h"
 #include "wireless/wireless_controller.h"
+#include "usb/usb_connected_controller.h"
 #include <apps/shared/link/module_info.h>
 #include <apps/shared/link/notifications.h>
 #include <apps/shared/link/presence.h>
@@ -512,6 +513,15 @@ void AppsContainer::run() {
      * switching to the first app, because the first app might create nodes on
      * the pool. */
     bool switched;
+    /* NUM : démarrage qui suit un flash lancé depuis le Labo (le code DFU a
+     * relancé le slot A sans passer par le bootloader). Le Labo, qui était
+     * ouvert et déverrouillé, se rouvre sur « Mise à jour terminée » : sa
+     * liaison laisse le module vérifier la nouvelle version. */
+    if (Ion::USB::takeUpdateBootFlag() && laboAppSnapshot() != nullptr) {
+      Labo::Activate();
+      Labo::RequestUpdateDone();
+      m_startAppSnapshot = laboAppSnapshot();
+    }
     if (m_startAppSnapshot != nullptr) {
       switched = switchTo(m_startAppSnapshot);
     } else {
@@ -627,20 +637,23 @@ void AppsContainer::setTemporaryFullScreen(bool on) {
   updateNumStatus();
 }
 
-bool AppsContainer::enterFlashMode() {
+bool AppsContainer::enterFlashMode(uint32_t expectedSize) {
   /* Labo > Outils > Flash : même écran et même mode DFU qu'au branchement
    * dans Upsilon, mais seulement à la demande. */
   if (!Ion::USB::isPlugged() || Ion::USB::Link::isActive()) {
     return false;
   }
   updateBatteryState();
+  USB::SetModuleUpdate(expectedSize != 0);
   if (!switchTo(usbConnectedAppSnapshot())) {
     return false;
   }
   window()->redraw(true);
   Ion::USB::enable();
-  // Bloque jusqu'à Retour, débranchement ou fin du flash
-  Ion::USB::DFU(true);
+  /* Bloque jusqu'à Retour, débranchement ou fin du flash. Après un flash
+   * réussi, on n'en revient pas : le nouveau NUM démarre (Device::leave). */
+  Ion::USB::UpdateInfo info = {expectedSize};
+  Ion::USB::DFU(true, expectedSize != 0 ? &info : nullptr);
 #if !NUM_USB_AUTO_DFU
   Ion::USB::disable();
 #endif

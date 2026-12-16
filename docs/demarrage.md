@@ -132,6 +132,36 @@ Constats sur le code actuel (`dfu_interface.cpp`, `stack/device.cpp`) :
 Le DFU du bootloader (menu 4 → 1) déverrouille toute la flash externe, les
 deux slots compris, et protège la flash interne par logiciel.
 
+### Depuis la phase 2
+
+Les constats ci-dessus décrivent le NUM d'avant (image `5692c7b` et
+antérieures). Le DFU de NUM construit pour le bootloader
+(`NUM_DFU_SLOT_A_ONLY`, `MODEL=bootloader`) est maintenant :
+
+- **filtré** : écriture et effacement seulement dans
+  `0x90000000`–`0x903FFFFF` (ou en RAM sous le code DFU), effacement total
+  refusé, erreur DFU sinon (`dfu_guard.h`, pur, testé dans
+  `ion/test/dfu_guard.cpp`). La lecture reste libre : c'est elle qui sert à
+  `num flash --etat` ;
+- **relancé à chaud** : `:leave` à `0x90000000` avec un slot A valide
+  (`BootableSlot`) fait ce que fait `Slot::boot()` du bootloader
+  (`Device::warmBootSlotA`) ; toute autre adresse, ou un slot A invalide,
+  donne un reset du cœur, donc le menu. Plus de saut dans le vide ;
+- **relu sans cache** : le cache de données est vidé avant une lecture qui
+  suit une écriture, sinon la relecture comparerait d'anciennes données ;
+- **bavard** : avec une taille annoncée par le module, il dessine la barre
+  de progression (écriture, puis relecture) ;
+- **reconnaissable** : requête de constructeur « NUMD »
+  (`docs/protocole.md` §8.9) ;
+- un câble retiré après le début d'une écriture donne un reset (menu), pas
+  un retour dans un NUM à moitié écrit.
+
+Après un flash, le code DFU laisse le mot `0x4E554D55` en `0x2003FFF8` (au
+sommet de la pile, que `start()` ne remet pas à zéro) ;
+`Ion::USB::takeUpdateBootFlag()` le lit et l'efface, et `AppsContainer`
+ouvre alors le Labo sur « Mise à jour terminée ». Le code DFU occupe 11 Ko
+au lieu de 9 en haut de la pile (`dfu.ld`).
+
 ## 4. Mode examen
 
 - NUM n'a plus de mode examen ; son tampon (`0x90001000`) reste à `FF`.
@@ -157,6 +187,10 @@ prévu par le bootloader, **(3)** seulement en le modifiant.
 | 4 | 4 + reset = menu | **(1)** aujourd'hui (tout reset donne le menu) ; **(3)** dès que l'objectif 2 est fait | faible, dans le même changement que 2 |
 | 5 | Flash du slot A depuis le Pi, puis redémarrage sur A | **(1)** | moyenne |
 | 6 | Menu « Mise à jour » dans le Labo | **(1)** | moyenne |
+
+État : les objectifs 1 (par 1a), 5 et 6 sont codés (phase 2, `docs/pi.md`
+§12) ; à essayer sur la calculatrice après un premier flash à la main de
+l'image qui les contient. Les objectifs 2 et 4 attendent un GO écrit.
 
 ### Objectif 1 — redémarrer sur le slot A sans menu
 
@@ -322,10 +356,11 @@ la modifie pas). Aucun code de NumBlocks (GPL-3) n'est repris.
 
 ## 8. Plan recommandé
 
-1. **Sans toucher au bootloader** (phase 2) : objectifs 5 et 6, et l'objectif
-   1 par redémarrage à chaud. Filtre d'adresse dans le DFU de NUM.
+1. **Sans toucher au bootloader** (phase 2, codée) : objectifs 5 et 6, et
+   l'objectif 1 par redémarrage à chaud. Filtre d'adresse dans le DFU de NUM.
    `num flash --etat` lit les octets d'option et sauvegarde le bootloader.
-2. **Mesurer** `OPTCR1` et `OPTCR` sur les deux calculatrices.
+2. **Mesurer** `OPTCR1` et `OPTCR` sur les deux calculatrices : Labo >
+   Outils > Flash, puis `num flash --etat --sauver-bootloader` sur le Pi.
 3. **Bootloader** (phase 3, sur GO écrit, seulement si le secours matériel est
    confirmé) : objectifs 2 et 4, et le vrai reset de l'objectif 1c. Préparé
    dans la branche locale `bootloader-num`, à partir des sources 1.1.4.

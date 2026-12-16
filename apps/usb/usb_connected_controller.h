@@ -5,6 +5,12 @@
 
 namespace USB {
 
+/* NUM : mise à jour pilotée par le module (Labo > Outils > Mise à jour, ou
+ * « num flash » sur le Pi). L'écran l'explique et laisse la place de la barre
+ * de progression, que le code DFU dessine lui-même sous le texte. Posé par
+ * AppsContainer::enterFlashMode avant d'ouvrir l'app. */
+void SetModuleUpdate(bool moduleUpdate);
+
 class USBConnectedController : public ViewController {
 public:
   USBConnectedController();

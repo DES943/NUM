@@ -13,6 +13,9 @@
 #   num redemarrer redémarre le service num-link
 #   num selftest   vérification complète (pisim selftest)
 #   num test       pilote l'app Banc de test (Labo > Outils) : liste, tout, bench…
+#   num flash IMAGE   met NUM à jour : écrit l'image dans le slot A de la
+#                  calculatrice (dfu-util), relit, redémarre, vérifie la version ;
+#                  --liste, --etat, --sauver-bootloader (docs/pi.md §12)
 #   num banc       banc vidéo sur les échantillons (calculatrice branchée,
 #                  service arrêté le temps du banc)
 #   num bluetooth [marche|arret]   Bluetooth (BLE) allumé ou éteint, tout de suite et au démarrage
@@ -89,6 +92,13 @@ Vérifications
   num version           version de pi-sim et de Python
   num demarrage         temps de démarrage (objectif : moins de 10 s)
   num lecture-seule     système en lecture seule : état (voir docs/pi.md)
+
+Mise à jour de NUM sur la calculatrice (slot A seulement ; docs/pi.md, section 12)
+  num flash IMAGE       écrit l'image (nom dans ~/NUM-firmware, ou chemin), la relit, redémarre NUM
+                        et vérifie sa version ; Labo ouvert sur la calculatrice (sinon la commande guide)
+  num flash --liste     images de ~/NUM-firmware
+  num flash --etat      calculatrice en mode mise à jour : slots, mode examen, octets d'option (lecture seule)
+  num flash --etat --sauver-bootloader   copie du bootloader dans ~/NUM-firmware/sauvegardes
 
 Réglages et mise à jour
   num reglages          options du service (/etc/default/num-link)
@@ -334,6 +344,7 @@ case "$command" in
     audio|casque) pisim audio "$@" ;;
     selftest) pisim selftest "$@" ;;
     test) pisim test "$@" ;;
+    flash) pisim flash "$@" ;;
     demarrage|démarrage|boot) demarrage ;;
     lecture-seule) lecture_seule ;;
     banc|bench)

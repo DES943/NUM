@@ -29,6 +29,7 @@ installée et le signale dans son résumé.
 .\deploy-pi.ps1 -Redemarrer           # copie, puis redémarre seulement num-link
 .\deploy-pi.ps1 -Essai C:\temp\essai  # ne se connecte pas : montre ce qui partirait
 .\deploy-pi.ps1 -Options --selftest   # options passées à install-pi.sh
+.\deploy-pi.ps1 -Flash                # puis envoie builds\device\slotA\epsilon.A.bin et lance « num flash »
 #>
 param(
     [string]$Pi = '',
@@ -36,7 +37,10 @@ param(
     [switch]$Redemarrer,
     [string]$Dossier = 'NUM/tools/pi-sim',
     [string]$Essai = '',
-    [string[]]$Options = @()
+    [string[]]$Options = @(),
+    # Après la mise à jour du Pi : l'image du slot A part dans ~/NUM-firmware/
+    # et « num flash » l'écrit (slot A seulement, docs/pi.md §12)
+    [switch]$Flash
 )
 
 . (Join-Path $PSScriptRoot 'commun.ps1')
@@ -44,6 +48,20 @@ param(
 Test-Outil tar
 if (-not (Test-Path (Join-Path $PiSim 'pisim\__main__.py'))) {
     throw "tools\pi-sim introuvable dans $NumRoot"
+}
+
+# -Flash : seules les images construites depuis upsilon-dev partent (le commit
+# inscrit dans l'en-tête de l'image, en +0x14, doit être dans son historique)
+$image = Join-Path $NumRoot 'builds\device\slotA\epsilon.A.bin'
+$imageCommit = ''
+if ($Flash) {
+    if (-not (Test-Path $image)) { throw "-Flash : image absente ($image)" }
+    $octets = [IO.File]::ReadAllBytes($image)
+    $imageCommit = (-join ($octets[20..27] | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })) -replace '[^0-9a-f]', ''
+    if (-not $imageCommit) { throw "-Flash : pas de commit dans l'en-tête de l'image" }
+    Test-Outil git
+    & git -C $NumRoot merge-base --is-ancestor $imageCommit upsilon-dev 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "-Flash refusé : l'image vient du commit $imageCommit, qui n'est pas dans upsilon-dev." }
 }
 
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("num-pi-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -181,6 +199,19 @@ try {
         Write-Host "copie seule : pour installer ou mettre à jour le service, relancer sans -CopieSeule"
     }
     Set-PiCible $prochaine
+
+    if ($Flash) {
+        $nomImage = "epsilon.A-$imageCommit.bin"
+        Write-Host "image du slot A ($imageCommit) vers ${cible}:NUM-firmware/$nomImage"
+        & ssh $cible 'mkdir -p "$HOME/NUM-firmware"'
+        if ($LASTEXITCODE -ne 0) { throw "dossier NUM-firmware impossible à créer sur $cible" }
+        # Nom provisoire : le Labo ne liste jamais une image à moitié copiée
+        Invoke-Natif scp @('-q', $image, "${cible}:NUM-firmware/.envoi.part")
+        & ssh $cible "mv NUM-firmware/.envoi.part NUM-firmware/$nomImage"
+        if ($LASTEXITCODE -ne 0) { throw "image impossible à ranger sur $cible" }
+        & ssh -t $cible "num flash $nomImage --oui"
+        if ($LASTEXITCODE -ne 0) { throw "num flash a échoué sur $cible (code $LASTEXITCODE)" }
+    }
 } finally {
     Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 }

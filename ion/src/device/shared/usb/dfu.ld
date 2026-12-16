@@ -22,7 +22,10 @@
 EPSILON_STACK_END = 0x20000000 + 256K - 32K;
 
 MEMORY {
-  RAM_BUFFER (rw) : ORIGIN = EPSILON_STACK_END, LENGTH = 9K
+  /* NUM : 11K au lieu de 9K (filtre du slot A, barre de progression,
+   * redémarrage à chaud). La pile fait 32K ; il en reste 21K pour l'appelant
+   * et l'objet Calculator (environ 6K). */
+  RAM_BUFFER (rw) : ORIGIN = EPSILON_STACK_END, LENGTH = 11K
 }
 
 SECTIONS {

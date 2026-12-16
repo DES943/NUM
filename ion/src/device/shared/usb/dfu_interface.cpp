@@ -2,6 +2,13 @@
 #include <string.h>
 #include <drivers/flash.h>
 #include <ion/timing.h>
+#if NUM_DFU_SLOT_A_ONLY
+#include <drivers/cache.h>
+#include <ion/display.h>
+#include <kandinsky/color.h>
+#include <kandinsky/rect.h>
+#include "dfu_guard.h"
+#endif
 
 namespace Ion {
 namespace Device {
@@ -47,6 +54,18 @@ void DFUInterface::wholeDataReceivedCallback(SetupPacket * request, uint8_t * tr
     if (request->wLength() > 0) {
       // The request is a "real" download. Compute the writing address.
       m_writeAddress = (request->wValue() - 2) * Endpoint0::MaxTransferSize + m_addressPointer;
+#if NUM_DFU_SLOT_A_ONLY
+      /* NUM : on n'écrit que dans le slot A (ou en RAM, sous ce code). Ni la
+       * flash interne (bootloader), ni le slot B, quel que soit l'état des
+       * verrous matériels posés par le bootloader. */
+      if (!DFUGuard::WritableFlash(m_writeAddress, *transferBufferLength)
+          && !DFUGuard::WritableRam(m_writeAddress, *transferBufferLength)) {
+        m_largeBufferLength = 0;
+        m_state = State::dfuERROR;
+        m_status = Status::errADDRESS;
+        return;
+      }
+#endif
       // Store the received data until we copy it on the flash.
       memcpy(m_largeBuffer, transferBuffer, *transferBufferLength);
       m_largeBufferLength = *transferBufferLength;
@@ -74,6 +93,12 @@ void DFUInterface::wholeDataSentCallback(SetupPacket * request, uint8_t * transf
         // Here, copy the data from the transfer buffer to the flash memory
         writeOnMemory();
       }
+#if NUM_DFU_SLOT_A_ONLY
+      if (m_state == State::dfuERROR) {
+        // Écriture refusée : l'erreur reste jusqu'au CLRSTATUS de l'hôte
+        return;
+      }
+#endif
       changeAddressPointerIfNeeded();
       eraseMemoryIfNeeded();
       m_state = State::dfuDNLOADIDLE;
@@ -146,7 +171,22 @@ bool DFUInterface::processUploadRequest(SetupPacket * request, uint8_t * transfe
     uint32_t readAddress = (request->wValue() - 2) * Endpoint0::MaxTransferSize + m_addressPointer;
     // Copy the requested memory zone into the transfer buffer.
     uint16_t copySize = minUint32T(transferBufferMaxLength, request->wLength());
+#if NUM_DFU_SLOT_A_ONLY
+    if (m_flashChanged) {
+      /* Le cache de données peut garder des lignes d'avant l'écriture : la
+       * relecture doit montrer la flash, pas le cache. */
+      Cache::cleanInvalidateDCache();
+      m_flashChanged = false;
+    }
+#endif
     memcpy(transferBuffer, (void *)readAddress, copySize);
+#if NUM_DFU_SLOT_A_ONLY
+    if (m_isErasingAndWriting) {
+      // Relecture après écriture : seconde passe de la barre
+      m_verified = DFUGuard::Covered(m_verified, readAddress, copySize);
+      drawProgress();
+    }
+#endif
     *transferBufferLength = copySize;
   }
   m_state = State::dfuUPLOADIDLE;
@@ -181,8 +221,14 @@ void DFUInterface::eraseCommand(uint8_t * transferBuffer, uint16_t transferBuffe
   m_state = State::dfuDNLOADSYNC;
 
   if (transferBufferLength == 1) {
+#if NUM_DFU_SLOT_A_ONLY
+    // NUM : jamais d'effacement complet (bootloader et slot B compris)
+    m_state = State::dfuERROR;
+    m_status = Status::errTARGET;
+#else
     // Mass erase
     m_erasePage = Flash::TotalNumberOfSectors();
+#endif
     return;
   }
 
@@ -194,6 +240,15 @@ void DFUInterface::eraseCommand(uint8_t * transferBuffer, uint16_t transferBuffe
     + (transferBuffer[3] << 16)
     + (transferBuffer[4] << 24);
 
+#if NUM_DFU_SLOT_A_ONLY
+  if (!DFUGuard::ErasableFlash(eraseAddress)) {
+    // NUM : seuls les secteurs du slot A s'effacent
+    m_erasePage = -1;
+    m_state = State::dfuERROR;
+    m_status = Status::errADDRESS;
+    return;
+  }
+#endif
   m_erasePage = Flash::SectorAtAddress(eraseAddress);
   if (m_erasePage < 0) {
     // Unrecognized sector
@@ -216,6 +271,7 @@ void DFUInterface::eraseMemoryIfNeeded() {
     Flash::EraseSector(m_erasePage);
   }
 
+  m_flashChanged = true;
   /* Put an out of range value in m_erasePage to indicate that no erase is
    * waiting. */
   m_erasePage = -1;
@@ -230,6 +286,11 @@ void DFUInterface::writeOnMemory() {
     memcpy((void *)m_writeAddress, m_largeBuffer, m_largeBufferLength);
   } else if (Flash::SectorAtAddress(m_writeAddress) >= 0) {
     Flash::WriteMemory(reinterpret_cast<uint8_t *>(m_writeAddress), m_largeBuffer, m_largeBufferLength);
+    m_flashChanged = true;
+#if NUM_DFU_SLOT_A_ONLY
+    m_written = DFUGuard::Covered(m_written, m_writeAddress, m_largeBufferLength);
+    drawProgress();
+#endif
   } else {
     // Invalid write address
     m_largeBufferLength = 0;
@@ -275,6 +336,43 @@ bool DFUInterface::dfuAbort(uint16_t * transferBufferLength) {
   *transferBufferLength = 0;
   return true;
 }
+
+#if NUM_DFU_SLOT_A_ONLY
+/* L'écran est celui de l'application USB, figé : ce code tourne seul, en
+ * RAM, et dessine directement dans la zone laissée libre sous le texte. */
+static constexpr KDColor k_progressTrackColor = KDColor::RGB24(0xDDDDDD);
+static constexpr KDColor k_progressWriteColor = KDColor::RGB24(0xFFB734);
+static constexpr KDColor k_progressVerifyColor = KDColor::RGB24(0x3DA35D);
+
+void DFUInterface::drawProgressTrack() {
+  if (m_expectedSize == 0) {
+    return;
+  }
+  Ion::Display::pushRectUniform(KDRect(k_progressX, k_progressY, k_progressWidth, k_progressHeight), k_progressTrackColor);
+}
+
+void DFUInterface::drawProgress() {
+  if (m_expectedSize == 0) {
+    return;
+  }
+  int written = DFUGuard::ProgressPixels(m_written, m_expectedSize, k_progressWidth);
+  if (written > m_drawnWritten) {
+    Ion::Display::pushRectUniform(KDRect(k_progressX + m_drawnWritten, k_progressY, written - m_drawnWritten, k_progressHeight), k_progressWriteColor);
+    m_drawnWritten = written;
+  }
+  int verified = DFUGuard::ProgressPixels(m_verified, m_expectedSize, k_progressWidth);
+  if (verified > m_drawnVerified) {
+    Ion::Display::pushRectUniform(KDRect(k_progressX + m_drawnVerified, k_progressY, verified - m_drawnVerified, k_progressHeight), k_progressVerifyColor);
+    m_drawnVerified = verified;
+  }
+}
+#else
+void DFUInterface::drawProgressTrack() {
+}
+
+void DFUInterface::drawProgress() {
+}
+#endif
 
 void DFUInterface::leaveDFUAndReset() {
   m_device->setResetOnDisconnect(true);

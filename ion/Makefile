@@ -65,6 +65,8 @@ tests_src += $(addprefix ion/test/,\
 # NUM Link : tampons de la liaison USB (pur, sans matériel), testés aussi
 # sur le simulateur
 tests_src += ion/test/link_buffer.cpp
+# NUM : garde-fous du DFU du slot A (pur)
+tests_src += ion/test/dfu_guard.cpp
 ifneq ($(PLATFORM),device)
 tests_src += ion/src/device/shared/usb/link_buffer.cpp
 endif

@@ -128,10 +128,11 @@ say "Paquets (apt)"
 # natif des tuiles ; libusb : liaison USB ; python3-venv : sans lui,
 # « python3 -m venv » laisse un .venv à moitié fait (pas de bin/python3) ;
 # python3-dev : en-têtes pour un paquet pip à compiler ; iw : appareils
-# connectés au réseau du Pi ; g++, make : moteur de Jeux du Pi (strates.so)
+# connectés au réseau du Pi ; g++, make : moteur de Jeux du Pi (strates.so) ;
+# dfu-util : mise à jour de NUM par le module (num flash)
 PACKAGES="python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4
     python3-usb libusb-1.0-0 gcc g++ make libc6-dev ffmpeg python3-zeroconf avahi-daemon avahi-utils bluez
-    rfkill iw usbutils sudo"
+    rfkill iw usbutils sudo dfu-util"
 MISSING=""
 for package in $PACKAGES; do
     dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "ok installed" || MISSING="$MISSING $package"
@@ -261,6 +262,8 @@ sudo -u "$USER_NAME" "$DIR/.venv/bin/python3" -m compileall -q -j 0 "$DIR/.venv/
 
 say "Dossier de vidéos : $VIDEOS"
 sudo -u "$USER_NAME" mkdir -p "$VIDEOS"
+# Images de NUM pour la calculatrice (num flash, Labo > Outils > Mise à jour)
+sudo -u "$USER_NAME" mkdir -p "$HOME_DIR/NUM-firmware"
 
 # Jeux du Pi (apps/strates) : catalogue et moteur copiés par deploy-pi.sh
 # dans jeux/, installés dans ~/NUM-jeux (le service les trouve là, pisim/games.py).

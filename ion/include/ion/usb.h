@@ -9,6 +9,21 @@ bool isEnumerated(); // Speed-enumerated, to be accurate
 void clearEnumerationInterrupt();
 
 void DFU(bool exitWithKeyboard = true, void * data = nullptr);
+/* NUM : mise à jour pilotée par le module (Labo > Outils > Mise à jour).
+ * data de DFU() pointe alors sur un UpdateInfo ; nullptr : flash à la main
+ * (webDFU), sans barre de progression. */
+struct UpdateInfo {
+  unsigned int expectedSize;    // taille annoncée de l'image, en octets
+};
+/* Vrai une seule fois, au démarrage qui suit une mise à jour faite par le
+ * module : le DFU de NUM a relancé le nouveau NUM sans repasser par le
+ * bootloader (docs/demarrage.md). Faux sur le simulateur, sauf
+ * NUM_MAJ_FAITE=1 (captures). */
+bool takeUpdateBootFlag();
+/* Le mot est au-dessus de la pile du slot (pile initiale 0x2003FFF8, voir
+ * bootloader.A.ld) : ni start() ni la pile n'y touchent. */
+constexpr unsigned int k_updateBootFlagAddress = 0x2003FFF8;
+constexpr unsigned int k_updateBootFlagMagic = 0x4E554D55;   // « NUMU »
 void enable();
 void disable();
 

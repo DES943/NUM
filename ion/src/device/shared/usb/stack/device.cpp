@@ -1,7 +1,13 @@
 #include "device.h"
+#include <ion/usb.h>
 #include <drivers/config/internal_flash.h>
 #include <drivers/reset.h>
 #include <regs/regs.h>
+#if NUM_DFU_SLOT_A_ONLY
+#include <drivers/board.h>
+#include <drivers/cache.h>
+#include "../dfu_guard.h"
+#endif
 
 namespace Ion {
 namespace Device {
@@ -118,12 +124,61 @@ void Device::detach() {
   OTG.DCTL()->setSDIS(true);
 }
 
-void Device::leave(uint32_t leaveAddress) {
+#if NUM_DFU_SLOT_A_ONLY
+/* NUM : démarrage à chaud du slot A, depuis le code DFU en RAM. On fait ce
+ * que fait le bootloader dans Slot::boot() (pile et point d'entrée lus dans
+ * l'en-tête, en +0x20), sans reset : le slot B et la flash interne restent
+ * verrouillés comme le bootloader les a laissés, et son menu n'est pas
+ * traversé. start() du nouveau NUM refait .data, .bss, les vecteurs, la MPU,
+ * les horloges et les périphériques (comme au réveil d'une veille).
+ * Ne revient que si l'en-tête n'est pas celui d'un slot démarrable. */
+static void warmBootSlotA(bool afterFlash) {
+  const uint32_t * slot = reinterpret_cast<const uint32_t *>(DFUGuard::k_slotAStart);
+  // La flash vient d'être réécrite : on la relit, pas le cache
+  Cache::cleanInvalidateDCache();
+  if (!DFUGuard::BootableSlot(slot)) {
+    return;
+  }
+  uint32_t stackPointer = slot[8];
+  uint32_t start = slot[9];
+  // Mot laissé au-dessus de la pile pour le nouveau NUM (takeUpdateBootFlag)
+  *reinterpret_cast<volatile uint32_t *>(Ion::USB::k_updateBootFlagAddress) = afterFlash ? Ion::USB::k_updateBootFlagMagic : 0;
+  // Plus aucune interruption en attente ni autorisée (NVIC_ICER, NVIC_ICPR)
+  for (int i = 0; i < 8; i++) {
+    *reinterpret_cast<volatile uint32_t *>(0xE000E180 + 4 * i) = 0xFFFFFFFF;
+    *reinterpret_cast<volatile uint32_t *>(0xE000E280 + 4 * i) = 0xFFFFFFFF;
+  }
+  Board::shutdownPeripherals();
+  // Les caches portent encore des lignes de l'ancien NUM
+  Cache::disable();
+  asm volatile (
+      "cpsie i ; msr MSP, %[stackPointer] ; bx %[start]"
+      : :
+      [stackPointer] "r" (stackPointer),
+      [start] "r" (start)
+  );
+  __builtin_unreachable();
+}
+#endif
+
+void Device::leave(uint32_t leaveAddress, bool afterFlash) {
+#if NUM_DFU_SLOT_A_ONLY
+  if (leaveAddress == DFUGuard::k_slotAStart) {
+    warmBootSlotA(afterFlash);
+  }
+  /* Autre adresse (0x08000000 : « retour au bootloader »), ou slot A sans
+   * en-tête valide : reset, donc menu du bootloader. L'ancien saut vers
+   * leaveAddress lisait une pile et un point d'entrée là où un slot porte
+   * 8 octets FF : écran figé jusqu'au bouton reset. */
+  Ion::Device::Reset::core();
+#else
+  (void)afterFlash;
   if (leaveAddress == Ion::Device::InternalFlash::Config::StartAddress) {
     Ion::Device::Reset::coreWhilePlugged();
   } else {
     Ion::Device::Reset::jump(leaveAddress);
   }
+#endif
 }
 
 bool Device::processSetupInRequest(SetupPacket * request, uint8_t * transferBuffer, uint16_t * transferBufferLength, uint16_t transferBufferMaxLength) {

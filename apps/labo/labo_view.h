@@ -3,12 +3,13 @@
 
 #include <escher.h>
 #include "logic.h"
+#include "update.h"
 
 namespace Labo {
 
 /* Ce que montre l'écran : rempli par LaboController, lu par LaboView. */
 struct Screen {
-  enum class Mode : uint8_t { Code, Menu, ConfirmHide, Diagnostic, FlashCable, NoModule, Notices };
+  enum class Mode : uint8_t { Code, Menu, ConfirmHide, Diagnostic, FlashCable, NoModule, Notices, Update };
   enum class Info : uint8_t { None, Wrong, Locked, Unlocked };
   static constexpr int k_diagnosticLines = 6;
   static constexpr int k_lineLength = 64;
@@ -24,6 +25,10 @@ struct Screen {
   int phase;         // animation des écrans d'attente (0 à 11)
   int noticeRow;     // Notices : notification choisie (0 : la plus récente)
   char diagnostic[k_diagnosticLines][k_lineLength];
+  // Mise à jour : modèle (update.h), version installée et son commit
+  const Update::Model * update;
+  const char * installedVersion;
+  const char * installedPatch;
 };
 
 /* Un seul View, mais chaque changement ne salit que sa zone (cases du code,
@@ -42,6 +47,7 @@ public:
   void reloadDiagnosticLine(int line) { markRectAsDirty(diagnosticLineRect(line)); }
   void reloadScene() { markRectAsDirty(sceneRect()); }
   void reloadNotices() { markRectAsDirty(bounds()); }
+  void reloadUpdate() { markRectAsDirty(bounds()); }
   void reloadNoModuleRows() { markRectAsDirty(noModuleRowRect(0).unionedWith(noModuleRowRect(k_numberOfEntriesWithoutModule - 1))); }
 
 private:
@@ -73,6 +79,7 @@ private:
   void drawDiagnostic(KDContext * ctx, KDRect rect) const;
   void drawNoModule(KDContext * ctx, KDRect rect) const;
   void drawNotices(KDContext * ctx, KDRect rect) const;
+  void drawUpdate(KDContext * ctx, KDRect rect) const;
   // Rangée d'entrée (icône, nom, explication), comme dans le menu
   static void DrawEntryRow(KDContext * ctx, KDRect r, Entry entry, bool selected);
   void drawBox(KDContext * ctx, int i) const;

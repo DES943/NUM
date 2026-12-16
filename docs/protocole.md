@@ -855,7 +855,7 @@ temps est mesuré au cycle près (compteur DWT).
 | 4 | banc de mesure (§8.5) | 2 (commandes) et 3 (données) |
 | 5 | requête Internet (prévu, non codé : docs/sans-fil.md §7) | 1 |
 | 6 | Sans-fil : Wi-Fi du Pi, modules, Bluetooth (§8.8) | 2 |
-| 16–31 | jeux et flux (choisis par l'application) : 16 Pong (§8.4), 17 Vidéo (§8.6), 18 catalogue vidéo (§8.7) | 3 (et 2 pour les messages de contrôle de la Vidéo et le catalogue) |
+| 16–31 | jeux et flux (choisis par l'application) : 16 Pong (§8.4), 17 Vidéo (§8.6), 18 catalogue vidéo (§8.7), 23 Jeux du Pi, 24 Banc de test (docs/pi.md §11), 25 Mise à jour (§8.9) | 3 (et 2 pour les messages de contrôle de la Vidéo, le catalogue, le Banc et la Mise à jour) |
 | 32–63 | scripts Python (module `link`, plus tard) | 1, 2 ou 3 |
 | 64–255 | libres pour la suite | — |
 
@@ -1781,6 +1781,67 @@ renvoie. Messages ≤ 255 octets.
   pouvez débrancher le Pi » en conseillant d'attendre que la LED verte du
   Pi soit éteinte. `PISIM_ARRET=simule` : essais avec le simulateur (la
   session se ferme, rien ne s'éteint).
+
+### 8.9 Mise à jour (port 25, canal 2)
+
+NUM installé par le module (`docs/pi.md` §12, `docs/demarrage.md`). La
+session est celle du Labo (HELLO « NUM Labo »), ouverte tant que son menu
+est à l'écran. Calculatrice : `apps/labo/update.h` (pur, testé dans
+`apps/labo/test/update.cpp`) ; module : `pisim/maj.py`. Les entiers sont
+petit-boutistes, les textes en UTF-8 terminés par `00`. Un message fait au
+plus 160 octets.
+
+Calculatrice → module :
+
+| Code | Message | Contenu |
+|---|---|---|
+| `0x01` | LISTE | rien. Envoyée à l'ouverture de l'écran, une fois la session établie |
+| `0x02` | INSTALLER | nom du fichier (≤ 39 octets) + `00` |
+| `0x03` | ÉTAT | drapeaux u8 (bit 0 : mode examen actif dans le slot B ; bit 1 : NUM vient de démarrer après une mise à jour), version `00` (« 1.0.0 »), commit `00` |
+| `0x04` | PRÊT | code u8 : `0` la calculatrice passe en DFU, `1` refus (mode examen), `2` occupée |
+
+Module → calculatrice :
+
+| Code | Message | Contenu |
+|---|---|---|
+| `0x81` | IMAGE | rang u8, total u8, drapeaux u8 (bit 0 : image acceptée), taille u32, version `00`, commit `00`, date `00` (« JJ/MM/AAAA HH:MM »), nom `00` |
+| `0x82` | FIN DE LISTE | total u8, drapeaux u8 (bit 0 : `dfu-util` présent sur le module) |
+| `0x83` | RÉSULTAT | code u8, texte `00` (≤ 90 octets). Codes : `0` version vérifiée, `1` image refusée, `2` mode examen, `3` `dfu-util` absent, `4` écriture ou relecture en échec, `5` NUM a redémarré dans une autre version, `6` mise à jour déjà en cours |
+| `0x90` | ÉTAT ? | rien ; la calculatrice répond ÉTAT |
+| `0x91` | FLASH | taille de l'image u32 ; la calculatrice répond PRÊT, puis passe en DFU |
+
+Déroulement :
+
+- **Liste** : LISTE → au plus 4 IMAGE (les plus récentes de
+  `~/NUM-firmware/`), puis FIN DE LISTE. Sans réponse en 4 s, la calculatrice
+  affiche « Le module ne répond pas » (pi-sim d'avant ce service).
+- **Installation depuis le Labo** : INSTALLER → le module revérifie l'image
+  (RÉSULTAT `1`, `3` ou `6` s'il refuse), puis FLASH. La calculatrice relit
+  le mode examen du slot B, répond PRÊT, attend que PRÊT soit confirmé
+  (300 ms au plus), ferme la session et la liaison USB, et passe en DFU
+  (`0483:a291`) avec la taille annoncée, dont son code DFU tire la barre de
+  progression. Sur PRÊT `0`, le module lance `pisim flash IMAGE --oui
+  --depuis-labo`. Sans FLASH ni RÉSULTAT en 15 s : « Le module ne répond
+  pas ».
+- **`num flash` lancé à la main** : par son socket de contrôle
+  (`/run/num-link/maj.sock`, `PISIM_MAJ_SOCKET`), la commande fait envoyer
+  ÉTAT ? puis FLASH si le Labo est ouvert ; sinon elle demande une action à
+  la main.
+- **Après le redémarrage** : NUM rouvre le Labo (session « NUM Labo ») ; le
+  module envoie ÉTAT ? chaque seconde pendant 2 minutes au plus, compare
+  version et commit à ceux de l'image, puis envoie RÉSULTAT `0` ou `5`.
+
+Pendant l'écriture la liaison NUM Link n'existe pas : la calculatrice est un
+périphérique DFU. Le DFU de NUM répond à une requête de constructeur
+(`bmRequestType` `0xC0`, `bRequest` `0x4E`, `wIndex` `0x4E55`) par 8 octets
+« NUMD », version `1`, drapeaux `0x03` (bit 0 : écriture limitée au slot
+A ; bit 1 : relance du slot A à chaud), `00 00`. Le module reconnaît ainsi un
+DFU qui sait relancer le slot A ; le DFU d'un NUM plus ancien et celui du
+bootloader refusent la requête (STALL), et le module termine alors par un
+reset.
+
+`PISIM_FLASH=simule` : le module répond à tout, mais ne lance aucun flash
+(essais avec le simulateur).
 
 ---
 

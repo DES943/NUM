@@ -63,6 +63,10 @@ void cleanDCache() {
   privateCleanInvalidateDisableDCache(true, false, false);
 }
 
+void cleanInvalidateDCache() {
+  privateCleanInvalidateDisableDCache(true, true, false);
+}
+
 void enableDCache() {
   invalidateDCache();
   CORTEX.CCR()->setDC(true); // Enable D-cache

@@ -563,6 +563,34 @@ pisim selftest --video videos\film.mp4 --rapide
   docs/pi.md à la racine du dépôt. Journal : `journalctl -u num-link -f`.
 
 
+### Mise à jour de NUM (sur le Pi)
+
+**pisim flash IMAGE** : écrit une image de NUM dans le **slot A** de la
+calculatrice branchée au Pi, la relit, redémarre NUM et vérifie sa version.
+Sur le Pi, la commande s'écrit `num flash IMAGE`. Labo ouvert sur la
+calculatrice : elle passe seule en mode mise à jour ; sinon la commande dit
+quoi faire. L'adresse (0x90000000) est fixe : ni le bootloader ni le slot B
+ne peuvent être écrits. Refus si un slot est en mode examen. Chaque flash est
+noté dans `~/NUM-firmware/journal.jsonl`.
+
+| Option                | Effet                                                        |
+|-----------------------|--------------------------------------------------------------|
+| `--oui`               | pas de question avant d'écrire                               |
+| `--liste`             | images de `~/NUM-firmware`                                   |
+| `--etat`              | slots, mode examen, octets d'option, bootloader (lecture seule) |
+| `--sauver-bootloader` | avec `--etat` : copie du bootloader dans `~/NUM-firmware/sauvegardes` |
+
+```
+pisim flash epsilon.A.bin
+pisim flash epsilon.A.bin --oui
+pisim flash --liste
+pisim flash --etat
+pisim flash --etat --sauver-bootloader
+```
+
+Sur la calculatrice : **Labo > Outils > Mise à jour** liste les mêmes images
+et lance la même installation.
+
 ## 3. Ce qui s'affiche
 
 ### Pendant une lecture vidéo (console de pi-sim)

@@ -3,6 +3,7 @@
 #include <escher/palette.h>
 #include <apps/shared/link/num_icons.h>
 #include <apps/shared/link/notifications.h>
+#include <apps/shared/link/drawable_text.h>
 #include <string.h>
 
 namespace Labo {
@@ -22,6 +23,7 @@ static I18n::Message EntryName(Entry entry) {
     case Entry::YouTube: return I18n::Message::LaboYouTube;
     case Entry::Notices: return I18n::Message::LaboNotices;
     case Entry::Testbench: return I18n::Message::TestbenchApp;
+    case Entry::Update: return I18n::Message::LaboUpdate;
     case Entry::WirelessNetworks: return I18n::Message::LaboWirelessNetworks;
     case Entry::WirelessModules: return I18n::Message::LaboWirelessModules;
     case Entry::WirelessBluetooth: return I18n::Message::LaboWirelessBluetooth;
@@ -51,6 +53,7 @@ static I18n::Message EntryHelp(Entry entry) {
     case Entry::YouTube: return I18n::Message::LaboYouTubeHelp;
     case Entry::Notices: return I18n::Message::LaboNoticesHelp;
     case Entry::Testbench: return I18n::Message::TestbenchHelp;
+    case Entry::Update: return I18n::Message::LaboUpdateHelp;
   }
   return I18n::Message::LaboDiagnosticHelp;
 }
@@ -76,6 +79,7 @@ static NumIcons::Icon EntryIcon(Entry entry) {
     case Entry::WirelessAudio: return Icon::Headphones;
     case Entry::Notices: return Icon::Bell;
     case Entry::Testbench: return Icon::Test;
+    case Entry::Update: return Icon::Refresh;
   }
   return Icon::None;
 }
@@ -238,6 +242,7 @@ void LaboView::drawRect(KDContext * ctx, KDRect rect) const {
     case Screen::Mode::Diagnostic: drawDiagnostic(ctx, rect); return;
     case Screen::Mode::NoModule: drawNoModule(ctx, rect); return;
     case Screen::Mode::Notices: drawNotices(ctx, rect); return;
+    case Screen::Mode::Update: drawUpdate(ctx, rect); return;
   }
 }
 
@@ -584,6 +589,176 @@ void LaboView::drawNotices(KDContext * ctx, KDRect rect) const {
   ctx->fillRect(KDRect(0, y, width, keys.y() - y).intersectedWith(rect), background);
   if (rect.intersects(keys)) {
     DrawLine(ctx, keys, I18n::translate(I18n::Message::LaboNoticesKeys), KDFont::SmallFont, Palette::SecondaryText, background, true);
+  }
+  ctx->fillRect(KDRect(0, keys.bottom() + 1, width, bounds().height() - keys.bottom() - 1).intersectedWith(rect), background);
+}
+
+/* ---------- Mise à jour (NUM installé par le module) ---------- */
+
+// « NUM 1.0.0 (5692c7b) »
+static void BuildName(char * out, size_t size, const char * version, const char * patch) {
+  out[0] = 0;
+  strlcat(out, "NUM ", size);
+  strlcat(out, version, size);
+  if (patch[0] != 0) {
+    strlcat(out, " (", size);
+    strlcat(out, patch, size);
+    strlcat(out, ")", size);
+  }
+}
+
+void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
+  constexpr KDCoordinate k_rowsTop = 54;
+  constexpr KDCoordinate k_updateRowHeight = 34;
+  constexpr int k_textSize = 128;
+  constexpr int k_maxLines = 8;
+  const Update::Model * model = m_screen->update;
+  KDColor background = Palette::BackgroundApps;
+  KDCoordinate width = bounds().width();
+  Update::Step step = model->step();
+  int maxGlyphs = (width - 16) / KDFont::SmallFont->glyphSize().width();
+
+  // Titre, puis la version installée (sauf après le redémarrage : c'est le message)
+  I18n::Message titleMessage = step == Update::Step::Failed ? I18n::Message::LaboUpdateFailedTitle
+                             : (step == Update::Step::Done ? I18n::Message::LaboUpdateDoneTitle
+                             : (step == Update::Step::Confirm ? I18n::Message::LaboUpdateConfirmTitle
+                             : I18n::Message::LaboUpdate));
+  KDRect title(0, 2, width, 28);
+  ctx->fillRect(KDRect(0, 0, width, 2).intersectedWith(rect), background);
+  if (rect.intersects(title)) {
+    DrawLine(ctx, title, I18n::translate(titleMessage), KDFont::LargeFont, Palette::PrimaryText, background, true);
+  }
+  char installed[k_textSize];
+  installed[0] = 0;
+  strlcat(installed, I18n::translate(I18n::Message::LaboUpdateInstalled), sizeof(installed));
+  BuildName(installed + strlen(installed), sizeof(installed) - strlen(installed), m_screen->installedVersion, m_screen->installedPatch);
+  KDRect installedLine(0, title.bottom() + 1, width, k_rowsTop - title.bottom() - 1);
+  if (rect.intersects(installedLine)) {
+    DrawLine(ctx, installedLine, step == Update::Step::Done ? "" : installed, KDFont::SmallFont, Palette::SecondaryText, background, true);
+  }
+  KDCoordinate y = k_rowsTop;
+  I18n::Message keysMessage = I18n::Message::LaboUpdateBackKeys;
+
+  if (step == Update::Step::List && model->count() > 0) {
+    // Images du module : version et commit, puis fichier, date et taille
+    keysMessage = I18n::Message::LaboUpdateListKeys;
+    for (int i = 0; i < model->count(); i++) {
+      KDRect r(0, y, width, k_updateRowHeight);
+      y += k_updateRowHeight;
+      if (!rect.intersects(r)) {
+        continue;
+      }
+      const Update::Image * image = model->image(i);
+      bool selected = i == model->selected();
+      KDColor bg = selected ? Palette::ListCellBackgroundSelected : Palette::ListCellBackground;
+      char first[k_textSize];
+      if (image->valid()) {
+        BuildName(first, sizeof(first), image->version, image->patch);
+        if (Update::SameBuild(image, m_screen->installedVersion, m_screen->installedPatch)) {
+          strlcat(first, I18n::translate(I18n::Message::LaboUpdateCurrent), sizeof(first));
+        }
+      } else {
+        strlcpy(first, I18n::translate(I18n::Message::LaboUpdateInvalid), sizeof(first));
+      }
+      char raw[k_textSize];
+      raw[0] = 0;
+      strlcat(raw, image->name, sizeof(raw));
+      strlcat(raw, "  ", sizeof(raw));
+      strlcat(raw, image->date, sizeof(raw));
+      strlcat(raw, "  ", sizeof(raw));
+      AppendNumber(raw, sizeof(raw), static_cast<int>((image->size + 1023) / 1024));
+      strlcat(raw, I18n::translate(I18n::Message::LaboKilobytes), sizeof(raw));
+      char second[k_textSize + 32];
+      Link::DrawableText(raw, second, sizeof(second));
+      char fitted[k_textSize + 32];
+      FitText(fitted, sizeof(fitted), second, (width - 24) / KDFont::TinyFont->glyphSize().width());
+      DrawLine(ctx, KDRect(0, r.y(), width, 19), first, KDFont::SmallFont,
+               image->valid() ? Palette::PrimaryText : Palette::SecondaryText, bg, false, 12);
+      DrawLine(ctx, KDRect(0, r.y() + 19, width, r.height() - 20), fitted, KDFont::TinyFont, Palette::SecondaryText, bg, false, 12);
+      ctx->fillRect(KDRect(0, r.bottom(), width, 1), Palette::ListCellBorder);
+    }
+  } else {
+    // Écrans de texte : lignes centrées
+    struct TextLine { const char * text; KDColor color; };
+    TextLine lines[k_maxLines];
+    char buffers[3][k_textSize];
+    char wrapped[3][k_textSize];
+    int count = 0;
+    auto add = [&](const char * text, KDColor color) {
+      if (count < k_maxLines) {
+        lines[count++] = {text, color};
+      }
+    };
+    switch (step) {
+      case Update::Step::Listing:
+        add(I18n::translate(I18n::Message::LaboUpdateListing), Palette::PrimaryText);
+        break;
+      case Update::Step::List:
+        add(I18n::translate(I18n::Message::LaboUpdateNone1), Palette::PrimaryText);
+        add(I18n::translate(I18n::Message::LaboUpdateNone2), Palette::PrimaryText);
+        break;
+      case Update::Step::Confirm: {
+        const Update::Image * image = model->selectedImage();
+        keysMessage = I18n::Message::LaboUpdateConfirmKeys;
+        BuildName(buffers[0], k_textSize, image != nullptr ? image->version : "", image != nullptr ? image->patch : "");
+        add(buffers[0], NumIcons::k_accent);
+        add("", background);
+        add(I18n::translate(I18n::Message::LaboUpdateConfirm1), Palette::PrimaryText);
+        add(I18n::translate(I18n::Message::LaboUpdateConfirm2), Palette::PrimaryText);
+        add(I18n::translate(I18n::Message::LaboUpdateConfirm3), Palette::PrimaryText);
+        break;
+      }
+      case Update::Step::Starting:
+        add(I18n::translate(I18n::Message::LaboUpdateStarting), Palette::PrimaryText);
+        break;
+      case Update::Step::Failed:
+        if (model->problem() == Update::Problem::Exam) {
+          add(I18n::translate(I18n::Message::LaboUpdateExam1), Palette::PrimaryText);
+          add(I18n::translate(I18n::Message::LaboUpdateExam2), Palette::PrimaryText);
+        } else if (model->problem() == Update::Problem::NoAnswer) {
+          add(I18n::translate(I18n::Message::LaboUpdateNoAnswer1), Palette::PrimaryText);
+          add(I18n::translate(I18n::Message::LaboUpdateNoAnswer2), Palette::PrimaryText);
+        } else {
+          // Texte du module, sur trois lignes au plus
+          Link::DrawableText(model->message(), buffers[0], k_textSize);
+          for (int i = 0; i < 3 && Update::WrapLine(buffers[0], maxGlyphs, i, wrapped[i], k_textSize); i++) {
+            add(wrapped[i], Palette::PrimaryText);
+          }
+        }
+        break;
+      case Update::Step::Done:
+        keysMessage = I18n::Message::LaboUpdateDoneKeys;
+        BuildName(buffers[0], k_textSize, m_screen->installedVersion, m_screen->installedPatch);
+        strlcat(buffers[0], I18n::translate(I18n::Message::LaboUpdateDone1), k_textSize);
+        add(buffers[0], Palette::PrimaryText);
+        add("", background);
+        if (model->resultCode() == 0xFF) {
+          add(I18n::translate(I18n::Message::LaboUpdateChecking), Palette::SecondaryText);
+        } else if (model->resultCode() == 0) {
+          add(I18n::translate(I18n::Message::LaboUpdateVerified), NumIcons::k_good);
+        } else {
+          Link::DrawableText(model->message(), buffers[1], k_textSize);
+          for (int i = 0; i < 3 && Update::WrapLine(buffers[1], maxGlyphs, i, wrapped[i], k_textSize); i++) {
+            add(wrapped[i], Palette::PrimaryText);
+          }
+        }
+        break;
+    }
+    ctx->fillRect(KDRect(0, y, width, 14).intersectedWith(rect), background);
+    y += 14;
+    for (int i = 0; i < count; i++) {
+      KDRect r(0, y, width, k_lineHeight);
+      y += k_lineHeight;
+      if (rect.intersects(r)) {
+        DrawLine(ctx, r, lines[i].text, KDFont::SmallFont, lines[i].color, background, true);
+      }
+    }
+  }
+  KDRect keys(0, bounds().height() - 26, width, 22);
+  ctx->fillRect(KDRect(0, y, width, keys.y() - y).intersectedWith(rect), background);
+  if (rect.intersects(keys)) {
+    // Pendant la vérification par le module, Retour attend sa réponse : pas d'aide
+    DrawLine(ctx, keys, step == Update::Step::Starting ? "" : I18n::translate(keysMessage), KDFont::SmallFont, Palette::SecondaryText, background, true);
   }
   ctx->fillRect(KDRect(0, keys.bottom() + 1, width, bounds().height() - keys.bottom() - 1).intersectedWith(rect), background);
 }

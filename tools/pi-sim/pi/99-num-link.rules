@@ -2,3 +2,6 @@
 # groupe plugdev (pi-sim tourne sous l'utilisateur du service num-link).
 # Installé par install-pi.sh dans /etc/udev/rules.d/.
 SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="c4a7", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# La même calculatrice en mode mise à jour (DFU, PID 0xA291) : « num flash »
+# (dfu-util) l'écrit sans root.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="a291", MODE="0660", GROUP="plugdev", TAG+="uaccess"
