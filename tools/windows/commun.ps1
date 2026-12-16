@@ -7,24 +7,77 @@ $ErrorActionPreference = 'Stop'
 $NumRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $PiSim = Join-Path $NumRoot 'tools\pi-sim'
 
-# Le dernier Pi utilisé (même rôle que ~/.config/num-link/deploy-cible sur Mac)
-$CibleFichier = Join-Path $env:APPDATA 'num-link\deploy-cible'
+# Même rôle que ~/.config/num-link sur Mac : deploy-cible garde le dernier
+# Pi mis à jour avec succès, deploy-comptes\num-xxxx.local le compte SSH de
+# chaque nom unique NUM (jamais de mot de passe).
+$ConfigNum = Join-Path $env:APPDATA 'num-link'
+$CibleFichier = Join-Path $ConfigNum 'deploy-cible'
+$ComptesDossier = Join-Path $ConfigNum 'deploy-comptes'
+$Utf8SansBom = New-Object Text.UTF8Encoding $false
 
-function Get-PiCible([string]$Pi) {
-    if ($Pi) { return $Pi }
-    if (Test-Path $CibleFichier) {
-        $memo = (Get-Content -Raw $CibleFichier).Trim()
-        if ($memo) {
-            Write-Host "Pi : $memo (le dernier utilisé)"
-            return $memo
-        }
-    }
-    throw "Première fois : donner l'adresse du Pi, par exemple -Pi pi@num-5b12.local"
+function Read-PetitFichier([string]$Chemin) {
+    if (Test-Path -LiteralPath $Chemin) { return ([IO.File]::ReadAllText($Chemin)).Trim() }
+    return ''
 }
 
+# « num-abcd », « NUM-ABCD.local » ou « alice@num-abcd.local » donnent
+# num-abcd.local ; tout autre nom (IP, alias SSH) donne une chaîne vide :
+# un compte n'est jamais associé à une adresse qui peut changer.
+function Get-PiHote([string]$Cible) {
+    if (-not $Cible -or $Cible.StartsWith('-') -or $Cible -match '\s') { return '' }
+    $hote = ($Cible -split '@')[-1].ToLowerInvariant()
+    if ($hote -match '^(num-[0-9a-f]{4})(\.local)?$') { return "$($Matches[1]).local" }
+    return ''
+}
+
+# La cible donnée en argument est prioritaire, sinon le dernier Pi utilisé.
+# Le nom court num-xxxx reprend le compte connu pour ce Pi.
+function Get-PiCible([string]$Pi) {
+    $precedent = Read-PetitFichier $CibleFichier
+    $origine = 'argument'
+    $cible = $Pi
+    if (-not $cible) {
+        $cible = $precedent
+        $origine = 'le dernier utilisé'
+    }
+    if (-not $cible) {
+        throw "Première fois : donner l'adresse du Pi, par exemple -Pi pi@num-5b12.local"
+    }
+    if ($cible.StartsWith('-') -or $cible.StartsWith('@') -or $cible.EndsWith('@') -or $cible -match '\s') {
+        throw "adresse du Pi invalide : $cible"
+    }
+    $hote = Get-PiHote $cible
+    if ($hote) {
+        if ($cible -match '@') {
+            $cible = $cible.Substring(0, $cible.LastIndexOf('@')) + "@$hote"
+        } else {
+            $compte = Read-PetitFichier (Join-Path $ComptesDossier $hote)
+            # Avant la gestion multi-Pi, seul deploy-cible existait.
+            if ($precedent -match '@' -and (Get-PiHote $precedent) -eq $hote -and
+                $precedent.EndsWith("@$hote", [StringComparison]::OrdinalIgnoreCase)) {
+                $compte = $precedent.Substring(0, $precedent.LastIndexOf('@'))
+            }
+            if ($compte -and $compte -match '^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$') { $cible = "$compte@$hote" } else { $cible = $hote }
+        }
+    }
+    Write-Host "Pi : $cible ($origine)"
+    return $cible
+}
+
+function Save-PiCompte([string]$Cible) {
+    if ($Cible -notmatch '@') { return }
+    $hote = Get-PiHote $Cible
+    if (-not $hote) { return }
+    New-Item -ItemType Directory -Force $ComptesDossier | Out-Null
+    [IO.File]::WriteAllText((Join-Path $ComptesDossier $hote), $Cible.Substring(0, $Cible.LastIndexOf('@')) + "`n", $Utf8SansBom)
+}
+
+# À appeler seulement après une commande réussie.
 function Set-PiCible([string]$Pi) {
-    New-Item -ItemType Directory -Force (Split-Path $CibleFichier) | Out-Null
-    [IO.File]::WriteAllText($CibleFichier, "$Pi`n", (New-Object Text.UTF8Encoding $false))
+    New-Item -ItemType Directory -Force $ConfigNum | Out-Null
+    Save-PiCompte (Read-PetitFichier $CibleFichier)
+    Save-PiCompte $Pi
+    [IO.File]::WriteAllText($CibleFichier, "$Pi`n", $Utf8SansBom)
 }
 
 function Test-Outil([string]$Nom) {

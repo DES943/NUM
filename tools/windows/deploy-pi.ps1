@@ -14,9 +14,18 @@ Pi est demandé dans cette fenêtre. Relancer ne refait que ce qui manque.
 Sans rsync sur Windows, toute l'archive part à chaque fois (quelques centaines
 de Ko) : c'est le mode « --complet » du Mac.
 
+La cible donnée avec -Pi est prioritaire. Le nom court num-xxxx reprend le
+compte connu pour ce Pi sur ce PC (%APPDATA%\num-link\deploy-comptes). Le
+dernier Pi n'est retenu qu'après un déploiement réussi ; une erreur SSH, scp
+ou sudo arrête la commande sans essayer un autre Pi. Si le game.json de
+Veillées installé diffère de celui du dépôt, install-pi.sh garde l'édition
+installée et le signale dans son résumé.
+
 .EXAMPLE
-.\deploy-pi.ps1 -Pi pi@num-5b12.local
-.\deploy-pi.ps1                       # le dernier Pi utilisé
+.\deploy-pi.ps1 -Pi pi@num-5b12.local   # première installation
+.\deploy-pi.ps1 -Pi alice@num-abcd.local
+.\deploy-pi.ps1 -Pi num-abcd            # réutilise alice@num-abcd.local
+.\deploy-pi.ps1                       # le dernier Pi mis à jour avec succès
 .\deploy-pi.ps1 -Redemarrer           # copie, puis redémarre seulement num-link
 .\deploy-pi.ps1 -Essai C:\temp\essai  # ne se connecte pas : montre ce qui partirait
 .\deploy-pi.ps1 -Options --selftest   # options passées à install-pi.sh
@@ -62,8 +71,9 @@ try {
     New-Item -ItemType Directory $jeux | Out-Null
     $jeuxTar = Join-Path $stage 'jeux.tar'
     Invoke-Natif tar @('-C', (Join-Path $NumRoot 'tools\strates'), '-cf', $jeuxTar,
-        '--exclude', './build', '--exclude', './dist', '--exclude', './saves',
+        '--exclude', 'build', '--exclude', './dist', '--exclude', 'saves',
         '--exclude', '__pycache__', '--exclude', '*.pyc', '--exclude', '*.log',
+        '--exclude', '*.so', '--exclude', '*.dylib', '--exclude', '*.dll',
         '--exclude', '.DS_Store', '--exclude', './Jouer.command', '.')
     Invoke-Natif tar @('-xf', $jeuxTar, '-C', $jeux)
     Remove-Item $jeuxTar
@@ -146,7 +156,6 @@ try {
     $cible = Get-PiCible $Pi
     Write-Host "copie de tools\pi-sim vers ${cible}:$Dossier ($taille Ko compressés)"
     Invoke-Natif scp @('-q', $archive, $script, "${cible}:/tmp/")
-    Set-PiCible $cible
 
     $mode = 'install'
     if ($CopieSeule) { $mode = 'copie' } elseif ($Redemarrer) { $mode = 'restart' }
@@ -156,21 +165,22 @@ try {
     # -t : sudo peut demander le mot de passe dans cette fenêtre
     & ssh -t $cible $commande
     $statut = $LASTEXITCODE
+    if ($statut -ne 0) { throw "Installation interrompue sur $cible (code $statut)" }
 
+    $prochaine = $cible
     if ($mode -eq 'install') {
         # Le Pi a pris son nom unique : la prochaine fois, num-xxxx.local
         $nom = (& ssh $cible "sed -n 's/^NUM-NOM-HOTE=\([a-z0-9-]*\).*/\1/p' /tmp/num-install.log | tail -1") -join ''
         $nom = $nom.Trim()
         if ($nom) {
-            if ($cible -match '@') { $cible = ($cible -split '@')[0] + "@$nom.local" } else { $cible = "$nom.local" }
-            Set-PiCible $cible
-            Write-Host "Le Pi s'appelle maintenant $nom.local : ssh et deploy-pi.ps1 utiliseront $cible"
+            if ($cible -match '@') { $prochaine = ($cible -split '@')[0] + "@$nom.local" } else { $prochaine = "$nom.local" }
+            Write-Host "Le Pi s'appelle maintenant $nom.local : prochaine cible $prochaine"
             Write-Host "(effet complet après redémarrage du Pi : sudo reboot)"
         }
     } elseif ($mode -eq 'copie') {
         Write-Host "copie seule : pour installer ou mettre à jour le service, relancer sans -CopieSeule"
     }
-    if ($statut -ne 0) { throw "le Pi a répondu avec le code $statut" }
+    Set-PiCible $prochaine
 } finally {
     Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 }

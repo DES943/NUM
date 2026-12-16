@@ -1,4 +1,4 @@
-# NUM depuis un PC Windows
+﻿# NUM depuis un PC Windows
 
 Scripts PowerShell équivalents aux scripts Mac, pour préparer et mettre à jour
 le Raspberry Pi NUM. Ils utilisent `ssh`, `scp` et `tar`, fournis avec
@@ -59,7 +59,8 @@ cd C:\chemin\vers\NUM\tools\windows
 ## 3. Mettre à jour le Pi
 
 ```powershell
-.\deploy-pi.ps1                 # le dernier Pi utilisé
+.\deploy-pi.ps1 -Pi num-abcd    # nom court : reprend le compte connu pour ce Pi
+.\deploy-pi.ps1                 # le dernier Pi mis à jour avec succès
 .\deploy-pi.ps1 -Redemarrer     # copie, puis redémarre seulement le service
 .\deploy-pi.ps1 -CopieSeule     # copie sans rien installer
 .\deploy-pi.ps1 -Options --selftest

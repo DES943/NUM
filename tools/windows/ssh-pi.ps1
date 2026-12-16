@@ -41,10 +41,12 @@ if ($Cle) {
     return
 }
 
-Set-PiCible $cible
 if ($Commande) {
     & ssh -t $cible $Commande
 } else {
     & ssh $cible
 }
-exit $LASTEXITCODE
+$statut = $LASTEXITCODE
+# 255 : connexion impossible (nom, clé, réseau) : le Pi n'est pas retenu
+if ($statut -ne 255) { Set-PiCible $cible }
+exit $statut
