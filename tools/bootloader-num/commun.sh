@@ -193,25 +193,43 @@ options_inchangees() {
 # ecrire_interne FICHIER DOSSIER_TEMPORAIRE : écrit la flash interne par la
 # ROM de ST (avec ecrire_options, seuls endroits de ces scripts où dfu-util écrit), relit les 64 Ko
 # et compare. Renvoie 0 si la relecture est identique.
+# Le fichier est d'abord complété à 64 Ko par des 0xFF (l'état d'une flash
+# effacée) : la ROM ne reçoit que des blocs entiers de 2048 octets. Le
+# 16 décembre 2026, une image de 65484 octets (dernier bloc de 1996 octets)
+# a été relue différente, alors que la sauvegarde de 65536 octets, écrite
+# juste après par le même chemin, a été relue identique.
+# Une relecture différente est gardée dans $ECHECS, avec le nombre d'octets
+# différents et leurs adresses, pour savoir ce qui s'est passé.
+ECHECS="${NUM_BOOTLOADER_ECHECS:-$HOME/NUM-sauvegardes/bootloader/echecs}"
 ecrire_interne() {
     present "$ROM" || erreur "La calculatrice n'est plus dans la ROM de ST (6 + reset)."
     taille=$(wc -c < "$1" | tr -d ' ')
-    dire "Écriture de $taille octets à $INTERNE par la ROM de ST…"
+    [ "$taille" -le "$TAILLE_INTERNE" ] || erreur "Fichier plus grand que la flash interne : rien n'a été écrit."
+    plein="$2/a-ecrire.bin"
+    { cat "$1"; head -c "$((TAILLE_INTERNE - taille))" /dev/zero | LC_ALL=C tr '\000' '\377'; } > "$plein"
+    [ "$(wc -c < "$plein" | tr -d ' ')" = "$TAILLE_INTERNE" ] && head -c "$taille" "$plein" | cmp -s - "$1" \
+        || erreur "Fichier complété incorrect : rien n'a été écrit."
+    dire "Écriture de $TAILLE_INTERNE octets ($taille, puis des 0xFF) à $INTERNE par la ROM de ST…"
     if [ -n "$PI" ]; then
         distant="/tmp/num-bootloader-ecriture-$$.bin"
-        scp -q "$1" "$PI:$distant"
+        scp -q "$plein" "$PI:$distant"
         ssh -o BatchMode=yes "$PI" "sudo -n dfu-util -d $ROM -a 0 -s $INTERNE -D $distant; rm -f $distant" || true
     else
-        dfu-util -d "$ROM" -a 0 -s "$INTERNE" -D "$1" || true
+        dfu-util -d "$ROM" -a 0 -s "$INTERNE" -D "$plein" || true
     fi
     dire "Relecture…"
     lire "$ROM" 0 "$INTERNE" "$TAILLE_INTERNE" "$2/relu.bin" || { dire "!! relecture incomplète"; return 1; }
-    if head -c "$taille" "$2/relu.bin" | cmp -s - "$1" \
-        && [ "$(tail -c +"$((taille + 1))" "$2/relu.bin" | LC_ALL=C tr -d '\377' | wc -c | tr -d ' ')" = 0 ]; then
+    if cmp -s "$2/relu.bin" "$plein"; then
         dire "Relecture identique ($taille octets, le reste des 64 Ko effacé)."
         return 0
     fi
     dire "!! la relecture diffère de l'image"
+    garde="$ECHECS/relecture-$(date +%Y%m%d-%H%M%S)-$$.bin"
+    if mkdir -p "$ECHECS" 2>/dev/null && cp "$2/relu.bin" "$garde" && cp "$plein" "$garde.attendu"; then
+        ecarts=$(cmp -l "$garde.attendu" "$garde" 2>/dev/null | awk 'NR==1{p=$1} {d=$1} END{if(NR) printf "%d octets différents, du décalage 0x%X au décalage 0x%X", NR, p-1, d-1}')
+        dire "   $ecarts"
+        dire "   relecture gardée : $garde (attendu : $garde.attendu)"
+    fi
     return 1
 }
 

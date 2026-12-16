@@ -289,6 +289,28 @@ calculatrice reste dans la ROM, écran noir, et c'est le **bouton reset** qui
 fait le premier démarrage. Une calculatrice à la fois, la première
 entièrement validée avant la seconde.
 
+### Premier essai du 16 décembre 2026 : relecture différente, sauvegarde remise
+
+Après le « GO bootloader », `installer.sh` a écrit l'image de 65 484 octets
+par la ROM de ST. La relecture des 64 Ko n'était pas celle attendue : le script
+a aussitôt réécrit la sauvegarde `a1edfd63…` (65 536 octets), relue identique,
+et les octets d'option relus étaient ceux d'avant. La calculatrice n'a jamais
+démarré sur l'image de NUM.
+
+Le script ne gardait pas la relecture différente : on ne sait donc pas quels
+octets étaient faux. Seule différence connue entre les deux écritures : la
+taille. L'image finit par un bloc incomplet (1 996 octets sur 2 048), la
+sauvegarde ne contient que des blocs entiers. Ce n'est qu'une piste, pas une
+cause établie.
+
+Depuis, `ecrire_interne` (`commun.sh`) :
+
+- complète le fichier à 64 Ko par des `0xFF` avant de l'envoyer (même contenu
+  de flash, mais uniquement des blocs entiers, comme l'écriture qui a réussi) ;
+- garde une relecture différente dans `~/NUM-sauvegardes/bootloader/echecs/`
+  (`NUM_BOOTLOADER_ECHECS`) et affiche le nombre d'octets différents et leurs
+  adresses.
+
 ### Après l'écriture : essais, dans l'ordre
 
 | # | Geste | Attendu |
