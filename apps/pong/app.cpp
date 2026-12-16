@@ -23,6 +23,7 @@ App::App(Snapshot * snapshot) :
   m_session(&m_link, "NUM Pong"),
   m_controller(&m_modalViewController, &m_session)
 {
+  m_session.setInbox(Link::Session::k_capabilityInboxChat);    // messages rangés pour Discussion (inbox.h)
 }
 
 }

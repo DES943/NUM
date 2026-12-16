@@ -25,12 +25,13 @@ apps_src += $(num_link_src)
 endif
 
 # Nom et heure du module (À propos, Labo), présence : toujours compilés, même sans liaison
-apps_src += apps/shared/link/module_info.cpp apps/shared/link/num_icons.cpp apps/shared/link/presence.cpp apps/shared/link/waiting_view.cpp apps/shared/link/notifications.cpp
+apps_src += apps/shared/link/inbox.cpp apps/shared/link/module_info.cpp apps/shared/link/num_icons.cpp apps/shared/link/presence.cpp apps/shared/link/waiting_view.cpp apps/shared/link/notifications.cpp
 
-tests_src += $(num_link_src) apps/shared/link/module_info.cpp apps/shared/link/notifications.cpp apps/shared/link/presence.cpp $(addprefix apps/shared/link/test/,\
+tests_src += $(num_link_src) apps/shared/link/inbox.cpp apps/shared/link/module_info.cpp apps/shared/link/notifications.cpp apps/shared/link/presence.cpp $(addprefix apps/shared/link/test/,\
   link.cpp \
   drawable_text.cpp \
   files.cpp \
   fast.cpp \
+  inbox.cpp \
 )
 endif

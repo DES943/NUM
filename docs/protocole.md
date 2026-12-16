@@ -212,7 +212,7 @@ attente. Les `ACK` partent toujours en priorité contrôle.
 | 1 | rôle : `1` calculatrice, `2` Pi |
 | 2 | MTU maximal accepté en réception |
 | 1 | fenêtre du canal 1 acceptée en réception (1 à 24 ; chaque côté émet avec le plus petit des deux : 4 en USB direct, 24 proposé par pi-sim en Wi-Fi et en Bluetooth, docs/sans-fil.md §2) |
-| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage, 6 `MODULE` compris, 7 `NOTIFY` compris) |
+| 2 | capacités (bits : 0 fichiers, 1 chat, 2 rapide, 3 Python, 4 relais Pi local, 5 avis d'appairage, 6 `MODULE` compris, 7 `NOTIFY` compris, 8 chat reçu en arrière-plan : l'app range le port 1 pour Discussion, 9 fichiers reçus en arrière-plan : l'app a le service fichiers ; 8 et 9 seulement dans le HELLO d'une app NUM autre que Discussion, `docs/sans-fil.md`) |
 | 1 + n | nom lisible (longueur puis UTF-8, ≤ 32 octets), ex. `NUM 1.1` |
 
 Valeurs effectives : MTU = minimum des deux, fenêtre = minimum des deux.

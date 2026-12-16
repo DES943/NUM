@@ -3,6 +3,7 @@
 
 #include <escher.h>
 #include "chat_controller.h"
+#include <apps/shared/link/inbox.h>
 #if NUM_LINK
 #include "link_transport.h"
 #else
@@ -21,12 +22,17 @@ public:
     bool slowKeyRepeat() override { return true; }
     HomeVisibility homeVisibility() override { return HomeVisibility::LaboOnly; }
   };
-  class Snapshot : public ::App::Snapshot {
+  /* Le Snapshot est aussi la boîte de réception de Discussion (inbox.h) :
+   * les messages reçus par une autre app NUM (Labo, Fichiers, Vidéo…) sont
+   * rangés dans m_conversations et lus à la prochaine ouverture. */
+  class Snapshot : public ::App::Snapshot, public Link::ChatInbox {
   public:
+    Snapshot() { Link::SetChatInbox(this); }
     App * unpack(Container * container) override;
     Descriptor * descriptor() override;
     void reset() override { m_conversations.reset(); }
     Conversations * conversations() { return &m_conversations; }
+    void storeReceived(const char * peer, const char * text) override;
   private:
     // Fils de Discussion en RAM jusqu'au reset (point 17)
     Conversations m_conversations;

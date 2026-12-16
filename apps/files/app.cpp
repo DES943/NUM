@@ -25,6 +25,7 @@ App::App(Snapshot * snapshot) :
   m_controller(&m_modalViewController, &m_session, &m_files)
 {
   m_session.setReliableHandler(&m_files);
+  m_session.setInbox(Link::Session::k_capabilityInboxChat | Link::Session::k_capabilityInboxFiles);
 }
 
 }

@@ -39,6 +39,7 @@ App::App(Snapshot * s) :
   m_session(&m_link, "NUM Jeux"),
   m_controller(&m_modalViewController, &m_session)
 {
+  m_session.setInbox(Link::Session::k_capabilityInboxChat);    // messages rangés pour Discussion (inbox.h)
 }
 
 // --- Bandeau des notifications (comme Vidéo) ---

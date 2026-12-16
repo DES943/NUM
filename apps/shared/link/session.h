@@ -71,6 +71,9 @@ public:
   static constexpr uint16_t k_capabilityPairingNotice = 1 << 5;
   static constexpr uint16_t k_capabilityModule = 1 << 6;     // MODULE (0x19) compris
   static constexpr uint16_t k_capabilityNotify = 1 << 7;     // NOTIFY (0x1B) compris
+  // Réception en arrière-plan (inbox.h) : chat (port 1) rangé pour Discussion ; fichiers (port 2)
+  static constexpr uint16_t k_capabilityInboxChat = 1 << 8;
+  static constexpr uint16_t k_capabilityInboxFiles = 1 << 9;
   static constexpr size_t k_pairingNoticeIdSize = 4;
   static constexpr uint64_t k_pingAfterMs = 1000;
   static constexpr uint64_t k_lostAfterMs = 3000;
@@ -112,6 +115,12 @@ public:
     sendControl(Type::PairingNoticeAck, payload, sizeof(payload));
   }
   uint16_t remoteCapabilities() const { return m_remoteCapabilities; }
+  /* Boîte de réception de cette app (k_capabilityInbox…), annoncée dans le
+   * HELLO : à régler avant l'ouverture de la liaison. Avec le chat, les
+   * messages du port 1 vont dans l'historique de Discussion, pas dans
+   * receiveNormal. Les fichiers demandent un FileService (setReliableHandler). */
+  void setInbox(uint16_t capabilities) { m_inbox = capabilities & (k_capabilityInboxChat | k_capabilityInboxFiles); }
+  uint16_t inbox() const { return m_inbox; }
   // Nom lisible du HELLO de l'autre côté (« Mac de Martin (Wi-Fi) »), "" avant
   const char * remoteName() const { return m_remoteName; }
   static constexpr size_t k_remoteNameSize = 33;
@@ -226,6 +235,7 @@ private:
   bool m_connected;
   uint16_t m_mtu;
   uint16_t m_remoteCapabilities;
+  uint16_t m_inbox;                 // capacités de réception en arrière-plan de cette app
   char m_remoteName[k_remoteNameSize];
 
   // Canal 2, émission (le message en tête de file est celui en attente d'ACK)

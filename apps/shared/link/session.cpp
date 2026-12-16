@@ -1,4 +1,5 @@
 #include "session.h"
+#include "inbox.h"
 #include "module_info.h"
 #include "notifications.h"
 #include "presence.h"
@@ -73,7 +74,8 @@ Session::Session(ByteLink * link, const char * name) :
   m_reliableHandler(nullptr),
   m_pairingHandler(nullptr),
   m_fastHandler(nullptr),
-  m_fastHandlerPort(0)
+  m_fastHandlerPort(0),
+  m_inbox(0)
 {
   memset(m_fastLatestOnly, 0, sizeof(m_fastLatestOnly));
   resetState();
@@ -330,6 +332,11 @@ void Session::handleNormal(const Frame & frame) {
       handleBenchCommand(frame.payload, frame.length);
       m_hasLastDelivered = true;
       m_lastDelivered = frame.seq;
+    } else if (!duplicate && frame.port == k_portChat && (m_inbox & k_capabilityInboxChat)
+               && StoreBackgroundChat(*this, frame.payload, frame.length)) {
+      // Réception en arrière-plan : rangé dans l'historique de Discussion
+      m_hasLastDelivered = true;
+      m_lastDelivered = frame.seq;
     } else if (!duplicate) {
       Message * slot = m_normalRx.pushBack();
       if (slot == nullptr) {
@@ -373,7 +380,7 @@ uint16_t Session::helloPayload(uint8_t * buffer) const {
   // MTU de réception (§4) : on n'émet jamais plus de k_mtu (m_mtu)
   buffer[2] = k_rxMtu & 0xFF;
   buffer[3] = k_rxMtu >> 8;
-  uint16_t capabilities = k_capabilityFiles | k_capabilityChat | k_capabilityModule | k_capabilityNotify;
+  uint16_t capabilities = k_capabilityFiles | k_capabilityChat | k_capabilityModule | k_capabilityNotify | m_inbox;
   if (m_pairingHandler != nullptr) {
     capabilities |= k_capabilityPairingNotice;
   }

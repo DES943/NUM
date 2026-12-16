@@ -29,8 +29,13 @@ App::App(Snapshot * snapshot) :
   ::App(snapshot, &m_controller),
   m_link(),
   m_session(&m_link, "NUM Labo"),
+  m_files(&m_session),
   m_controller(&m_modalViewController, &m_session, snapshot->lockout(), snapshot->menu(), TakeMenuRequest())
 {
+  /* Réception en arrière-plan (inbox.h) : messages rangés pour Discussion,
+   * scripts reçus comme dans Fichiers ; un Pi d'avant n'envoie rien ici */
+  m_session.setReliableHandler(&m_files);
+  m_session.setInbox(Link::Session::k_capabilityInboxChat | Link::Session::k_capabilityInboxFiles);
 }
 
 }

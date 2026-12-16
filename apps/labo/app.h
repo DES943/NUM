@@ -4,6 +4,7 @@
 #include <escher.h>
 #include <apps/shared/link/platform_link.h>
 #include <apps/shared/link/session.h>
+#include <apps/shared/link/file_service.h>
 #include "labo_controller.h"
 #include "logic.h"
 
@@ -42,6 +43,7 @@ private:
    * notifications aussi dans le menu ; elle ne s'ouvre qu'avec le câble */
   Link::PlatformLink m_link;
   Link::Session m_session;
+  Link::FileService m_files;          // scripts reçus en arrière-plan (inbox.h)
   LaboController m_controller;
 };
 
