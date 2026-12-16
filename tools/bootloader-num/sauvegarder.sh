@@ -40,7 +40,13 @@ if present "$ROM"; then
     lire "$ROM" 0 "$INTERNE" "$TAILLE_INTERNE" "$TMP/bootloader.bin" || erreur "Lecture de la flash interne incomplète."
     if lire "$ROM" 1 0x1FFF0000 32 "$TMP/options.bin"; then
         dire "Octets d'option :"
-        controler_options "$TMP/options.bin" || dire "  => NE PAS toucher au bootloader de cette calculatrice."
+        code=0
+        controler_options "$TMP/options.bin" || code=$?
+        case "$code" in
+            0) ;;
+            3) dire "  => installer.sh et restaurer.sh lèveront cette protection avant d'écrire, puis la remettront." ;;
+            *) dire "  => NE PAS toucher au bootloader de cette calculatrice." ;;
+        esac
     else
         dire "Octets d'option non lus par la ROM : utiliser « num flash --etat » (Labo > Outils > Flash)."
     fi
@@ -50,7 +56,10 @@ elif present "$DFU"; then
     lire "$DFU" 0 "$INTERNE" "$TAILLE_INTERNE" "$TMP/bootloader.bin" force || erreur "Lecture de la flash interne incomplète."
     if lire "$DFU" 0 0x40023C14 8 "$TMP/optcr.bin" force; then
         add1=$(( $(octet "$TMP/optcr.bin" 6) + 256 * $(octet "$TMP/optcr.bin" 7) ))
+        wrp=$(octet "$TMP/optcr.bin" 2)
         dire "FLASH_OPTCR1 : BOOT_ADD1 = $(printf '0x%04X' "$add1") (0x0040 attendu : secours matériel par 6 + reset)"
+        dire "FLASH_OPTCR  : nWRP = $(printf '0x%02X' "$wrp") (0xF0 normal ici : posé pour la session par le bootloader,"
+        dire "               sans programmation ; la valeur permanente se lit par la ROM, 6 + reset)"
     fi
 else
     erreur "Calculatrice introuvable. Labo > Outils > Flash, ou 6 + reset, puis relancer."

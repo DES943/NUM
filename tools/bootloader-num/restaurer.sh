@@ -12,7 +12,9 @@
 # (vérifié par sauvegarder.sh et « num flash --etat » avant tout essai).
 #
 # Contrôles : la sauvegarde ressemble au bootloader officiel 1.1.4 et son
-# empreinte est celle notée dans le .sha256 voisin. Puis écriture, relecture
+# empreinte est celle notée dans le .sha256 voisin ; octets d'option comme
+# dans installer.sh (RDP 0xAA, BOOT_ADD1 d'usine ; protection permanente des
+# secteurs 0 à 3 levée avant, remise après). Puis écriture, relecture
 # complète, comparaison. En cas d'écart : NE PAS appuyer sur reset, relancer
 # ce script (la ROM reste là ; au pire, 6 + reset y ramène).
 
@@ -39,11 +41,16 @@ present "$ROM" || erreur "Calculatrice introuvable dans la ROM de ST : tenir 6, 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Octets d'option : même contrôle qu'installer.sh, protection permanente
+# levée avant et remise après
+preparer_options "$TMP"
+present "$ROM" || erreur "La calculatrice n'est plus dans la ROM de ST : rien n'a été écrit."
+
 dire ""
 dire "Le bootloader de la calculatrice va être REMPLACÉ par cette sauvegarde."
 confirmer "RESTAURER"
 if ecrire_interne "$IMAGE" "$TMP"; then
-    quitter_rom
+    if [ "$OPTIONS_LEVEES" = 1 ]; then remettre_options "$TMP"; else quitter_rom; fi
     dire "Bootloader restauré. La calculatrice redémarre : le menu du bootloader doit s'afficher"
     dire "(sinon : bouton reset). Vérifier : 5 (About) affiche « Version 1.1.4 - RECOVER.26.4.1 »."
 else

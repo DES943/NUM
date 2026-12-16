@@ -76,20 +76,92 @@ empreinte() { shasum -a 256 "$1" | cut -d' ' -f1; }
 # octet FICHIER POSITION : valeur décimale d'un octet
 octet() { od -An -tu1 -j "$2" -N 1 "$1" | tr -d ' '; }
 
-# Octets d'option lus par la ROM (32 octets à 0x1FFF0000). Affiche ce qui
-# compte ; renvoie 0 si le secours matériel par 6 + reset existe (BOOT_ADD1
-# d'usine) et que rien ne protège la flash interne.
+# Octets d'option : 32 octets lus par la ROM en 0x1FFF0000 (alt 1). Toute
+# la logique est dans options.py (testé) ; ici, seulement la lecture et
+# l'écriture DFU.
+OPTIONS="$ICI/options.py"
+ADRESSE_OPTIONS=0x1FFF0000
+OPTIONS_LEVEES=0
+
+# controler_options FICHIER : 0 rien n'interdit d'écrire ; 3 bon, mais flash
+# interne protégée en permanence (à lever) ; 1 refus (RDP, BOOT_ADD1)
 controler_options() {
-    rdp=$(octet "$1" 1)
-    wrp=$(octet "$1" 8)
-    add1=$(( $(octet "$1" 24) + 256 * $(octet "$1" 25) ))
-    dire "  RDP        : $(printf '0x%02X' "$rdp") (0xAA attendu : lecture et écriture libres)"
-    dire "  nWRP       : $(printf '0x%02X' "$wrp") (les 4 bits de poids faible à 1 : flash interne non protégée)"
-    dire "  BOOT_ADD1  : $(printf '0x%04X' "$add1") (0x0040 attendu : 6 + reset démarre la ROM de ST par le matériel)"
-    [ "$rdp" = 170 ] || { dire "  !! protection en lecture active"; return 1; }
-    [ $((wrp & 15)) = 15 ] || { dire "  !! secteurs de la flash interne protégés en écriture"; return 1; }
-    [ "$add1" = 64 ] || { dire "  !! BOOT_ADD1 n'est pas la valeur d'usine : pas de secours matériel"; return 1; }
-    return 0
+    code=0
+    python3 "$OPTIONS" controler "$1" || code=$?
+    return $code
+}
+
+# alt_options : l'alt 1 de la ROM est bien « Option Bytes » (refus sinon)
+alt_options() {
+    dfu_util -l 2>/dev/null | grep -i "\[$ROM\]" | grep -i "alt=1" | grep -qi "option" \
+        || erreur "L'alt 1 de la ROM n'est pas « Option Bytes » (dfu-util -l) : rien n'a été écrit."
+}
+
+# ecrire_options FICHIER : SECOND et dernier endroit où ces scripts écrivent.
+# La ROM programme les octets d'option puis fait un reset (la calculatrice
+# quitte la ROM : il faut refaire 6 + reset pour la suite).
+ecrire_options() {
+    present "$ROM" || erreur "La calculatrice n'est plus dans la ROM de ST (6 + reset)."
+    [ "$(wc -c < "$1" | tr -d ' ')" = 32 ] || erreur "Octets d'option : 32 octets attendus."
+    alt_options
+    dire "Écriture des octets d'option par la ROM de ST (la calculatrice redémarre)…"
+    if [ -n "$PI" ]; then
+        distant="/tmp/num-bootloader-options-$$.bin"
+        scp -q "$1" "$PI:$distant"
+        ssh -o BatchMode=yes "$PI" "sudo -n dfu-util -d $ROM -a 1 -s $ADRESSE_OPTIONS:will-reset -D $distant; rm -f $distant" || true
+    else
+        dfu-util -d "$ROM" -a 1 -s "$ADRESSE_OPTIONS:will-reset" -D "$1" || true
+    fi
+}
+
+# relire_options ATTENDU DOSSIER NOM : refaire 6 + reset, relire, comparer
+relire_options() {
+    sleep 3
+    dire "Tenir 6, appuyer sur reset, relâcher (écran noir). J'attends la ROM de ST (2 min)…"
+    attendre "$ROM" 120 || erreur "La calculatrice n'est pas revenue dans la ROM de ST."
+    lire "$ROM" 1 "$ADRESSE_OPTIONS" 32 "$2/$3" || erreur "Octets d'option illisibles après l'écriture."
+    python3 "$OPTIONS" comparer "$1" "$2/$3"
+}
+
+# preparer_options DOSSIER : lit et contrôle les octets d'option
+# (DOSSIER/options-avant.bin). Flash interne protégée en permanence : la
+# protection des secteurs 0 à 3 est levée (et elle seule : RDP, BOOT_ADD0 et
+# BOOT_ADD1 recopiés et contrôlés), puis relue. OPTIONS_LEVEES=1 alors.
+preparer_options() {
+    lire "$ROM" 1 "$ADRESSE_OPTIONS" 32 "$1/options-avant.bin" \
+        || erreur "Octets d'option illisibles par la ROM : rien n'a été écrit (docs/bootloader-num.md, « Octets d'option »)."
+    dire "Octets d'option :"
+    code=0
+    controler_options "$1/options-avant.bin" || code=$?
+    case "$code" in
+        0) return 0 ;;
+        3) ;;
+        *) erreur "Conditions du secours matériel non réunies : rien n'a été écrit." ;;
+    esac
+    python3 "$OPTIONS" lever "$1/options-avant.bin" "$1/options-levees.bin" || erreur "Rien n'a été écrit."
+    dire ""
+    dire "La flash interne est protégée en écriture EN PERMANENCE (nWRP) : la ROM refuserait d'écrire."
+    dire "Étape 1 : lever cette protection (secteurs 0 à 3 seulement ; RDP et BOOT_ADD inchangés)."
+    confirmer "LEVER LA PROTECTION"
+    ecrire_options "$1/options-levees.bin"
+    relire_options "$1/options-levees.bin" "$1" options-apres-levee.bin \
+        || erreur "Octets d'option inattendus après la levée : rien n'a été écrit dans la flash. Les remettre : docs/bootloader-num.md."
+    OPTIONS_LEVEES=1
+    dire "Protection levée et relue."
+}
+
+# remettre_options DOSSIER : remet les octets d'option d'avant si
+# preparer_options les a changés, puis relit et compare
+remettre_options() {
+    [ "$OPTIONS_LEVEES" = 1 ] || return 0
+    dire "Remise de la protection d'origine (octets d'option d'avant)…"
+    present "$ROM" || { dire "Tenir 6, appuyer sur reset, relâcher : j'attends la ROM (2 min)…"; attendre "$ROM" 120 \
+        || erreur "ROM absente : protection non remise. Relancer la remise (docs/bootloader-num.md)."; }
+    ecrire_options "$1/options-avant.bin"
+    relire_options "$1/options-avant.bin" "$1" options-remises.bin \
+        || erreur "Octets d'option remis différents de ceux d'avant : voir docs/bootloader-num.md."
+    OPTIONS_LEVEES=0
+    dire "Protection d'origine remise et relue. Bouton reset pour quitter la ROM."
 }
 
 # confirmer PHRASE : l'utilisateur doit la taper en entier, au clavier
@@ -101,7 +173,7 @@ confirmer() {
 }
 
 # ecrire_interne FICHIER DOSSIER_TEMPORAIRE : écrit la flash interne par la
-# ROM de ST (seul endroit de ces scripts où dfu-util écrit), relit les 64 Ko
+# ROM de ST (avec ecrire_options, seuls endroits de ces scripts où dfu-util écrit), relit les 64 Ko
 # et compare. Renvoie 0 si la relecture est identique.
 ecrire_interne() {
     present "$ROM" || erreur "La calculatrice n'est plus dans la ROM de ST (6 + reset)."

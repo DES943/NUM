@@ -13,8 +13,11 @@
 #   - la sauvegarde vient de sauvegarder.sh, empreinte intacte ;
 #   - la flash interne lue À L'INSTANT par la ROM est identique à cette
 #     sauvegarde : elle est donc bien celle de CETTE calculatrice ;
-#   - octets d'option lus par la ROM : pas de protection, BOOT_ADD1 d'usine
-#     (6 + reset reste un secours matériel, même avec un bootloader raté) ;
+#   - octets d'option lus par la ROM : RDP 0xAA, BOOT_ADD1 d'usine (6 + reset
+#     reste un secours matériel, même avec un bootloader raté). Si les
+#     secteurs 0 à 3 sont protégés EN PERMANENCE (nWRP), la protection est
+#     levée avant l'écriture (seul l'octet nWRP change, relu et contrôlé) et
+#     remise après ; RDP, BOOT_ADD0 et BOOT_ADD1 ne sont jamais modifiés ;
 #   - confirmation tapée à la main.
 # Après l'écriture : relecture complète et comparaison. En cas d'écart, le
 # script remet aussitôt la sauvegarde, sans quitter la ROM.
@@ -54,24 +57,28 @@ lire "$ROM" 0 "$INTERNE" "$TAILLE_INTERNE" "$TMP/actuel.bin" || erreur "Lecture 
 cmp -s "$TMP/actuel.bin" "$SAUVEGARDE" \
     || erreur "Le bootloader en place n'est pas celui de la sauvegarde (autre calculatrice ?) : refaire sauvegarder.sh. Rien n'a été écrit."
 dire "Identique à la sauvegarde."
-lire "$ROM" 1 0x1FFF0000 32 "$TMP/options.bin" \
-    || erreur "Octets d'option illisibles par la ROM : rien n'a été écrit (docs/bootloader-num.md, « Octets d'option »)."
-dire "Octets d'option :"
-controler_options "$TMP/options.bin" || erreur "Conditions du secours matériel non réunies : rien n'a été écrit."
+# Octets d'option : RDP 0xAA et BOOT_ADD1 d'usine exigés ; une protection
+# permanente des secteurs 0 à 3 est levée ici et remise après (commun.sh)
+preparer_options "$TMP"
+present "$ROM" || erreur "La calculatrice n'est plus dans la ROM de ST : rien n'a été écrit."
 
 dire ""
 dire "Le bootloader de la calculatrice va être REMPLACÉ par celui de NUM."
 dire "Retour en arrière : ./tools/bootloader-num/restaurer.sh $SAUVEGARDE"
 confirmer "ECRIRE LE BOOTLOADER"
 if ecrire_interne "$IMAGE" "$TMP"; then
-    quitter_rom
+    if [ "$OPTIONS_LEVEES" = 1 ]; then
+        remettre_options "$TMP"        # la ROM redémarre la calculatrice
+    else
+        quitter_rom
+    fi
     dire "Bootloader de NUM écrit et relu. La calculatrice redémarre sur le slot B (Epsilon)."
     dire "Essais à faire maintenant : docs/bootloader-num.md, « Après l'écriture »."
     exit 0
 fi
 dire "ÉCHEC de la vérification : remise de la sauvegarde, sans quitter la ROM."
 if ecrire_interne "$SAUVEGARDE" "$TMP"; then
-    quitter_rom
+    if [ "$OPTIONS_LEVEES" = 1 ]; then remettre_options "$TMP"; else quitter_rom; fi
     dire "Sauvegarde remise et relue : la calculatrice est comme avant."
 else
     dire "La sauvegarde n'a pas pu être remise. NE PAS appuyer sur reset."
