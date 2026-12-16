@@ -50,9 +50,9 @@ dire ""
 dire "Le bootloader de la calculatrice va être REMPLACÉ par cette sauvegarde."
 confirmer "RESTAURER"
 if ecrire_interne "$IMAGE" "$TMP"; then
-    if [ "$OPTIONS_LEVEES" = 1 ]; then remettre_options "$TMP"; else quitter_rom; fi
-    dire "Bootloader restauré. La calculatrice redémarre : le menu du bootloader doit s'afficher"
-    dire "(sinon : bouton reset). Vérifier : 5 (About) affiche « Version 1.1.4 - RECOVER.26.4.1 »."
+    if [ "$OPTIONS_LEVEES" = 1 ]; then remettre_options "$TMP"; else options_inchangees "$TMP" || true; quitter_rom; fi
+    dire "Bootloader restauré. Au reset, le menu du bootloader doit s'afficher."
+    dire "Vérifier : 5 (About) affiche « Version 1.1.4 - RECOVER.26.4.1 »."
 else
     dire "ÉCHEC. Ne pas appuyer sur reset. Relancer : $0 $IMAGE"
     dire "Si la calculatrice a quitté la ROM : tenir 6, reset, relâcher, puis relancer."

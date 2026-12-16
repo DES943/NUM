@@ -6,6 +6,7 @@
 #if NUM_DFU_SLOT_A_ONLY
 #include <drivers/board.h>
 #include <drivers/cache.h>
+#include <drivers/slot_a_request.h>
 #include "../dfu_guard.h"
 #endif
 
@@ -159,15 +160,34 @@ static void warmBootSlotA(bool afterFlash) {
   );
   __builtin_unreachable();
 }
+
+/* NUM : avec le bootloader de NUM (marque en flash interne), un vrai reset
+ * remplace le démarrage à chaud : la demande « slot A » est posée, le
+ * bootloader relit les modes examen, reverrouille le slot B et la flash
+ * interne, puis démarre le slot A. Le mot de fin de mise à jour survit au
+ * reset comme la demande (aucun des deux n'est dans une pile).
+ * Revient sans rien faire avec le bootloader officiel, ou si le slot A
+ * n'est pas démarrable. */
+static void resetIntoSlotA(bool afterFlash) {
+  Cache::cleanInvalidateDCache();
+  if (!SlotARequest::BootloaderReadsIt()
+   || !DFUGuard::BootableSlot(reinterpret_cast<const uint32_t *>(DFUGuard::k_slotAStart))) {
+    return;
+  }
+  *reinterpret_cast<volatile uint32_t *>(Ion::USB::k_updateBootFlagAddress) = afterFlash ? Ion::USB::k_updateBootFlagMagic : 0;
+  Reset::coreToSlotA();
+}
 #endif
 
 void Device::leave(uint32_t leaveAddress, bool afterFlash) {
 #if NUM_DFU_SLOT_A_ONLY
   if (leaveAddress == DFUGuard::k_slotAStart) {
+    resetIntoSlotA(afterFlash);
     warmBootSlotA(afterFlash);
   }
   /* Autre adresse (0x08000000 : « retour au bootloader »), ou slot A sans
-   * en-tête valide : reset, donc menu du bootloader. L'ancien saut vers
+   * en-tête valide : reset, donc menu du bootloader (ou Epsilon, avec le
+   * bootloader de NUM : aucune demande n'est posée ici). L'ancien saut vers
    * leaveAddress lisait une pile et un point d'entrée là où un slot porte
    * 8 octets FF : écran figé jusqu'au bouton reset. */
   Ion::Device::Reset::core();

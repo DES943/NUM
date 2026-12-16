@@ -164,12 +164,29 @@ remettre_options() {
     dire "Protection d'origine remise et relue. Bouton reset pour quitter la ROM."
 }
 
-# confirmer PHRASE : l'utilisateur doit la taper en entier, au clavier
+# confirmer PHRASE : l'utilisateur doit la taper en entier, au clavier. Sans
+# terminal (script lancé par un outil), la phrase vient de NUM_CONFIRMATION :
+# une seule phrase, donc une seule des écritures possibles est autorisée
+# (lever une protection permanente en demanderait une autre : arrêt).
 confirmer() {
-    [ -r /dev/tty ] || erreur "Pas de terminal : ce script ne s'utilise qu'à la main."
+    if [ -n "${NUM_CONFIRMATION:-}" ]; then
+        [ "$NUM_CONFIRMATION" = "$1" ] || erreur "Abandon : « $1 » demandé, NUM_CONFIRMATION dit autre chose. Rien n'a été écrit."
+        dire "Confirmation donnée par NUM_CONFIRMATION : $1"
+        return 0
+    fi
+    { : < /dev/tty; } 2>/dev/null || erreur "Pas de terminal : lancer à la main, ou NUM_CONFIRMATION=\"$1\"."
     printf 'Pour continuer, tape exactement : %s\n> ' "$1"
     read -r reponse < /dev/tty || reponse=""
     [ "$reponse" = "$1" ] || erreur "Abandon : rien n'a été écrit."
+}
+
+# options_inchangees DOSSIER : relit les octets d'option après l'écriture de
+# la flash (lecture seule) et les compare à ceux d'avant
+options_inchangees() {
+    lire "$ROM" 1 "$ADRESSE_OPTIONS" 32 "$1/options-apres.bin" || { dire "!! octets d'option illisibles après l'écriture"; return 1; }
+    dire "Octets d'option après l'écriture :"
+    python3 "$OPTIONS" controler "$1/options-apres.bin" || true
+    python3 "$OPTIONS" comparer "$1/options-avant.bin" "$1/options-apres.bin"
 }
 
 # ecrire_interne FICHIER DOSSIER_TEMPORAIRE : écrit la flash interne par la
@@ -188,15 +205,18 @@ ecrire_interne() {
     fi
     dire "Relecture…"
     lire "$ROM" 0 "$INTERNE" "$TAILLE_INTERNE" "$2/relu.bin" || { dire "!! relecture incomplète"; return 1; }
-    if head -c "$taille" "$2/relu.bin" | cmp -s - "$1"; then
-        dire "Relecture identique ($taille octets)."
+    if head -c "$taille" "$2/relu.bin" | cmp -s - "$1" \
+        && [ "$(tail -c +"$((taille + 1))" "$2/relu.bin" | LC_ALL=C tr -d '\377' | wc -c | tr -d ' ')" = 0 ]; then
+        dire "Relecture identique ($taille octets, le reste des 64 Ko effacé)."
         return 0
     fi
     dire "!! la relecture diffère de l'image"
     return 1
 }
 
-# quitter_rom : la ROM lance le bootloader qui vient d'être écrit
+# quitter_rom : rien n'est envoyé à la ROM. Elle pourrait sauter dans le
+# bootloader (« leave »), mais il démarrerait alors dans l'état laissé par la
+# ROM (USB, horloges) : le premier démarrage se fait par le bouton reset.
 quitter_rom() {
-    dfu_util -d "$ROM" -a 0 -s "$INTERNE:leave" >/dev/null 2>&1 || true
+    dire "La calculatrice attend dans la ROM de ST (écran noir) : bouton reset pour démarrer."
 }

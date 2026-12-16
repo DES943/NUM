@@ -32,6 +32,8 @@ SLOT_A = 0x90000000          # seule adresse où cette commande écrit
 SLOT_B = 0x90400000
 SLOT_SIZE = 0x400000
 INTERNAL_FLASH = 0x08000000  # bootloader : lu (--etat), jamais écrit
+BOOT_MARK_OFFSET = 0xFFC8    # mot « NUM1 » du bootloader de NUM (slot_a_request.h), petit-boutiste
+BOOT_MARK = (0x4E554D31).to_bytes(4, "little")
 INTERNAL_SIZE = 0x10000
 OPTION_BYTES = 0x1FFF0000
 FLASH_OPTCR = 0x40023C14     # OPTCR puis OPTCR1 (8 octets)
@@ -531,7 +533,7 @@ def _kb(size: int) -> str:
 MANUAL_HELP = """La calculatrice n'est pas en mode mise à jour. Au choix :
   - ouvre le Labo (son menu) : la mise à jour démarre toute seule ;
   - ou Labo > Outils > Flash ;
-  - si NUM ne démarre plus : bouton reset, puis 4 et 1 dans le menu du bootloader.
+  - si NUM ne démarre plus : tenir 4 et appuyer sur reset (menu du bootloader), puis 4 et 1.
 (6 + reset ne convient pas ici : la ROM de ST ne sait pas écrire le slot A.)"""
 
 
@@ -567,7 +569,7 @@ def wait_for_dfu(dfu: Dfu, size: int, log, from_labo: bool, timeout: float = WAI
         sleep(0.5)
     if dfu.rom_present():
         raise FlashError("La calculatrice est dans la ROM de ST (6 + reset) : elle ne sait pas écrire le slot A. "
-                         "Bouton reset, puis 4 et 1 dans le menu du bootloader.")
+                         "Tenir 4 et appuyer sur reset (menu du bootloader), puis 4 et 1.")
     raise FlashError("La calculatrice n'est pas passée en mode mise à jour.")
 
 
@@ -643,9 +645,11 @@ def flash_image(path, log=print, assume_yes=False, from_labo=False, dfu=None, jo
             # Ce DFU sauterait à 0x90000000 comme à une table de vecteurs (écran figé)
             log("redémarrage (reset)…")
             left = dfu.leave(INTERNAL_FLASH)
-            log("Choisis le slot A sur la calculatrice (touche 1), puis ouvre le Labo.")
+            log("Menu du bootloader : choisis le slot A (touche 1), puis ouvre le Labo. "
+                "Si Epsilon a démarré (bootloader de NUM) : tenir 4, reset, puis 1.")
         if not left:
-            log("Appuie sur le bouton reset de la calculatrice, choisis le slot A (touche 1), puis ouvre le Labo.")
+            log("Tiens 4 et appuie sur le bouton reset de la calculatrice (menu du bootloader), "
+                "choisis le slot A (touche 1), puis ouvre le Labo.")
         log(f"j'attends NUM ({WAIT_NUM_S} s au plus)…")
         answer = ask("attendre", timeout=WAIT_NUM_S + 10, version=info.version, commit=info.patch, delai=WAIT_NUM_S)
         if answer is None:
@@ -676,7 +680,7 @@ def flash_image(path, log=print, assume_yes=False, from_labo=False, dfu=None, jo
         log(str(error))
         if written:
             log("La calculatrice reste en mode mise à jour : relance la même commande. "
-                "Secours : docs/pi.md §12 (reset, 4 puis 1, puis webDFU ou num flash).")
+                "Secours : docs/pi.md §12 (4 + reset, puis 4 et 1, puis webDFU ou num flash).")
             ask("resultat", code=4, texte=str(error))
         elif dfu.present() and dfu.identify() == "num":
             dfu.leave(SLOT_A)       # rien d'écrit : NUM repart tel quel
@@ -734,6 +738,9 @@ def show_state(log=print, save_bootloader=False, dfu=None) -> int:
         bootloader = dfu.read(INTERNAL_FLASH, INTERNAL_SIZE, force=True)
         digest = hashlib.sha256(bootloader).hexdigest()
         log(f"bootloader (flash interne, 64 Ko) : sha256 {digest}")
+        log("bootloader de NUM (reset seul : Epsilon ; 4 + reset : menu ; NUM revient seul après une mise à jour)"
+            if bootloader[BOOT_MARK_OFFSET:BOOT_MARK_OFFSET + 4] == BOOT_MARK
+            else "bootloader sans la marque de NUM (officiel : tout reset mène au menu)")
         if save_bootloader:
             folder = firmware_dir() / "sauvegardes"
             folder.mkdir(parents=True, exist_ok=True)

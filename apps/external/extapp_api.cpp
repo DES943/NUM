@@ -342,7 +342,7 @@ bool extapp_isKeydown(int key) {
 bool extapp_eraseSector(void * ptr) {
 #ifdef DEVICE
   if (ptr == 0)
-    Ion::Device::Reset::core();
+    Ion::Device::Reset::coreToSlotA(); // NUM : reset demandé par l'application, on revient dans NUM
   // Disable flash writting
   if (GlobalPreferences::sharedGlobalPreferences()->externalAppWritePermission()) {
     int i = Ion::Device::Flash::SectorAtAddress((size_t)ptr);

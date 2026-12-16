@@ -67,6 +67,7 @@ tests_src += $(addprefix ion/test/,\
 tests_src += ion/test/link_buffer.cpp
 # NUM : garde-fous du DFU du slot A (pur)
 tests_src += ion/test/dfu_guard.cpp
+tests_src += ion/test/slot_a_request.cpp
 ifneq ($(PLATFORM),device)
 tests_src += ion/src/device/shared/usb/link_buffer.cpp
 endif

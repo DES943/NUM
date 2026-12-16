@@ -9,8 +9,9 @@ démarrage, chemin de secours).
 
 Le bootloader de NUM est le bootloader Upsilon 1.1.4 (commit `b1c596620`
 d'`upstream/upsilon-dev`) plus `tools/bootloader-num/num-bootloader.patch` :
-un fichier ajouté (`bootloader/num_boot.h`), une trentaine de lignes dans
-`bootloader/main.cpp` et le texte de version.
+un fichier ajouté (`bootloader/num_boot.h`), une quarantaine de lignes dans
+`bootloader/main.cpp`, le texte de version et un mot de marque après la
+table des trampolines personnalisés (`bootloader/trampoline.cpp`).
 
 | Geste | Aujourd'hui (1.1.4) | Bootloader de NUM |
 |---|---|---|
@@ -46,83 +47,96 @@ commence à `0x2003FFF8`, celle du bootloader est en bas de la SRAM (sous
 SRAM ; une mise sous tension la laisse aléatoire (une chance sur 2³² de
 tomber sur la valeur).
 
-Côté NUM, **rien n'est encore codé** (ce serait du code d'`upsilon-dev`, à
-faire après le GO) : écrire le mot, vider le cache de données
-(`Cache::cleanDCache`, comme `jumpToSTBootloader`), puis `Reset::core()`. À
-placer avant les resets que NUM déclenche lui-même, pour qu'il revienne dans
-NUM et non dans Epsilon. Le mot voisin, `0x2003FFF8`, sert déjà au
-redémarrage à chaud de la phase 2 ; les deux ne se gênent pas.
+Côté NUM (`ion/src/device/shared/drivers/slot_a_request.h`,
+`Reset::coreToSlotA()`), la demande n'est posée que si le bootloader la
+lit : NUM cherche le mot `0x4E554D31` (« NUM1 ») en `0x0800FFC8`, juste
+après les deux trampolines personnalisés. Le bootloader officiel y laisse
+`0xFFFFFFFF` : avec lui NUM ne pose rien, ne change rien à ses habitudes, et
+aucune demande ne traîne en RAM. Deux resets sont concernés, et eux seuls :
 
-Conséquences à connaître après le GO :
+- **fin d'une mise à jour** (`:leave` du DFU de NUM sur `0x90000000`, slot A
+  démarrable) : avec le bootloader de NUM, demande posée puis vrai reset
+  (le bootloader relit les modes examen, reverrouille le slot B et la flash
+  interne, démarre le slot A) ; avec le bootloader officiel, démarrage à
+  chaud comme avant (`warmBootSlotA`). Le mot « mise à jour terminée »
+  (`0x2003FFF8`) survit au reset comme la demande ;
+- **reset demandé par une application externe** (`extapp_eraseSector(0)`).
+
+Tout le reste ne pose rien et mène donc à Epsilon avec le bootloader de
+NUM : bouton reset, plantage (`abort`), câble retiré pendant une écriture,
+`:leave` à une autre adresse ou avec un slot A non démarrable. Il n'y a pas
+de « redémarrer » dans les Paramètres de NUM. Le cache de données est vidé
+avant le reset (sinon le mot resterait dans le cache), et le bootloader le
+vide après avoir effacé la demande (sinon elle pourrait servir deux fois).
+`tools/bootloader-num/test_patch.py` vérifie que le patch et NUM utilisent
+les mêmes adresses et les mêmes mots.
+
+Conséquences à connaître après l'installation :
 
 - un reset pendant que NUM tourne (bouton, plantage) mène à **Epsilon**.
   Retour dans NUM : reset + 4, puis 1 ;
-- `num flash` relance toujours NUM à chaud après un flash (pas de reset),
-  mais son repli « reset, puis choisis le slot A » devra dire « reset + 4,
-  puis 1 » ;
-- le secours du slot A (docs/pi.md §12.6) devient : reset + 4, puis 4, puis 1.
+- `num flash` : NUM revient seul après la mise à jour, par un vrai reset ;
+  les replis disent « tenir 4, reset, puis 1 » ;
+- le secours du slot A (docs/pi.md §12.6) devient : reset + 4, puis 4, puis 1
+  (les textes de NUM disent « 4+reset, puis 4 et 1 », valable avec les deux
+  bootloaders) ;
+- `num flash --etat` dit quel bootloader est installé (marque lue).
 
 ## 2. Construire
 
 ```bash
+./tools/bootloader-num/preparer-chaine.sh                  # une fois : outils dans ~/opt, sans sudo
 ./tools/bootloader-num/construire.sh                       # référence, puis NUM
 ./tools/bootloader-num/construire.sh --comparer SAUVEGARDE.bin
-tools/pi-sim/.venv/bin/python -m pytest tools/bootloader-num   # tests de verifier.py
+tools/pi-sim/.venv/bin/python -m pytest tools/bootloader-num   # verifier.py, options.py, accord patch / NUM
 ```
 
 Les sources de NUM ont divergé d'Upsilon (`bootloader/` y est en 1.1.3 et
 l'arborescence d'`ion` n'est plus la même) : le script sort donc le commit
 d'Upsilon tel quel dans `output/bootloader-num/upstream` (copie de travail
 git à part, ignorée), construit la **référence** (1.1.4 sans modification),
-applique le patch, reconstruit à neuf, puis contrôle les deux images avec
-`verifier.py`. Résultat dans `output/bootloader-num/bin/`, jamais commité.
+applique le patch, reconstruit à neuf, puis contrôle les deux images.
+Résultat dans `output/bootloader-num/bin/`, jamais commité.
 
-Construction du 16 décembre 2026 (arm-none-eabi-gcc 12.2.1) :
+### Le binaire installé se reconstruit à l'identique
 
-| Image | Taille | Code (`.text`) | SHA-256 |
-|---|---|---|---|
-| référence 1.1.4 | 65 480 octets | 29 256 | `84e4d639…0d9b292e` |
-| NUM (`num1`) | 65 480 octets | 29 424 (+168) | `360801cb…4667f3b1` |
+Le bootloader lu sur la calculatrice (sha256 `a1edfd63…62db3bd66`, 64 Ko)
+est, hors ses 56 derniers octets à `FF` (flash effacée), le fichier
+`binaries/dev/n110/bootloader.bin` publié par la CI d'Upsilon le 2 décembre
+2026 (dépôt `Yaya-Cout/Upsilon-binfiles`, commit `f063eee1b7`, 65 480
+octets, sha256 `b0abdd39…e55226d1`), construit depuis le commit `0ef18481f`
+sur Ubuntu 24.04. Entre `0ef18481f` et `b1c596620` (la base du patch) le
+bootloader ne change pas : même binaire.
 
-La référence se reconstruit à l'identique d'une fois sur l'autre. Il reste
-5 Ko libres avant la table des trampolines (`0xE000`), qui garde sa place et
-ses 13 + 2 entrées. Aucun constructeur statique.
+La référence construite ici a **la même empreinte `b0abdd39…`**, avec :
 
-`--comparer` dit si la référence construite ici est identique, octet pour
-octet, au bootloader lu sur la calculatrice. Si oui, le compilateur d'ici
-reproduit le binaire installé et le seul écart de l'image de NUM est le
-patch. Sinon le nombre d'octets différents est affiché : le binaire installé
-vient d'un autre compilateur ou d'autres sources, et c'est un risque de plus
-à peser avant le GO.
-
-**Résultat du 16 décembre 2026** (`--comparer` avec la sauvegarde de la
-calculatrice lue par le DFU de NUM, sha256 `a1edfd63…62db3bd66`) : la
-référence n'est **pas** identique, 45 238 octets sur 65 536 diffèrent.
-Analyse :
-
-| Point | Sauvegarde | Référence construite ici |
+| Outil | Version | Pourquoi elle compte |
 |---|---|---|
-| version, textes | « Version 1.1.4 - RECOVER.26.4.1 », mêmes chaînes (`strings -n 6` identiques, URL WebUSB comprise) | pareil |
-| pile initiale | `0x200083D8` | `0x200083D8` |
-| point d'entrée | `0x0020A7B5` | `0x0020A3C9` |
-| trampolines | 13 + 2, même table en `0xE000` et `0xFFC0` | 13 + 2, adresses décalées de 0x400 à 0x71C |
-| fin du code | `0xCFA1` | `0xCBBD` (996 octets de moins) |
+| `arm-none-eabi-gcc` | 13.2.1 (Arm GNU Toolchain 13.2.Rel1, binaire d'Arm pour macOS) | même code produit que le `gcc-arm-none-eabi` d'Ubuntu 24.04 ; la 12.2.1 de NUM donne 996 octets de code en moins |
+| FreeType | 2.13.2 (celui d'Ubuntu 24.04), compilé dans `~/opt` | il dessine les deux polices du bootloader (`kandinsky/fonts/rasterizer`) ; la 2.15 de Homebrew donne des glyphes différents, 724 octets de données en moins, et décale tout le code qui suit sans en changer une instruction |
 
-Mêmes sources, autre compilateur : le code installé est plus long d'environ
-1 Ko, donc tout ce qui suit est décalé, ce qui explique le nombre d'octets
-différents ; les données (textes, descripteurs USB, disposition des tables)
-sont les mêmes. Upsilon construit ses binaires dans sa CI avec le
-`gcc-arm-none-eabi` d'Ubuntu 24.04 (13.2), ce Mac a l'Arm GNU Toolchain
-12.2.1. Le commit exact du binaire installé n'est pas connu (aucun texte ne
-le porte) ; les chaînes et la disposition sont celles de `b1c596620`.
+Ni date, ni chemin, ni nom de machine n'entrent dans le binaire : deux
+constructions de suite donnent le même fichier. `construire.sh` impose ces
+deux outils (ceux de `preparer-chaine.sh`, archives contrôlées par leur
+SHA-256 ; le compilateur du PATH, qui sert à NUM, n'est pas touché) et
+**s'arrête si la référence n'a pas l'empreinte de la CI**. L'image de NUM
+est donc « le binaire officiel + le patch », au sens strict.
 
-Conséquences : le bootloader de NUM ne sera pas « le binaire officiel + le
-patch » mais une recompilation complète par un autre compilateur, jamais
-exécutée sur la calculatrice. Pour réduire ce risque avant le GO, au choix :
-reconstruire avec gcc 13.2 (conteneur Ubuntu 24.04, pas de Docker sur ce
-Mac) et refaire `--comparer` ; ou accepter le risque en s'appuyant sur le
-secours matériel (6 + reset, `BOOT_ADD1` d'usine, mesuré) et sur
-`restaurer.sh`.
+### L'image de NUM
+
+| Image | Taille | Fin du code et des données | SHA-256 |
+|---|---|---|---|
+| référence 1.1.4 | 65 480 octets | `0xCFA4` | `b0abdd393ca116f84638ef55e9c82f7ab7ec647637af2bef39035c16e55226d1` |
+| NUM (`num1`) | 65 484 octets | `0xD05C` (+184), 4 004 octets libres avant `0xE000` | `11c45dedaa50d537b7e1d3f54bb48c26f4129a2c0c783b8fbf4dd1fb25d4b75f` |
+
+Comparaison fonction par fonction des deux ELF (désassemblage, adresses
+ramenées à des noms) : sur 232 fonctions, **une seule change, `ion_main`**
+(+180 octets) ; dix autres ne diffèrent que par l'adresse de chaînes de
+texte, décalées de 4 à 6 octets par le texte de version plus long. La table
+des trampolines est à `0xE000`, avec les 13 mêmes fonctions dans le même
+ordre, et la table personnalisée à `0xFFC0` avec ses 2 fonctions, suivies du
+mot `NUM1` (section 1) : `construire.sh` le vérifie nom par nom. En-tête
+`0xDEC0B007` en `+0x1C4`. Aucun constructeur statique.
 
 ## 3. Avant le GO : mesures (lecture seule)
 
@@ -252,11 +266,17 @@ Le script refuse d'écrire si l'image n'est pas celle de `construire.sh`, si
 la sauvegarde est abîmée, si le bootloader lu à l'instant n'est pas
 identique à la sauvegarde (elle est donc bien celle de cette calculatrice),
 si les octets d'option ne garantissent pas le secours matériel, ou sans la
-phrase de confirmation tapée à la main. Il écrit par la ROM de ST
+phrase de confirmation, tapée à la main ou donnée par
+`NUM_CONFIRMATION="ECRIRE LE BOOTLOADER"` quand le script est lancé sans
+terminal (une seule phrase : s'il fallait aussi lever une protection
+permanente, le script s'arrêterait). Il écrit par la ROM de ST
 (`0483:df11`, seule voie d'écriture de la flash interne), relit les 64 Ko,
-compare, et **remet la sauvegarde aussitôt** en cas d'écart, sans quitter la
-ROM. Une calculatrice à la fois, la première entièrement validée avant la
-seconde.
+compare (le reste de la flash doit être effacé), relit les octets d'option
+et les compare à ceux d'avant, et **remet la sauvegarde aussitôt** en cas
+d'écart, sans quitter la ROM. Il n'envoie pas de « leave » : la
+calculatrice reste dans la ROM, écran noir, et c'est le **bouton reset** qui
+fait le premier démarrage. Une calculatrice à la fois, la première
+entièrement validée avant la seconde.
 
 ### Après l'écriture : essais, dans l'ordre
 
@@ -314,8 +334,8 @@ d'écriture n'a été lancé.
 - Calculatrice du module A : `BOOT_ADD1`, RDP mesurés sous NUM ; nWRP
   permanent, lecture par la ROM et seconde empreinte à faire (section 3).
   Calculatrice du module B : rien de mesuré.
-- La référence construite ici n'est pas identique au bootloader installé
-  (autre compilateur, section 2).
+- La référence construite ici est identique au bootloader installé
+  (section 2) : ce point est levé.
 - La lecture des octets d'option par la ROM (`-a 1 -s 0x1FFF0000:32`) et
   leur disposition (RDP octet 1, nWRP octet 8, `BOOT_ADD1` octets 24–25) :
   à confronter, à la lecture par la ROM, aux registres lus par `num flash
@@ -327,8 +347,9 @@ d'écriture n'a été lancé.
 - Le bootloader de NUM n'a jamais tourné. Points à regarder en premier :
   lecture du clavier juste après le reset (touche 4), démarrage du slot B
   sans passer par l'écran du menu, réveil par On/Off.
-- Les scripts n'ont été vérifiés que pour leur syntaxe ; `verifier.py` a ses
-  tests (`test_verifier.py`).
+- Les scripts n'ont été vérifiés que pour leur syntaxe et avec un faux
+  `dfu-util` ; `verifier.py`, `options.py` et l'accord entre le patch et NUM
+  ont leurs tests (`test_verifier.py`, `test_options.py`, `test_patch.py`).
 
 ## 8. Mode examen et licence
 

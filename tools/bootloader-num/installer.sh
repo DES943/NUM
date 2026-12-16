@@ -70,15 +70,17 @@ if ecrire_interne "$IMAGE" "$TMP"; then
     if [ "$OPTIONS_LEVEES" = 1 ]; then
         remettre_options "$TMP"        # la ROM redémarre la calculatrice
     else
+        options_inchangees "$TMP" || { dire "!! octets d'option différents d'avant l'écriture : ne rien faire d'autre, voir docs/bootloader-num.md."; exit 1; }
         quitter_rom
     fi
-    dire "Bootloader de NUM écrit et relu. La calculatrice redémarre sur le slot B (Epsilon)."
+    dire "Bootloader de NUM écrit et relu (sha256 $(empreinte "$IMAGE"))."
+    dire "Au reset, la calculatrice démarre le slot B (Epsilon)."
     dire "Essais à faire maintenant : docs/bootloader-num.md, « Après l'écriture »."
     exit 0
 fi
 dire "ÉCHEC de la vérification : remise de la sauvegarde, sans quitter la ROM."
 if ecrire_interne "$SAUVEGARDE" "$TMP"; then
-    if [ "$OPTIONS_LEVEES" = 1 ]; then remettre_options "$TMP"; else quitter_rom; fi
+    if [ "$OPTIONS_LEVEES" = 1 ]; then remettre_options "$TMP"; else options_inchangees "$TMP" || true; quitter_rom; fi
     dire "Sauvegarde remise et relue : la calculatrice est comme avant."
 else
     dire "La sauvegarde n'a pas pu être remise. NE PAS appuyer sur reset."

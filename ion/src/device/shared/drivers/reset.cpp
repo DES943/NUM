@@ -3,6 +3,7 @@
 #include <drivers/cache.h>
 #include <drivers/board.h>
 #include <drivers/external_flash.h>
+#include "slot_a_request.h"
 
 namespace Ion {
 namespace Device {
@@ -19,6 +20,17 @@ void core() {
   while (true) {
     asm("nop");
   }
+}
+
+void coreToSlotA() {
+#if NUM_DFU_SLOT_A_ONLY // MODEL=bootloader : NUM dans le slot A
+  if (SlotARequest::BootloaderReadsIt()) {
+    *reinterpret_cast<volatile uint32_t *>(SlotARequest::k_address) = SlotARequest::k_magic;
+    // Le reset oublie le cache de données : le mot doit être en RAM avant
+    Ion::Device::Cache::cleanDCache();
+  }
+#endif
+  core();
 }
 
 /* We isolate the jump code that needs to be executed from the internal

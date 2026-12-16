@@ -333,7 +333,7 @@ def test_flash_with_an_older_dfu_resets_instead_of_jumping(tmp_path, monkeypatch
     code, lines, records = run_flash(tmp_path, make_image(), dfu, FakeService())
     assert code == 0
     assert dfu.left == [flash.INTERNAL_FLASH]
-    assert any("Choisis le slot A" in line for line in lines)
+    assert any("choisis le slot A (touche 1)" in line for line in lines)
     assert records[0]["dfu"] == "ancien"
 
 
@@ -389,6 +389,7 @@ def test_state_report_reads_only(tmp_path, monkeypatch):
     text = "\n".join(lines)
     assert "slot B : Epsilon 26.4.1" in text and "pas de mode examen" in text
     assert "BOOT_ADD1 0x0040" in text and "vrai chemin de secours" in text
+    assert "sans la marque de NUM" in text
     saved = list((tmp_path / "fw" / "sauvegardes").glob("bootloader-*.bin"))
     assert len(saved) == 1 and saved[0].stat().st_size == flash.INTERNAL_SIZE
     assert calc.memory.read_bytes() == before
