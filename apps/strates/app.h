@@ -73,6 +73,7 @@ public:
     const Image * icon() override;
     HomeVisibility homeVisibility() override { return HomeVisibility::LaboOnly; }
     bool fullScreen() override { return true; }
+    bool keepsScreenLitOnLink() override { return true; }
     bool slowKeyRepeat() override { return true; }
   };
   class Snapshot : public ::App::Snapshot {

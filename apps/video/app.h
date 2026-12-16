@@ -23,6 +23,7 @@ public:
     bool slowKeyRepeat() override { return true; }
     HomeVisibility homeVisibility() override { return HomeVisibility::LaboOnly; }
     bool fullScreen() override { return true; }
+    bool keepsScreenLitOnLink() override { return true; }
   };
   /* Les réglages vivent dans le Snapshot : ils restent d'une ouverture de
    * l'app à l'autre, jusqu'à la réinitialisation de la calculatrice */

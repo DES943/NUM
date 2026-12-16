@@ -193,7 +193,9 @@ static inline Event innerGetEvent(int * timeout) {
        * on revient le servir tout de suite, sans pause ; sinon 1 ms. Le
        * temps est compté en temps réel. */
       if (!USB::Link::hostIsBusy()) {
-        sleep(1, true);
+        /* Chauffe : WFI jusqu'à la prochaine interruption (≤ 1 ms, plus tôt
+         * si l'USB parle) au lieu d'1 ms de boucle active à pleine fréquence */
+        Timing::idle();
       }
       int elapsed = static_cast<int>(Timing::millis() - start);
       if (elapsed >= initialTimeout) {

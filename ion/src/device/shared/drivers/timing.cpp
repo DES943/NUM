@@ -29,6 +29,18 @@ void usleep(uint32_t us) {
   }
 }
 
+void idle() {
+  using namespace Device::Regs;
+  if (!CORTEX.SYST_CSR()->getENABLE() || !CORTEX.SYST_CSR()->getTICKINT()) {
+    usleep(1000);                         // pas de SysTick : rien ne réveillerait
+    return;
+  }
+  /* Après une mise en veille, SLEEPDEEP reste à 1 (Power::stopConfiguration) :
+   * WFI passerait alors en mode Stop (horloges coupées, USB arrêtée) */
+  CORTEX.SCR()->setSLEEPDEEP(false);
+  __asm volatile("dsb\n\twfi\n\tisb" ::: "memory");
+}
+
 uint64_t millis() {
   return MillisElapsed;
 }

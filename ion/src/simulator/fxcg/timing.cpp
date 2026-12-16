@@ -24,6 +24,10 @@ uint32_t cyclesPerMicrosecond() {
   return 1;
 }
 
+void idle() {
+  usleep(1000);
+}
+
 void usleep(uint32_t us) {
   sleep_us(us);
 }

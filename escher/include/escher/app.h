@@ -35,6 +35,10 @@ public:
     /* NUM : répétition des touches tenues deux fois plus lente (apps NUM :
      * Labo et ses apps ; les apps d'origine d'Upsilon gardent 50 ms) */
     virtual bool slowKeyRepeat() { return false; }
+    /* NUM (chauffe) : l'écran reste allumé tant que la liaison parle, même
+     * sans touche (on regarde : Vidéo, Jeux du Pi ; Pong lit le clavier sans
+     * événement). Ailleurs, la liaison n'empêche plus l'atténuation. */
+    virtual bool keepsScreenLitOnLink() { return false; }
     /* NUM : où l'application est visible.
      * Always : Accueil et raccourcis ; LaboOnly : seulement depuis le menu
      * du Labo (Discussion, Fichiers, Pong, Vidéo) ; LaboEntry : le Labo

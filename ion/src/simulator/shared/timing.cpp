@@ -29,6 +29,10 @@ void msleep(uint32_t ms) {
   SDL_Delay(ms);
 }
 
+void idle() {
+  usleep(1000);
+}
+
 void usleep(uint32_t us) {
   /* NUM : utilisé par getEvent seulement pendant la liaison. On dort
    * vraiment, même sans fenêtre : le temps doit suivre celui de pi-sim

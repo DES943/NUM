@@ -9,6 +9,12 @@ namespace Timing {
 void usleep(uint32_t us);
 void msleep(uint32_t ms);
 
+/* NUM (chauffe) : attend la prochaine interruption, 1 ms au plus (SysTick),
+ * plus tôt si l'USB parle. Appareil : WFI, le cœur s'arrête sans changer
+ * d'horloge (l'USB continue) ; usleep et msleep sont des boucles actives.
+ * Simulateur : usleep(1000). */
+void idle();
+
 /* millis is the number of milliseconds elapsed since a random epoch.
  * On the device, epoch is the boot time. */
 uint64_t millis();
