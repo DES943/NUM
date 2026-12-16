@@ -395,7 +395,7 @@ class Dfu:
 
     def identify(self):
         """« num » : DFU de NUM avec garde-fous (écrit le slot A seulement,
-        relance NUM à chaud). None : NUM d'avant, ou bootloader."""
+        relance NUM lui-même). None : NUM d'avant, ou bootloader."""
         device = self._find(DFU_ID)
         if device is None:
             return None

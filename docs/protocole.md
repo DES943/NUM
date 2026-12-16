@@ -1840,7 +1840,7 @@ Pendant l'écriture la liaison NUM Link n'existe pas : la calculatrice est un
 périphérique DFU. Le DFU de NUM répond à une requête de constructeur
 (`bmRequestType` `0xC0`, `bRequest` `0x4E`, `wIndex` `0x4E55`) par 8 octets
 « NUMD », version `1`, drapeaux `0x03` (bit 0 : écriture limitée au slot
-A ; bit 1 : relance du slot A à chaud), `00 00`. Le module reconnaît ainsi un
+A ; bit 1 : sait relancer le slot A), `00 00`. Le module reconnaît ainsi un
 DFU qui sait relancer le slot A ; le DFU d'un NUM plus ancien et celui du
 bootloader refusent la requête (STALL), et le module termine alors par un
 reset.

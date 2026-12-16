@@ -88,10 +88,10 @@ bool Calculator::processSetupInRequest(SetupPacket * request, uint8_t * transfer
 #if NUM_DFU_SLOT_A_ONLY
     if (request->bRequest() == k_numVendorCode && request->wIndex() == k_numVendorIndex) {
       /* NUM : « num flash » reconnaît ce DFU (écriture limitée au slot A,
-       * redémarrage à chaud du slot A). Un DFU d'avant, ou celui du
+       * relance du slot A par un reset). Un DFU d'avant, ou celui du
        * bootloader, refuse la requête (STALL). Octet 4 : version de cette
-       * réponse ; octet 5 : bit 0 = garde-fou du slot A, bit 1 = redémarrage
-       * à chaud. */
+       * réponse ; octet 5 : bit 0 = garde-fou du slot A, bit 1 = sait
+       * relancer le slot A. */
       const uint8_t answer[8] = {'N', 'U', 'M', 'D', 1, 0x03, 0, 0};
       uint16_t length = transferBufferMaxLength < sizeof(answer) ? transferBufferMaxLength : sizeof(answer);
       memcpy(transferBuffer, answer, length);

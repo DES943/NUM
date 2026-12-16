@@ -57,8 +57,10 @@ aucune demande ne traîne en RAM. Deux resets sont concernés, et eux seuls :
 - **fin d'une mise à jour** (`:leave` du DFU de NUM sur `0x90000000`, slot A
   démarrable) : avec le bootloader de NUM, demande posée puis vrai reset
   (le bootloader relit les modes examen, reverrouille le slot B et la flash
-  interne, démarre le slot A) ; avec le bootloader officiel, démarrage à
-  chaud comme avant (`warmBootSlotA`). Le mot « mise à jour terminée »
+  interne, démarre le slot A) ; avec le bootloader officiel, vrai reset
+  aussi, sans demande : son menu s'affiche (touche 1). Le démarrage à chaud
+  (`warmBootSlotA`) a été retiré : il a figé la calculatrice le 16 décembre
+  2026 (NUM `2fd7319` vers `ead08c9`). Le mot « mise à jour terminée »
   (`0x2003FFF8`) survit au reset comme la demande ;
 - **reset demandé par une application externe** (`extapp_eraseSector(0)`).
 
