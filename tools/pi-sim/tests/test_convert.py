@@ -2,6 +2,7 @@
 lecture pendant la conversion, PRÉPARATION, avance, fenêtre glissante."""
 
 import os
+import sys
 import time
 
 import pytest
@@ -257,3 +258,30 @@ def test_usage_message_and_meter():
     assert m.cpu_mean == 100.0 and m.cpu_max == 150.0 and m.memory_max == 50 * meter.MB
     assert meter.default_cache_mb() <= 200 and meter.default_cache_mb() >= 16
     assert meter.process_memory() is None or meter.process_memory() > 1024 * 1024
+
+
+@pytest.mark.skipif(not hasattr(os, "kill") or sys.platform.startswith("win"), reason="POSIX")
+def test_broken_worker_pool_is_rebuilt():
+    """Diagnostic du 16/12 (output/diag-20261216/B/fin/journal-num-link-boot.txt:61-80) :
+    un processus de conversion meurt en démarrant (sémaphore du pool effacé,
+    SemLock._rebuild : FileNotFoundError) ; le pool cassé servait encore à
+    chaque essai du précalcul (602 échecs). Il est maintenant recréé."""
+    import signal
+    from pisim import fastconv
+    logs = []
+    cache = convert.Cache(50, log=logs.append, workers=1)
+    try:
+        executor = cache.executor()
+        executor.submit(fastconv.ping).result(timeout=60)
+        for pid in cache.worker_pids():
+            os.kill(pid, signal.SIGKILL)
+        end = time.monotonic() + 10
+        while not getattr(executor, "_broken", False) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert executor._broken
+        again = cache.executor()
+        assert again is not executor
+        again.submit(fastconv.ping).result(timeout=60)
+        assert any("relancés" in m for m in logs)
+    finally:
+        cache.close()

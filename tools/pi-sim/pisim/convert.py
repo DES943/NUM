@@ -673,6 +673,14 @@ class Cache:
         start_workers) ; None s'il n'en faut pas ou s'ils ne démarrent pas."""
         if self.workers < 1:
             return None
+        broken = getattr(self._executor, "_broken", False) if self._executor is not None else False
+        if broken:
+            # Un processus est mort (le 16/12 sur un Pi : sémaphore du pool
+            # effacé, SemLock._rebuild) : le pool ne sert plus jamais ;
+            # on en démarre un neuf au lieu d'échouer à chaque essai
+            self.pool_restarts = getattr(self, "pool_restarts", 0) + 1
+            self.log(f"processus de conversion cassés ({broken}) : relancés")
+            self._shutdown(wait_s=0)
         if self._executor is None:
             try:
                 import multiprocessing
