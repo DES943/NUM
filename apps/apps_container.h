@@ -23,6 +23,8 @@
 class AppsContainer : public Container, Ion::StorageDelegate {
 public:
   static AppsContainer * sharedAppsContainer();
+  // NUM : titre de la barre du haut quand une app ouvre un autre écran d'entrée (Son dans Connexions)
+  void setTitle(I18n::Message title) { m_window.setTitle(title); }
   AppsContainer();
   static bool poincareCircuitBreaker();
   virtual int numberOfApps() = 0;

@@ -435,7 +435,7 @@ class Server:
             self.library.scan()
             item = self.library.find(name)
         if item is None:
-            self._send(error_message(f"Vidéo introuvable : {name}"))
+            self._send(error_message("Vidéo introuvable sur le Pi : choisissez-en une autre"))
             self.log(f"LIRE {name} : introuvable")
             return True
         if not item.playable:
@@ -467,7 +467,7 @@ class Server:
                 how = "conversion à la demande" if fresh else \
                     ("du cache" if entry.complete else "conversion déjà en cours")
         except (VideoError, OSError) as error:
-            self._send(error_message(f"Illisible : {error}"))
+            self._send(error_message("Vidéo illisible : choisissez-en une autre"))
             self.log(f"LIRE {name} : illisible ({error})")
             return True
         self.log(play_description(item, settings, tiles, how, prepared))

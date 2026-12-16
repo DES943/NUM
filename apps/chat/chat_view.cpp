@@ -147,9 +147,9 @@ KDCoordinate ChatView::HistoryView::paint(KDContext * ctx) const {
   if (m_state->count == 0) {
     const char * hint = "En attente d'une liaison…";
     if (m_state->connection == Connection::WiredToRelay) {
-      hint = "Raspberry Pi relié par USB.";
+      hint = "Module relié : écrivez un message.";
     } else if (m_state->connection == Connection::Correspondent) {
-      hint = "Correspondant connecté.";
+      hint = "Correspondant connecté : écrivez-lui.";
     }
     int bytes = static_cast<int>(strlen(hint));
     KDCoordinate textW = glyphCount(hint, bytes) * glyphW;

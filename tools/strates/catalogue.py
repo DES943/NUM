@@ -36,7 +36,7 @@ def screen(entries, selected, status, seq, mtu):
         if active:
             draw.rectangle((8,y,311,y+22), fill=1)
         draw.text((16,y+3),title[:38],int(not active),font=ImageFont.load_default(size=14))
-    draw.text((12,211),status or ("Haut / Bas     OK pour jouer" if entries else "Aucun jeu installe"),1)
+    draw.text((12,211),status or ("Haut / Bas : choisir     OK : jouer" if entries else "Aucun jeu installe"),1)
     groups = [bytearray()]
     for idx in range(150):
         x,y = idx%10*32, idx//10*16

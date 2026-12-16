@@ -409,6 +409,9 @@ void WirelessController::viewWillAppear() {
   m_start = TakeStartScreen();
   m_soundOnly = m_start == StartScreen::Audio;
   m_adding = false;
+  if (m_soundOnly) {
+    AppsContainer::sharedAppsContainer()->setTitle(I18n::Message::WirelessSoundCapital);
+  }
   if (m_start == StartScreen::Audio) {
     m_mode = Mode::Audio;
   } else if (m_start == StartScreen::Module) {

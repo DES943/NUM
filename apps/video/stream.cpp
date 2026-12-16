@@ -599,8 +599,8 @@ bool ParseEndSkipped(const uint8_t * payload, size_t length, uint32_t * skipped)
 
 const char * EntryStatusText(EntryStatus status) {
   switch (status) {
-    case EntryStatus::NoDecoder: return "Aucun décodeur vidéo sur le Pi";
-    case EntryStatus::Unreadable: return "Fichier illisible par le Pi";
+    case EntryStatus::NoDecoder: return "Pas de décodeur sur le Pi : relancez install-pi.sh";
+    case EntryStatus::Unreadable: return "Vidéo illisible : choisissez-en une autre";
     default: return "";
   }
 }

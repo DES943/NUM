@@ -1,4 +1,5 @@
 #include "video_controller.h"
+#include <apps/shared/link/drawable_text.h>
 #include <apps/shared/link/notifications.h>
 #include <apps/apps_container.h>
 #include <ion/display.h>
@@ -559,12 +560,8 @@ void VideoController::updateProgress(uint64_t now) {
 }
 
 void VideoController::setMessage(const char * text) {
-  size_t length = strlen(text);
-  if (length > sizeof(m_status.message) - 1) {
-    length = sizeof(m_status.message) - 1;
-  }
-  memcpy(m_status.message, text, length);
-  m_status.message[length] = 0;
+  // Message du Pi : « » ’ – et lettres précomposées n'existent pas en SmallFont
+  Link::DrawableText(text, m_status.message, sizeof(m_status.message));
   m_view.reloadFooter();
 }
 

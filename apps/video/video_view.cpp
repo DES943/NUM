@@ -747,7 +747,7 @@ void VideoView::drawHome(KDContext * ctx, KDRect rect) const {
     KDCoordinate hintTop = bounds().height() - 30;
     ctx->fillRect(KDRect(0, top, width, hintTop - top), k_background);
     paintBand(ctx, KDRect(0, hintTop, width, 30), k_background, 12,
-              {"OK : ouvrir     Retour : quitter", small, k_dim});
+              {"OK : ouvrir     Retour : Labo", small, k_dim});
   }
 }
 
