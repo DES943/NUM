@@ -1,6 +1,7 @@
 #include "timing.h"
 #include "board.h"
 #include <ion/timing.h>
+#include <ion/usb.h>
 #include <drivers/config/timing.h>
 #include <drivers/config/clocks.h>
 
@@ -33,6 +34,14 @@ void idle() {
   using namespace Device::Regs;
   if (!CORTEX.SYST_CSR()->getENABLE() || !CORTEX.SYST_CSR()->getTICKINT()) {
     usleep(1000);                         // pas de SysTick : rien ne réveillerait
+    return;
+  }
+  /* Pas de WFI câble branché : initClocks (board.cpp) coupe l'horloge de
+   * l'USB OTG FS en mode Sleep (OTGFSLPEN = 0). Pendant le WFI le contrôleur
+   * ne répond plus à l'hôte (énumération en échec, error -71 côté Pi) et
+   * son interruption ne peut pas réveiller le processeur. */
+  if (Ion::USB::isPlugged()) {
+    usleep(1000);
     return;
   }
   /* Après une mise en veille, SLEEPDEEP reste à 1 (Power::stopConfiguration) :
