@@ -634,9 +634,11 @@ static void DrawDot(KDContext * ctx, KDCoordinate cx, KDCoordinate cy, KDColor c
   for (int dy = 0; dy < 9; dy++) {
     int h = k_halfWidths[dy];
     KDCoordinate y = cy - 4 + dy;
-    ctx->fillRect(KDRect(cx - 4, y, 4 - h, 1), background);
     ctx->fillRect(KDRect(cx - h, y, 2 * h + 1, 1), color);
-    ctx->fillRect(KDRect(cx + h + 1, y, 4 - h, 1), background);
+    if (h < 4) {
+      ctx->fillRect(KDRect(cx - 4, y, 4 - h, 1), background);
+      ctx->fillRect(KDRect(cx + h + 1, y, 4 - h, 1), background);
+    }
   }
 }
 
@@ -841,8 +843,8 @@ void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
             if (buffers[2][0] != 0) {
               strlcat(buffers[2], " - ", k_textSize);
             }
-            Link::DrawableText(image->note, buffers[1], k_textSize);
-            strlcat(buffers[2], buffers[1], k_textSize);
+            size_t prefixLength = strlen(buffers[2]);
+            Link::DrawableText(image->note, buffers[2] + prefixLength, sizeof(buffers[2]) - prefixLength);
           }
           FitText(wrapped[0], k_textSize, buffers[2], maxGlyphs);
           add(wrapped[0], bug ? StatusColor(Update::Status::Bug) : Palette::SecondaryText);
@@ -919,7 +921,9 @@ void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
     }
   }
   KDRect keys(0, bounds().height() - 26, width, 22);
-  ctx->fillRect(KDRect(0, y, width, keys.y() - y).intersectedWith(rect), background);
+  if (y < keys.y()) {
+    ctx->fillRect(KDRect(0, y, width, keys.y() - y).intersectedWith(rect), background);
+  }
   if (rect.intersects(keys)) {
     // Pendant la vérification par le module, Retour attend sa réponse : pas d'aide
     DrawLine(ctx, keys, step == Update::Step::Starting ? "" : I18n::translate(keysMessage), KDFont::SmallFont, Palette::SecondaryText, background, true);

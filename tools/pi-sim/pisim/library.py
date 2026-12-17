@@ -554,9 +554,15 @@ class Server:
             store.offset_for(current[0])
         delay = backend.delay_ms(current[0])
         hardware = backend.set_volume(volume)
-        streamer.audio = audio.AudioPlayer(source, delay, offset, volume, log=self.log, section=section,
-                                           software_volume=not hardware,
-                                           simulated=getattr(backend, "simulated", False))
+        simulated = getattr(backend, "simulated", False)
+
+        def open_headset():
+            device = backend.playback_device(current[0])
+            return audio.open_output(device=device, log=self.log)
+
+        speaker = None if simulated else lambda: audio.Speaker(open_headset, self.log)
+        streamer.audio = audio.AudioPlayer(source, delay, offset, volume, speaker=speaker, log=self.log,
+                                           section=section, software_volume=not hardware, simulated=simulated)
         streamer.volume = volume
         streamer.on_volume = lambda v, muted: backend.set_volume(v) and not muted
         where = " ; piste du .numv" if section else (" ; ancien son à côté du .numv" if source != item.path else "")

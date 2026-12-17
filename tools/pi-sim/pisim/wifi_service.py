@@ -582,10 +582,12 @@ class WirelessService:
         if current is None:
             raise audio.AudioError("Aucun casque connecté : connectez-le d'abord (Son > Casques connus)")
         self.stop_calibration()
+        device = self.audio.playback_device(current[0])
         volume = self.audio.store.volume_for(current[0])
         hardware = bool(self.audio.set_volume(volume))
         gain = 1.0 if hardware else audio.software_gain(volume)
-        error = audio.play_test_tone(simulated=getattr(self.audio, "simulated", False), gain=gain, log=self._log)
+        error = audio.play_test_tone(simulated=getattr(self.audio, "simulated", False), gain=gain, log=self._log,
+                                     device=device)
         self._log(f"son d'essai : {current[1]} : {error or 'joué'}")
         if error:
             self._reply(encode_result(REQ_AUDIO_TEST, RESULT_ERROR, error))
@@ -672,6 +674,7 @@ class WirelessService:
         current = self.audio.connected()
         if current is None:
             raise audio.AudioError("Aucun casque connecté : connectez-le d'abord (Son > Casques connus)")
+        device = self.audio.playback_device(current[0])
         volume = self.audio.store.volume_for(current[0])
         self._calibration_hardware = bool(self.audio.set_volume(volume))
         delay = self.audio.delay_ms(current[0])
@@ -686,7 +689,7 @@ class WirelessService:
 
         self.calibration = audio.Calibration(flash, delay, offset,
                                              simulated=getattr(self.audio, "simulated", False), log=self._log,
-                                             gain=self._calibration_gain(volume), on_error=failed)
+                                             gain=self._calibration_gain(volume), on_error=failed, device=device)
         self._log(f"calibrage : {current[1]}, retard annoncé {'?' if delay is None else f'{delay:.0f}'} ms, "
                   f"réglage {offset:+d} ms, volume {volume} %")
         self.calibration.start()

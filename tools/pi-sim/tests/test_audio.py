@@ -4,6 +4,9 @@ service du port 6 et réglages de LIRE."""
 
 import time
 import threading
+from types import SimpleNamespace
+
+import pytest
 
 from pisim import audio, library, secure, video, wifi_service as ws
 from tests.test_wifi_service import FakeRelay, FakeSession, _ask
@@ -33,6 +36,52 @@ def test_parse_devices_and_info():
     assert not audio.is_audio({"icon": "phone", "uuids": ["1105"]})
     assert audio.is_audio({"class": 0x240404, "uuids": []})       # classe majeure audio/vidéo
     assert audio.signal_percent(-60) == 60 and audio.signal_percent(None) == 255
+
+
+def test_playback_restarts_bluealsa_and_targets_the_connected_headset(tmp_path):
+    headset = "F4:AF:E7:01:02:03"
+    unrelated_pcm = "/org/bluealsa/hci0/dev_00_1B_66_AA_BB_CC/a2dpsrc/sink"
+    headset_pcm = "/org/bluealsa/hci0/dev_F4_AF_E7_01_02_03/a2dpsrc/sink"
+    start_service = ["sudo", "-n", audio.NUM_WIFI, "--json", "son", "marche"]
+    connect_profile = ["bluetoothctl", "--timeout", "5", "connect", headset, "a2dp-sink"]
+    actions = []
+    pcms = []
+
+    def run(argv, **kwargs):
+        if argv == ["bluetoothctl", "info", headset]:
+            return SimpleNamespace(stdout=INFO.replace("Connected: no", "Connected: yes"), stderr="")
+        if argv == ["bluealsa-cli", "list-pcms"]:
+            return SimpleNamespace(stdout="\n".join(pcms), returncode=0)
+        actions.append(argv)
+        if argv == start_service:
+            pcms.append(unrelated_pcm)
+            return SimpleNamespace(stdout='{"son":{"bluealsa":"active"}}', returncode=0)
+        if argv == connect_profile:
+            pcms.append(headset_pcm)
+            return SimpleNamespace(stdout="Connection successful", stderr="")
+        raise AssertionError(argv)
+
+    backend = audio.SystemAudio(audio.AudioStore(str(tmp_path / "audio.json")), run=run)
+    assert backend.playback_device(headset) == f"bluealsa:DEV={headset},PROFILE=a2dp"
+    assert backend.playback_device(headset) == f"bluealsa:DEV={headset},PROFILE=a2dp"
+    assert actions == [start_service, connect_profile]
+
+
+def test_playback_reports_failed_bluealsa_start(tmp_path):
+    def run(argv, **kwargs):
+        if argv[:2] == ["bluetoothctl", "info"]:
+            return SimpleNamespace(stdout=INFO.replace("Connected: no", "Connected: yes"), stderr="")
+        if argv == ["bluealsa-cli", "list-pcms"]:
+            return SimpleNamespace(stdout="", returncode=1)
+        if argv == ["sudo", "-n", audio.NUM_WIFI, "--json", "son", "marche"]:
+            return SimpleNamespace(stdout='{"son":{"bluealsa":"failed"}}', returncode=0)
+        raise AssertionError(argv)
+
+    messages = []
+    backend = audio.SystemAudio(audio.AudioStore(str(tmp_path / "audio.json")), log=messages.append, run=run)
+    with pytest.raises(audio.AudioError, match="Impossible de lancer BlueALSA"):
+        backend.playback_device("F4:AF:E7:01:02:03")
+    assert any("service BlueALSA : failed" in message for message in messages)
 
 
 def test_transport_delay():

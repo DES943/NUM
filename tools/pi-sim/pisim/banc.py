@@ -436,6 +436,10 @@ def t_calibrage(d, args):
         return False, {"erreur": str(error)}
     if current is None:
         return None, {"raison": "aucun casque connecté (Labo > Médias > Son > Casques connus)"}
+    try:
+        device = backend.playback_device(current[0])
+    except audio.AudioError as error:
+        return False, {"erreur": str(error)}
     seconds = float(args.get("secondes", 8))
     flashes, errors = [], []
     began = time.monotonic()
@@ -443,7 +447,7 @@ def t_calibrage(d, args):
                                     backend.delay_ms(current[0]), backend.store.offset_for(current[0]),
                                     simulated=getattr(backend, "simulated", False), log=d.log,
                                     gain=audio.software_gain(backend.store.volume_for(current[0])) * 0.6,
-                                    on_error=errors.append)
+                                    on_error=errors.append, device=device)
     calibration.start()
     end = began + seconds
     while time.monotonic() < end and not errors:

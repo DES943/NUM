@@ -423,12 +423,56 @@ class SystemAudio:
     def info(self, address: str) -> dict:
         return parse_info(self._ctl("info", address))
 
-    def _bluealsa(self, on: bool) -> None:
+    def _bluealsa(self, on: bool) -> bool:
         try:
-            self._run_process(["sudo", "-n", NUM_WIFI, "son", "marche" if on else "arret"],
-                              capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.TimeoutExpired) as error:
+            result = self._run_process(["sudo", "-n", NUM_WIFI, "--json", "son", "marche" if on else "arret"],
+                                       capture_output=True, text=True, timeout=20)
+            if result.returncode:
+                raise AudioError((result.stderr or result.stdout).strip())
+            state = json.loads(result.stdout)["son"]["bluealsa"]
+            if state == ("active" if on else "inactive"):
+                return True
+            raise AudioError(f"service BlueALSA : {state}")
+        except (AudioError, OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
             self._log(f"audio : bluealsa non {'lancé' if on else 'arrêté'} ({error})")
+            return False
+
+    def _playback_pcm(self, address: str) -> str | None:
+        """Le profil A2DP sortant du casque sélectionné, s'il est prêt."""
+        suffix = f"/dev_{address.upper().replace(':', '_')}/a2dpsrc/sink"
+        try:
+            result = self._run_process(["bluealsa-cli", "list-pcms"], capture_output=True, text=True, timeout=3)
+            if result.returncode == 0:
+                return next((pcm for pcm in result.stdout.split() if pcm.endswith(suffix)), None)
+            return None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def playback_device(self, address: str) -> str:
+        """Prépare la sortie à la demande, même si BlueZ annonce déjà le casque."""
+        if not valid_address(address):
+            raise AudioError("Adresse du casque Bluetooth invalide")
+        with self._lock:
+            info = self.info(address)
+            if not info["connected"] or info["blocked"]:
+                raise AudioError("Connectez d’abord le casque (Son > Casques connus)")
+            return self._playback_device_locked(address)
+
+    def _playback_device_locked(self, address: str) -> str:
+        if not self._playback_pcm(address):
+            if not self._bluealsa(True):
+                raise AudioError("Impossible de lancer BlueALSA sur le Pi (num son, num journal)")
+            # « Connected » dans BlueZ peut désigner la liaison radio seule.
+            if not self._playback_pcm(address):
+                out = self._ctl("--timeout", "5", "connect", address, "a2dp-sink", timeout=7)
+                for _ in range(3):
+                    if self._playback_pcm(address):
+                        break
+                    time.sleep(0.15)
+                else:
+                    self._log(f"audio : profil A2DP de {address} indisponible : {out.strip()}")
+                    raise AudioError("Sortie audio A2DP indisponible : reconnectez le casque dans Son > Casques connus")
+        return f"bluealsa:DEV={address.upper()},PROFILE=a2dp"
 
     def scan(self, seconds: float = SCAN_S) -> list:
         """Recherche BR/EDR (menu scan > transport bredr), puis les appareils
@@ -528,7 +572,8 @@ class SystemAudio:
         for attempt in range(tries):
             out = self._ctl("--timeout", "15", "connect", address, timeout=20)
             info = self.info(address)
-            if info["connected"]:
+            if info["connected"] and not info["blocked"]:
+                self._playback_device_locked(address)
                 name = info.get("name") or address
                 self.store.remember(address.upper(), name)
                 self.policy.known.add(address.upper())
@@ -579,18 +624,14 @@ class SystemAudio:
         percent = max(0, min(100, int(percent)))
         current = self.connected()
         self.store.set_for(current[0] if current else None, "volume", percent)
-        if not shutil.which("bluealsa-cli"):
+        pcm = self._playback_pcm(current[0]) if current else None
+        if pcm is None:
             return False
         try:
-            pcms = [p for p in self._run_process(["bluealsa-cli", "list-pcms"], capture_output=True, text=True,
-                                                 timeout=5).stdout.split() if p.endswith("/a2dpsrc/sink")]
-            native = False
-            for pcm in pcms:
-                native = self._native_volume(pcm) or native
-                # Volume absolu : le niveau du casque ; sinon bluealsa reste à
-                # fond et le lecteur applique le gain (une seule atténuation)
-                level = str(round(percent * 127 / 100)) if native else "127"
-                self._run_process(["bluealsa-cli", "volume", pcm, level], capture_output=True, timeout=5)
+            native = self._native_volume(pcm)
+            # Volume absolu du casque ou gain logiciel dans le lecteur.
+            level = str(round(percent * 127 / 100)) if native else "127"
+            self._run_process(["bluealsa-cli", "volume", pcm, level], capture_output=True, timeout=5)
             return native
         except (OSError, subprocess.TimeoutExpired):
             return False
@@ -732,6 +773,9 @@ class SimulatedAudio:
         if self.current == address:
             self.current = None
         self.store.forget(address)
+
+    def playback_device(self, address: str) -> str:
+        return "bluealsa"
 
     def delay_ms(self, address: str):
         return 150.0 if address else None
@@ -1040,12 +1084,12 @@ class ChimeReader:
 TEST_TONE_S = len(ChimeReader.NOTES_HZ) * ChimeReader.NOTE_S + 0.3
 
 
-def play_test_tone(simulated=False, gain=1.0, log=print, timeout_s=None, speaker=None) -> str:
+def play_test_tone(simulated=False, gain=1.0, log=print, timeout_s=None, speaker=None, device="bluealsa") -> str:
     """Joue ChimeReader sur le casque connecté et attend la fin ; rend ""
     si le son est sorti, sinon le texte d'erreur pour la calculatrice."""
     timeout_s = CALIBRATION_READY_S + TEST_TONE_S if timeout_s is None else timeout_s
     if speaker is None:
-        make = (lambda: FakeOutput()) if simulated else (lambda: open_output(log=log))
+        make = (lambda: FakeOutput()) if simulated else (lambda: open_output(device=device, log=log))
         speaker = Speaker(make, log, name="son : essai")
     speaker.gain = gain
     speaker.play(ChimeReader(amplitude=0.0 if simulated else 0.5), AudioClock())
@@ -1796,7 +1840,8 @@ class Calibration:
 
     def __init__(self, on_flash, headset_delay_ms=None, offset_ms=0, simulated=False, log=print,
                  flash_lag_ms=20, speaker=None, gain=1.0, on_error=None, ready_timeout_s=CALIBRATION_READY_S,
-                 clock=time.monotonic):
+                 clock=time.monotonic, device="bluealsa"):
+        self._device = device
         self.on_flash, self._log = on_flash, log
         self.on_error = on_error
         self.ready_timeout_s = ready_timeout_s
@@ -1857,7 +1902,8 @@ class Calibration:
         elif self.simulated:
             self.speaker = Speaker(lambda: FakeOutput(), self._log, name="son : calibrage")
         else:
-            self.speaker = Speaker(lambda: open_output(log=self._log), self._log, name="son : calibrage")
+            self.speaker = Speaker(lambda: open_output(device=self._device, log=self._log),
+                                   self._log, name="son : calibrage")
         self.speaker.gain = self.gain
         self.speaker.play(NumberedTones(amplitude=0.0 if self.simulated else 0.5), clock)
         self._clock = clock

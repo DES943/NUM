@@ -644,6 +644,12 @@ de 500 ms avec l'ancien `ffmpeg | aplay`, réglage plafonné à 500 ms) :
   puis Valider), ou `num audio decalage N`. Aucun son dans les 6 s :
   message « Le casque ne joue pas le son » au lieu d'un écran figé
   (`num test calibrage` le vérifie depuis le Banc de test).
+- **Sortie du casque**. Quand le Bluetooth affiche le casque connecté,
+  BlueALSA peut encore être arrêté ou le profil audio A2DP indisponible.
+  Le Pi démarre BlueALSA à la demande et ouvre la sortie A2DP du casque
+  choisi pour le son d'essai, le calibrage et les vidéos. Si l'ouverture
+  échoue, `num son` indique l'état du service et `bluealsa-cli list-pcms`
+  indique les sorties audio disponibles sur le Pi.
 - **Premier casque** : Labo > Médias > Son > **Ajouter un casque**, en
   5 étapes (mode appairage, choix dans la liste des casques trouvés,
   appairage et confiance, son d'essai `0x1B`, calibrage) ; le casque est
