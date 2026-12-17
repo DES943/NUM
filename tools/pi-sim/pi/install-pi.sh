@@ -314,6 +314,15 @@ if [ -f "$OLD_STRATES" ]; then
     note "Jeux du Pi : ancienne surcharge 80-strates.conf retirée"
 fi
 
+# logind efface les sémaphores POSIX d'un compte à la fin de sa dernière
+# session (RemoveIPC=yes par défaut) : num-link tourne sous ce compte, et une
+# déconnexion SSH cassait le pool de conversion (précalcul en échec sur le
+# module B le 16/12). Le « linger » garde le compte actif : rien n'est effacé.
+if command -v loginctl >/dev/null 2>&1 \
+        && [ "$(loginctl show-user "$USER_NAME" -p Linger --value 2>/dev/null)" != yes ]; then
+    loginctl enable-linger "$USER_NAME" && note "linger activé pour $USER_NAME (sémaphores gardés après SSH)"
+fi
+
 say "Règle udev (calculatrice accessible sans root)"
 if ! cmp -s "$DIR/pi/99-num-link.rules" /etc/udev/rules.d/99-num-link.rules; then
     install -m 644 "$DIR/pi/99-num-link.rules" /etc/udev/rules.d/99-num-link.rules
