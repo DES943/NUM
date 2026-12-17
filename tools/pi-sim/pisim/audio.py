@@ -487,12 +487,12 @@ class SystemAudio:
             finally:
                 self.policy.done(address)
 
-    def connect(self, address: str) -> dict:
+    def connect(self, address: str, tries: int = CONNECT_TRIES) -> dict:
         """Choisir un casque : l'autre casque connecté est déconnecté (un seul
         à la fois), celui-ci devient le casque sélectionné (« dernier »)."""
         with self._lock:
             self._disconnect_others(address)
-            return self._connect_locked(address)
+            return self._connect_locked(address, tries)
 
     def _disconnect_others(self, address: str) -> None:
         for other in list(self.store.headsets):
@@ -518,14 +518,14 @@ class SystemAudio:
         found.sort(key=lambda d: (not d["choisi"], not d["connecte"], -_stamp(d["vu"])))
         return found
 
-    def _connect_locked(self, address: str) -> dict:
+    def _connect_locked(self, address: str, tries: int = CONNECT_TRIES) -> dict:
         self._bluealsa(True)
         try:
             self._ctl("trust", address)     # reconnexion automatique par BlueZ ensuite
         except AudioError:
             pass
         out = ""
-        for attempt in range(CONNECT_TRIES):
+        for attempt in range(tries):
             out = self._ctl("--timeout", "15", "connect", address, timeout=20)
             info = self.info(address)
             if info["connected"]:
@@ -623,9 +623,16 @@ class SystemAudio:
         if not address:
             return False
         try:
-            if self.info(address)["connected"]:
+            info = self.info(address)
+            if info.get("blocked"):
+                # bloqué (bluetoothctl block) : ne jamais l'appeler. Chaque
+                # essai sur un casque absent occupe la radio ~5 s, et le
+                # Wi-Fi, sur la même puce, se tait (coupures du pont au
+                # redémarrage de A, 17/12)
+                return False
+            if info["connected"]:
                 return True
-            self.connect(address)
+            self.connect(address, tries=1)  # au lancement : un seul appel
             self._log(f"audio : casque {self.store.headsets.get(address, {}).get('nom', address)} reconnecté")
             return True
         except AudioError:

@@ -3,6 +3,7 @@ bluetoothctl, agent, mémoire des casques, synchronisation avec la vidéo,
 service du port 6 et réglages de LIRE."""
 
 import time
+import threading
 
 from pisim import audio, library, secure, video, wifi_service as ws
 from tests.test_wifi_service import FakeRelay, FakeSession, _ask
@@ -554,3 +555,26 @@ def test_blocked_headset_is_never_reported_connected(tmp_path):
     assert system.connected() is None
     system.info = lambda address: audio.parse_info(INFO.replace("Connected: no", "Connected: yes"))
     assert system.connected() == ("F4:AF:E7:01:02:03", "AirPods de Martin")
+
+
+def test_startup_never_calls_a_blocked_headset_and_calls_an_absent_one_once(tmp_path):
+    """Essai du 17/12 (output/test-20261217/A-journal-coupures.txt) : au
+    redémarrage de A, reconnect_last appelait 3 fois les AirPods (bloqués,
+    absents) ; chaque « search_cb … Host is down » occupait la radio et le
+    pont Wi-Fi vers B se taisait 3 s puis tombait (3 coupures en 45 s)."""
+    calls = []
+    system = audio.SystemAudio.__new__(audio.SystemAudio)
+    system._lock = threading.RLock()
+    system.store = type("Store", (), {"last": "F4:AF:E7:01:02:03",
+                                      "headsets": {"F4:AF:E7:01:02:03": {"nom": "AirPods de Martin"}}})()
+    system._log = lambda text: None
+    system._bluealsa = lambda on: calls.append(("bluealsa", on))
+    system._disconnect_others = lambda address: None
+    system._ctl = lambda *args, **kw: calls.append(args) or ""
+    blocked = INFO.replace("Trusted: yes", "Trusted: yes\n\tBlocked: yes")
+    system.info = lambda address: audio.parse_info(blocked)
+    assert system.reconnect_last() is False
+    assert calls == []
+    system.info = lambda address: audio.parse_info(INFO)          # absent, pas bloqué
+    system.reconnect_last()
+    assert sum(1 for c in calls if "connect" in c) == 1
