@@ -172,6 +172,15 @@ Réalisation (`pisim/ble.py`) :
   3 : le Pi n'a pas d'autre moyen de la connaître avec bless), `0x00`
   DONNÉES (la suite du flux), `0x02` FERME. Le flux transporte exactement
   ce qui passe sur TCP (poignée de main et enregistrements chiffrés).
+- **Taille des paquets : 512 octets au plus** (`ble.MAX_PACKET`, longueur
+  maximale d'une valeur GATT). Entre deux Pi (MTU 517), des paquets de 514
+  octets étaient raccourcis par BlueZ et la rafale de `num test lien`
+  cassait la liaison (« enregistrement altéré », 17/12). Le Pi plafonne aussi
+  ce qu'annonce un central plus ancien. Si une liaison Bluetooth tombe
+  quand même sur un enregistrement altéré, les connexions suivantes prennent
+  des paquets deux fois plus petits (128 au moins, jusqu'au redémarrage de
+  pi-sim) ; la raison de la coupure le dit (« paquets Bluetooth ramenés à
+  256 octets »).
 - **Paquets numérotés (point 21).** Pendant « canal 3 pendant des transferts
   de fichier » de `bench --link ble`, la liaison cassait (« enregistrement
   altéré ou hors d'ordre ») : GATT ne garantit rien pour les écritures sans

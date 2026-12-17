@@ -1099,9 +1099,9 @@ def test_central_notify_size_is_not_the_default_mtu_under_bluez():
             warnings.simplefilter("error")
             return asyncio.run(ble.negotiated_sizes(client, Characteristic()))
 
-    assert sizes(Client(BluezBackend(517))) == (514, 514)             # MTU obtenu
-    assert sizes(Client(BluezBackend(None))) == (514, 514)            # inconnu : taille d'écriture
-    assert sizes(Client(object(), mtu=185)) == (514, 182)              # macOS : mtu_size juste
+    assert sizes(Client(BluezBackend(517))) == (512, 512)             # MTU obtenu (plafond GATT 512)
+    assert sizes(Client(BluezBackend(None))) == (512, 512)            # inconnu : taille d'écriture
+    assert sizes(Client(object(), mtu=185)) == (512, 182)              # macOS : mtu_size juste
     small = Characteristic()
     small.max_write_without_response_size = 0
     assert asyncio.run(ble.negotiated_sizes(Client(BluezBackend(None)), small)) == (ble.MIN_PACKET, ble.MIN_PACKET)
@@ -1161,5 +1161,111 @@ def test_throughput_echoes_go_through_the_ordinary_lane_over_ble():
             order.append(int.from_bytes(data[1:5], "little"))
         assert order.index(health) <= 2                      # pas derrière les 20 Ko
         assert [s for s in order if s != health] == bulk
+    finally:
+        connection.close()
+
+
+class _TruncatingAir:
+    """Un sens de la radio qui raccourcit toute valeur au-delà de limit
+    octets, sans rien dire, comme BlueZ au-delà de BT_ATT_MAX_VALUE_LEN."""
+
+    def __init__(self, deliver, limit):
+        self.deliver, self.limit, self.cut = deliver, limit, 0
+
+    def __call__(self, packet):
+        if len(packet) > self.limit:
+            self.cut += 1
+        self.deliver(packet[:self.limit])
+
+
+def _burst_over(size_mac, size_pi, limit, count=100):
+    """Rafale de num test lien (100 ÉCHOS de ~60 octets d'un coup, Pi -> Mac)
+    sur des paquets numérotés ; -> (enregistrements reçus, erreur)."""
+    keys = [bytes([n]) * 32 for n in range(4)]
+    pipes = {}
+    up = _TruncatingAir(lambda p: pipes["pi"].on_packet(p), limit)
+    down = _TruncatingAir(lambda p: pipes["mac"].on_packet(p), limit)
+    pipes["mac"] = ble.PacketPipe(up, size_mac, writer=True, sequenced=True)
+    pipes["pi"] = ble.PacketPipe(down, size_pi, writer=True, sequenced=True)
+    pi = secure.Channel(pipes["pi"], secure.RecordCipher(keys[0], keys[1]), secure.RecordCipher(keys[2], keys[3]),
+                        b"mac", "NUM-061C")
+    mac = secure.Channel(pipes["mac"], secure.RecordCipher(keys[2], keys[3]), secure.RecordCipher(keys[0], keys[1]),
+                         b"pi", "NUM-5B12")
+    payload = wireless.ECHO_ASK + bytes(4) + bytes(60)
+    for _ in range(count):
+        pi.send(secure.REC_PING, payload)
+    pipes["mac"].settimeout(5)
+    got, error = 0, None
+    try:
+        while got < count:
+            kind, data = mac.receive()
+            assert kind == secure.REC_PING and data == payload
+            got += 1
+    except (secure.SecureError, TimeoutError) as failure:
+        error = failure
+    for pipe in pipes.values():
+        pipe.close()
+    return got, error
+
+
+def test_ble_burst_survives_bluez_value_limit():
+    """Essai du 17/12 (output/test-20261217/coupure-wifi-B.txt, A-journal-0747.txt) :
+    Wi-Fi de B coupé, pont A -> B en Bluetooth « paquets de 514 octets » ;
+    num test lien : échos espacés bons, puis rafale 6/100 et « liaison perdue
+    (enregistrement altéré ou hors d'ordre) ». BlueZ ne transporte pas une
+    valeur de plus de 512 octets : la fin des paquets pleins était perdue."""
+    import asyncio
+
+    class Characteristic:
+        max_write_without_response_size = 514
+
+    class Backend:
+        _mtu_size = 517
+
+    client = type("Client", (), {"_backend": Backend()})()
+    assert ble.packet_limit() == ble.MAX_PACKET
+    # Avant : 514 octets des deux côtés, la radio en garde 512
+    got, error = _burst_over(514, 514, ble.MAX_PACKET)
+    assert isinstance(error, secure.SecureError) and got < 100
+    # Maintenant : les tailles négociées tiennent dans une valeur GATT
+    write_size, notify_size = asyncio.run(ble.negotiated_sizes(client, Characteristic()))
+    assert (write_size, notify_size) == (512, 512)
+    assert _burst_over(write_size, notify_size, ble.MAX_PACKET) == (100, None)
+
+
+def test_pi_caps_an_old_central_and_shrinks_after_corruption(monkeypatch):
+    """Un central d'avant le plafond annonce 514 : le Pi notifie 512 au plus.
+    Une radio qui raccourcit davantage : la liaison tombe une fois
+    (« altéré »), puis les connexions suivantes prennent la moitié."""
+    notified = []
+    hub = ble.PeripheralHub(notified.append, lambda pipe: None, writer=True)
+    hub.on_write(ble.open_packet(514))
+    assert hub.pipe.packet_size == ble.MAX_PACKET
+    hub.pipe.close()
+    monkeypatch.setattr(ble, "_size_limit", ble.MAX_PACKET)
+    got, error = _burst_over(512, 512, 300)
+    assert isinstance(error, secure.SecureError)
+    assert ble.shrink_after_corruption() == 256 and ble.packet_limit() == 256
+    assert _burst_over(256, 256, 300) == (100, None)
+    for _ in range(5):
+        ble.shrink_after_corruption()
+    assert ble.packet_limit() == ble.SHRINK_FLOOR
+
+
+def test_corrupted_ble_link_reports_the_smaller_packets(monkeypatch):
+    monkeypatch.setattr(ble, "_size_limit", ble.MAX_PACKET)
+    keys = [bytes([n]) * 32 for n in range(4)]
+    pipe = ble.PacketPipe(lambda p: None, 512)
+    channel = secure.Channel(pipe, secure.RecordCipher(keys[0], keys[1]), secure.RecordCipher(keys[2], keys[3]),
+                             b"pi", "NUM-061C")
+    connection = wireless.PeerConnection(pipe, channel, address=("Bluetooth", 0))
+    try:
+        pipe.on_packet(bytes([ble.PKT_DATA]) + bytes([secure.REC_PING, 4, 0]) + bytes(4 + secure.TAG_SIZE))
+        reasons, deadline = [], time.monotonic() + 3
+        while not reasons and time.monotonic() < deadline:
+            reasons = [data for kind, data in connection.events() if kind is None]
+            time.sleep(0.01)
+        assert reasons and "altéré" in reasons[0] and "ramenés à 256 octets" in reasons[0]
+        assert ble.packet_limit() == 256
     finally:
         connection.close()

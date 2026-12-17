@@ -67,6 +67,30 @@ RESEND_MAX_S = 2.0
 OPEN_OK_WAIT_S = 1.5        # Mac : attente d'OUVRE-OK (Pi d'avant : pas de réponse)
 
 MIN_PACKET = 20             # ATT par défaut (MTU 23 - 3)
+# Une valeur d'attribut GATT ne dépasse jamais 512 octets (BT_ATT_MAX_VALUE_LEN) ;
+# avec un MTU de 517, les deux Pi annonçaient des paquets de 514 octets et
+# BlueZ en tronquait la fin (notification groupée : 4 octets d'en-tête de
+# plus) : la numérotation ne voit pas un paquet raccourci, l'enregistrement
+# chiffré suivant était « altéré ou hors d'ordre » (rafale de num test lien,
+# 17/12, output/test-20261217/coupure-wifi-B.txt). Plafond : 512.
+MAX_PACKET = 512
+SHRINK_FLOOR = 128          # repli après une liaison altérée : jamais en dessous
+_size_limit = MAX_PACKET
+
+
+def packet_limit() -> int:
+    """Taille de paquet la plus grande essayée aux prochaines connexions."""
+    return _size_limit
+
+
+def shrink_after_corruption() -> int:
+    """Une liaison Bluetooth est tombée sur un enregistrement altéré : la
+    radio a sans doute raccourci des paquets. Les connexions suivantes
+    (central : il choisit les deux tailles dans OUVRE) prennent la moitié,
+    SHRINK_FLOOR au moins, jusqu'au redémarrage de pi-sim. -> nouvelle taille."""
+    global _size_limit
+    _size_limit = max(SHRINK_FLOOR, _size_limit // 2)
+    return _size_limit
 # Annonce du Pi (BlePeripheral) : BlueZ l'arrête quand un central se connecte
 # et ne la relance pas toujours après son départ ; AdvertisingKeeper la
 # relance après chaque déconnexion d'un central BLE, ou si elle a disparu.
@@ -442,6 +466,7 @@ class PeripheralHub:
             if self.pipe is not None:
                 self.pipe.lost()            # liaison précédente oubliée
             size = struct.unpack("<H", packet[1:3])[0] if len(packet) >= 3 else DEFAULT_NOTIFY
+            size = min(size, MAX_PACKET)    # central d'avant le plafond : 514 annoncés
             sequenced = self.writer and len(packet) >= 4 and bool(packet[3] & OPEN_SEQUENCED)
             if sequenced:
                 self._notify(bytes([PKT_OPEN_OK, OPEN_SEQUENCED]))     # avant tout octet du flux
@@ -1030,7 +1055,8 @@ async def negotiated_sizes(client, characteristic):
             warnings.simplefilter("ignore")
             mtu = getattr(client, "mtu_size", None)
     notify_size = mtu - 3 if mtu and mtu > 23 else write_size
-    return max(MIN_PACKET, write_size), max(MIN_PACKET, notify_size)
+    limit = packet_limit()
+    return max(MIN_PACKET, min(limit, write_size)), max(MIN_PACKET, min(limit, notify_size))
 
 
 def connect_central(timeout=10.0, name=None, log=print):

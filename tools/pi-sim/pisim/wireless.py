@@ -528,8 +528,12 @@ class PeerConnection:
                 if not self._put((kind, data)) or kind == secure.REC_BYE:
                     return
         except (OSError, ConnectionError, TimeoutError, secure.SecureError) as error:
+            reason = str(error) or type(error).__name__
+            if isinstance(error, secure.SecureError) and self.transport == "Bluetooth":
+                from . import ble
+                reason += f" ; paquets Bluetooth ramenés à {ble.shrink_after_corruption()} octets"
             if not self.closed:
-                self._put((None, str(error) or type(error).__name__))
+                self._put((None, reason))
 
     def _on_ping(self, data: bytes) -> None:
         if data[:1] == ECHO_ASK and len(data) >= 5:
