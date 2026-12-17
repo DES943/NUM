@@ -524,6 +524,19 @@ static uint32_t get32(const uint8_t * p) {
        | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
+void Entry::copyDisplayTitle(char (&title)[k_maxNameLength + 1]) const {
+  size_t titleLength = strlen(name);
+  size_t extensionLength = strlen(fileExtension);
+  if (extensionLength > 0 && titleLength > extensionLength + 1) {
+    size_t dot = titleLength - extensionLength - 1;
+    if (name[dot] == '.' && strcmp(name + dot + 1, fileExtension) == 0) {
+      titleLength = dot;
+    }
+  }
+  memcpy(title, name, titleLength);
+  title[titleLength] = 0;
+}
+
 bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry) {
   constexpr size_t k_fixed = 19;
   if (length < k_fixed || payload[0] != k_entry) {
@@ -535,6 +548,7 @@ bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry) {
   size_t nameLength = payload[18];
   entry->status = EntryStatus::Playable;
   entry->hasThumb = false;
+  entry->fileExtension[0] = 0;
   if (nameLength > length - k_fixed) {
     nameLength = length - k_fixed;
   } else if (length > k_fixed + nameLength) {
@@ -542,7 +556,21 @@ bool ParseEntry(const uint8_t * payload, size_t length, Entry * entry) {
     entry->status = status <= static_cast<uint8_t>(EntryStatus::Unreadable) ? static_cast<EntryStatus>(status)
                                                                               : EntryStatus::Unreadable;
     if (length > k_fixed + nameLength + 1) {
-      entry->hasThumb = payload[k_fixed + nameLength + 1] & k_entryThumb;
+      size_t flagsOffset = k_fixed + nameLength + 1;
+      uint8_t flags = payload[flagsOffset];
+      entry->hasThumb = flags & k_entryThumb;
+      size_t extensionLength = length - flagsOffset - 1;
+      if ((flags & k_entryFileExtension) && extensionLength <= k_maxFileExtensionLength) {
+        size_t i = 0;
+        for (; i < extensionLength; i++) {
+          uint8_t c = payload[flagsOffset + 1 + i];
+          if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+            break;
+          }
+          entry->fileExtension[i] = c;
+        }
+        entry->fileExtension[i == extensionLength ? i : 0] = 0;
+      }
     }
   }
   if (nameLength > static_cast<size_t>(k_maxNameLength)) {

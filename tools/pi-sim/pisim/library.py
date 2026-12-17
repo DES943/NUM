@@ -92,6 +92,7 @@ PLAYABLE, NO_DECODER, UNREADABLE = 0, 1, 2
 ACCEPTS_SETTINGS = 0x01                 # FIN DE LISTE, drapeaux : réglages lus dans LIRE
 
 
+ENTRY_FILE_EXTENSION = 0x02              # extension ASCII après les drapeaux
 ENTRY_THUMB = 0x01                      # ENTRÉE, drapeaux après l'état : miniature disponible
 
 
@@ -111,11 +112,13 @@ class Item:
 def entry_message(index: int, total: int, item: Item) -> bytes:
     name = _fit_utf8(item.catalogue_name, MAX_NAME)
     duration = int((item.duration or 0) * 1000)
+    extension = os.path.splitext(item.path)[1].lower()[1:].encode("ascii")
+    flags = (ENTRY_THUMB if item.thumb else 0) | (ENTRY_FILE_EXTENSION if extension else 0)
     return (bytes([ENTRY]) + index.to_bytes(2, "little") + total.to_bytes(2, "little")
             + duration.to_bytes(4, "little") + bytes([item.fmt.code])
             + item.fmt.width.to_bytes(2, "little") + item.fmt.height.to_bytes(2, "little")
             + (item.images or 0).to_bytes(4, "little") + bytes([len(name)]) + name + bytes([item.status])
-            + bytes([ENTRY_THUMB if item.thumb else 0]))
+            + bytes([flags]) + extension)
 
 
 def list_end_message(total: int) -> bytes:

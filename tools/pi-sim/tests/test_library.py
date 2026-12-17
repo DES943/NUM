@@ -125,7 +125,9 @@ def test_library_scan_and_messages(tmp_path):
     # Le fichier abîmé reste dans la liste, grisé, avec sa raison
     broken = [i for i in all_items if not i.playable]
     assert len(broken) == 1 and broken[0].status in (library.UNREADABLE, library.NO_DECODER) and broken[0].reason
-    assert library.entry_message(1, 4, broken[0])[-2:] == bytes([broken[0].status, 0])   # état, drapeaux
+    assert library.entry_message(1, 4, broken[0])[-5:] == bytes([
+        broken[0].status, library.ENTRY_FILE_EXTENSION
+    ]) + b"mp4"
     assert any("grisé" in line for line in logs)
     items = [i for i in all_items if i.playable]
     names = [i.name for i in items]
@@ -138,9 +140,9 @@ def test_library_scan_and_messages(tmp_path):
     message = library.entry_message(2, 3, e)
     assert message[0] == video.ENTRY and message[1:5] == bytes([2, 0, 3, 0])
     assert message[9] == 3 and message[10:14] == bytes([64, 1, 240, 0])
-    label = message[19:-2]
+    label = message[19:19 + message[18]]
     assert label == e.catalogue_name.encode() and label.endswith(b".numv")
-    assert message[18] == len(label) and message[-2:] == b"\0\0"
+    assert message[19 + message[18]:] == b"\0" + bytes([library.ENTRY_FILE_EXTENSION]) + b"numv"
     assert lib.find(label.decode()) is e
     assert a.catalogue_name == "a.gif" and broken[0].catalogue_name.endswith(".mp4")
     assert library.list_end_message(3) == bytes([video.LIST_END, 3, 0, library.ACCEPTS_SETTINGS])

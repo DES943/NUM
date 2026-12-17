@@ -258,6 +258,10 @@ QUIZ_CASE(video_catalog_messages) {
   quiz_assert(ParseEntry(entry, sizeof(entry), &e));
   quiz_assert(e.index == 2 && e.total == 5 && e.durationMs == 83502);
   quiz_assert(strcmp(e.name, "chat") == 0 && e.status == EntryStatus::Playable);
+  quiz_assert(e.fileExtension[0] == 0);
+  char title[k_maxNameLength + 1];
+  e.copyDisplayTitle(title);
+  quiz_assert(strcmp(title, "chat") == 0);
   quiz_assert(ParseEntry(entry, sizeof(entry) - 2, &e) && strcmp(e.name, "ch") == 0);  // nom tronqué
   quiz_assert(!ParseEntry(entry, 18, &e));
   // État après le nom : vidéo sans décodeur (grisée)
@@ -273,6 +277,19 @@ QUIZ_CASE(video_catalog_messages) {
   withThumb[sizeof(entry)] = 0;
   withThumb[sizeof(entry) + 1] = k_entryThumb;
   quiz_assert(ParseEntry(withThumb, sizeof(withThumb), &e) && e.hasThumb && e.status == EntryStatus::Playable);
+  uint8_t withExtension[sizeof(entry) + 11];
+  memcpy(withExtension, entry, sizeof(entry));
+  withExtension[18] = 9;
+  memcpy(withExtension + sizeof(entry), ".numv", 5);
+  withExtension[sizeof(entry) + 5] = 0;
+  withExtension[sizeof(entry) + 6] = k_entryThumb | k_entryFileExtension;
+  memcpy(withExtension + sizeof(entry) + 7, "numv", 4);
+  quiz_assert(ParseEntry(withExtension, sizeof(withExtension), &e));
+  quiz_assert(e.hasThumb && strcmp(e.fileExtension, "numv") == 0);
+  e.copyDisplayTitle(title);
+  quiz_assert(strcmp(title, "chat") == 0 && strcmp(e.name, "chat.numv") == 0);
+  withExtension[sizeof(entry) + 8] = '/';
+  quiz_assert(ParseEntry(withExtension, sizeof(withExtension), &e) && e.fileExtension[0] == 0);
   // MINIATURE : n° 3, 2x2 pixels, ligne 1, une ligne ; puis « aucune »
   const uint8_t thumb[] = {k_thumb, 3, 0, 2, 2, 1, 1, 0x1F, 0x00, 0xE0, 0x07};
   ThumbChunk chunk;

@@ -1339,7 +1339,7 @@ DÉBUT n'en porte que 32 octets : le Bilan reprend le nom de la liste.
 
 | Message | Contenu |
 |---|---|
-| `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19, puis état u8 (facultatif : `0` lisible, `1` aucun décodeur vidéo sur le Pi, `2` illisible ; la calculatrice grise la vidéo et donne la raison), puis drapeaux u8 (facultatif ; bit 0 : miniature disponible, à demander par MINIATURE ?). Format, taille et images ne sont plus utilisés par la calculatrice |
+| `0xA0` ENTRÉE | n° u16 @1, total u16 @3, durée u32 (ms) @5, format u8 @9, largeur u16 @10, hauteur u16 @12, images u32 @14 (0 : inconnu), longueur du nom u8 @18, nom @19, puis état u8 (facultatif : `0` lisible, `1` aucun décodeur vidéo sur le Pi, `2` illisible ; la calculatrice grise la vidéo et donne la raison), puis drapeaux u8 (facultatif ; bit 0 : miniature disponible, à demander par MINIATURE ? ; bit 1 : extension du fichier à afficher). Si le bit 1 est présent, les 1 à 5 derniers octets contiennent l’extension ASCII en minuscules sans le point. Le nom transmis dans LIRE reste le nom complet de l’entrée. Les champs format de lecture, taille et images ne sont plus utilisés par la calculatrice |
 | `0xA1` FIN DE LISTE | total u16, drapeaux u8 (facultatif ; bit 0 : réglages acceptés dans LIRE) |
 | `0xA2` POSITION | position u32 (ms), durée u32 (ms, 0 : inconnue), drapeaux u8 (bit 0 : en pause), images sautées depuis le début u32 (facultatif, @10) ; chaque seconde pendant la lecture, et tout de suite après PAUSE, REPRENDRE, AVANCE ou VITESSE |
 | `0xA3` ERREUR | texte (UTF-8 NFKD) : vidéo introuvable ou illisible |

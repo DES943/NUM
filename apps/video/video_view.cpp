@@ -347,7 +347,9 @@ KDCoordinate VideoView::rowHeight(int index) const {
   if (index < 0 || index >= m_status->entryCount) {
     return k_rowHeight;
   }
-  int lines = countWordLines(m_status->entries[index].name, KDFont::SmallFont, nameWidth(index), 2);
+  char title[k_maxNameLength + 1];
+  m_status->entries[index].copyDisplayTitle(title);
+  int lines = countWordLines(title, KDFont::SmallFont, nameWidth(index), 2);
   return k_rowHeight + (lines - 1) * k_nameLineHeight;
 }
 
@@ -981,8 +983,10 @@ void VideoView::drawRow(KDContext * ctx, int index, KDCoordinate y) const {
   }
   KDCoordinate textWidth = nameWidth(index);
   // Nom sur deux lignes s'il le faut (coupé aux espaces) : 19 pixels, puis 17
+  char title[k_maxNameLength + 1];
+  e.copyDisplayTitle(title);
   WordLines lines;
-  WrapWords(e.name, small, textWidth, &lines, 2);
+  WrapWords(title, small, textWidth, &lines, 2);
   KDCoordinate lineY = y;
   for (int i = 0; i < lines.count; i++) {
     char line[k_maxNameLength + 1];
@@ -994,10 +998,23 @@ void VideoView::drawRow(KDContext * ctx, int index, KDCoordinate y) const {
     paintBand(ctx, KDRect(left, lineY, width - left, h), background, 12, {line, small, playable ? k_text : k_dim});
     lineY += h;
   }
-  char duration[12];
   Text info;
+  if (e.fileExtension[0] != 0) {
+    char format[k_maxFileExtensionLength + 1];
+    size_t i = 0;
+    for (; e.fileExtension[i] != 0; i++) {
+      char c = e.fileExtension[i];
+      format[i] = c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
+    }
+    format[i] = 0;
+    info.add(format);
+  }
   if (e.durationMs > 0) {
+    char duration[12];
     FormatDuration(e.durationMs, duration);
+    if (e.fileExtension[0] != 0) {
+      info.add("  ");
+    }
     info.add(duration);
   }
   Text reason;

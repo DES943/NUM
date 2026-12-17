@@ -47,6 +47,7 @@ constexpr uint8_t k_preparation = 0xA4; // PRÉPARATION : conversion en cours, l
 constexpr uint8_t k_thumb = 0xA6;       // MINIATURE : index u16, largeur, hauteur, 1re ligne, lignes, RGB565
 constexpr uint8_t k_thumbRequest = 0x28; // MINIATURE ? + index u16 (liste : lignes visibles)
 constexpr uint8_t k_entryThumb = 0x01;   // ENTRÉE, drapeaux après l'état : miniature disponible
+constexpr uint8_t k_entryFileExtension = 0x02;  // extension ASCII après les drapeaux
 constexpr uint8_t k_usage = 0xA5;       // CONSO : charge de pi-sim (~2 fois par seconde)
 constexpr uint8_t k_sound = 0xA7;       // SON + état u8 (0 sans son, 1 son sur le casque, 2 attente) + raison
 
@@ -265,6 +266,7 @@ uint32_t UsbMicrosPerImage(uint32_t usbBusyMs, uint32_t images);
 /* ---------- Catalogue (§8.7) ---------- */
 
 constexpr int k_maxNameLength = 48;          // octets UTF-8 (NFKD)
+constexpr int k_maxFileExtensionLength = 5;
 // ENTRÉE : état (octet facultatif après le nom)
 enum class EntryStatus : uint8_t {
   Playable = 0,
@@ -279,7 +281,9 @@ struct Entry {
   uint32_t durationMs;
   EntryStatus status;
   bool hasThumb;        // le Pi a une miniature (redemandée à chaque affichage, jamais gardée)
-  char name[k_maxNameLength + 1];
+  char name[k_maxNameLength + 1];  // nom complet renvoyé dans LIRE
+  char fileExtension[k_maxFileExtensionLength + 1];
+  void copyDisplayTitle(char (&title)[k_maxNameLength + 1]) const;
 };
 
 /* MINIATURE : des lignes de la miniature d'une ENTRÉE (pixels RGB565
