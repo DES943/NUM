@@ -133,6 +133,13 @@ say "Paquets (apt)"
 PACKAGES="python3 python3-venv python3-dev python3-pip python3-av python3-pil python3-numpy python3-lz4
     python3-usb libusb-1.0-0 gcc g++ make libc6-dev ffmpeg python3-zeroconf avahi-daemon avahi-utils bluez
     rfkill iw usbutils sudo dfu-util"
+# Debian Trixie fournit le service audio A2DP séparément de BlueZ.
+# Sur une distribution qui ne propose pas BlueALSA, le reste de NUM Link s'installe.
+if grep -Eq '^VERSION_CODENAME="?trixie"?$' /etc/os-release ||
+   { apt-cache show bluez-alsa-utils >/dev/null 2>&1 &&
+     apt-cache show libasound2-plugin-bluez >/dev/null 2>&1; }; then
+    PACKAGES="$PACKAGES bluez-alsa-utils libasound2-plugin-bluez"
+fi
 MISSING=""
 for package in $PACKAGES; do
     dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "ok installed" || MISSING="$MISSING $package"

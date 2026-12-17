@@ -50,6 +50,12 @@ Si SSH signale un changement de clé, vérifie l’empreinte sur le Pi
 (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) avant de corriger
 l’entrée concernée sur le Mac.
 
+Sur Debian Linux 13 (Trixie), l’installation ajoute les paquets BlueALSA
+`bluez-alsa-utils` et `libasound2-plugin-bluez`. BlueZ jumelle le casque et
+BlueALSA fournit la sortie audio Bluetooth A2DP utilisée par NUM. Si un
+casque est jumelé mais que le son est indisponible sur un Pi déjà installé,
+relance le déploiement. `num son` indique l’état du service audio.
+
 La commande fait tout, et peut être relancée autant de fois que voulu :
 1. copie incrémentale (rsync, contenu comparé) de `tools/` dans
    `~/NUM/tools`, avec un fichier `VERSION` (hash git + date) ; vidéos et
