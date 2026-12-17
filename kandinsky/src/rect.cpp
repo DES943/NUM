@@ -174,5 +174,7 @@ KDRect KDRect::movedTo(KDPoint p) const {
 }
 
 bool KDRect::isEmpty() const {
-  return (width() == 0 || height() == 0); //TODO <= 0
+  // Une dimension négative donnerait un immense nombre de pixels une fois
+  // le produit largeur × hauteur converti en size_t par le pilote LCD.
+  return width() <= 0 || height() <= 0;
 }

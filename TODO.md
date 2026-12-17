@@ -6,6 +6,7 @@ Statut : **à faire**, **en cours** ou **fait**.
 ## En cours et à venir
 
 ### Démarrage et mise à jour par le module (16 décembre 2026)
+- [x] Écran blanc après OK sur une image avec statut ou note. Les six lignes de confirmation tiennent au-dessus des touches et Kandinsky ignore les rectangles de dimension négative. Cas reproduit sur le binaire ARM de `9ea6f94`.
 - [x] Phase 1 : étude du démarrage (`docs/demarrage.md`).
 - [x] Phase 2, code : DFU de NUM limité au slot A, fin de mise à jour par un vrai reset ; `num flash` (`pisim/flash.py`) ; Labo > Outils > Mise à jour (port 25) ; `deploy-pi.sh --flash` ; `docs/pi.md` §12.
 - [ ] **Flash à la main, une fois**, de l'image qui contient la phase 2 (webDFU, Windows), puis essais sur le module A, puis B : `num flash`, menu Mise à jour, refus d'une mauvaise image, `num flash --etat --sauver-bootloader` (octets d'option).

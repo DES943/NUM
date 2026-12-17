@@ -772,6 +772,14 @@ pisim library --link tcp` avec le simulateur (rien n'est écrit) ;
 `NUM_EXAMEN_B=1` et `NUM_MAJ_FAITE=1` sur le simulateur montrent le refus en
 mode examen et l'écran de fin.
 
+**Écran blanc en choisissant une image avec OK**. Sur les anciennes
+versions, la confirmation d’une image avec un statut ou une note pouvait
+bloquer le dessin. Pour installer le correctif, ouvre le menu principal du
+Labo et lance `num flash NOM_DU_FICHIER.bin` sur le Pi. Le module demande
+directement le mode de mise à jour. Après la relecture et le redémarrage,
+vérifie le commit affiché sur la calculatrice. `num flash --liste` indique
+la dernière version signalée par la calculatrice avec un astérisque.
+
 ### 12.5 À savoir
 
 - Les scripts Python et les réglages de la calculatrice sont en RAM : une

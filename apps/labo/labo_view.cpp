@@ -673,6 +673,7 @@ void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
   if (rect.intersects(installedLine)) {
     DrawLine(ctx, installedLine, step == Update::Step::Done ? "" : installed, KDFont::SmallFont, Palette::SecondaryText, background, true);
   }
+  KDRect keys(0, bounds().height() - 26, width, 22);
   KDCoordinate y = k_rowsTop;
   I18n::Message keysMessage = I18n::Message::LaboUpdateBackKeys;
 
@@ -910,17 +911,23 @@ void LaboView::drawUpdate(KDContext * ctx, KDRect rect) const {
         }
         break;
     }
-    ctx->fillRect(KDRect(0, y, width, 14).intersectedWith(rect), background);
-    y += 14;
+    // Avec le statut et la note, les six lignes de confirmation doivent
+    // tenir entre la version installée et l'aide des touches.
+    constexpr KDCoordinate k_topMargin = 14;
+    ctx->fillRect(KDRect(0, y, width, k_topMargin).intersectedWith(rect), background);
+    y += k_topMargin;
+    KDCoordinate lineHeight = k_lineHeight;
+    if (count * lineHeight > keys.y() - y && count > 0) {
+      lineHeight = (keys.y() - y) / count;
+    }
     for (int i = 0; i < count; i++) {
-      KDRect r(0, y, width, k_lineHeight);
-      y += k_lineHeight;
+      KDRect r(0, y, width, lineHeight);
+      y += lineHeight;
       if (rect.intersects(r)) {
         DrawLine(ctx, r, lines[i].text, KDFont::SmallFont, lines[i].color, background, true);
       }
     }
   }
-  KDRect keys(0, bounds().height() - 26, width, 22);
   if (y < keys.y()) {
     ctx->fillRect(KDRect(0, y, width, keys.y() - y).intersectedWith(rect), background);
   }

@@ -14,6 +14,16 @@ QUIZ_CASE(kandinsky_rect_intersect) {
   quiz_assert(c == result);
 }
 
+QUIZ_CASE(kandinsky_rect_negative_dimensions) {
+  KDRect screen(0, 0, 320, 222);
+  // Ancien espace entre le texte et les touches de confirmation du Labo.
+  KDRect gap(0, 200, 320, -4);
+  quiz_assert(gap.isEmpty());
+  quiz_assert(gap.intersectedWith(screen).isEmpty());
+  quiz_assert(KDRect(24, 0, -1, 22).isEmpty());
+  quiz_assert(!KDRect(-1, -1, 2, 2).isEmpty());
+}
+
 QUIZ_CASE(kandinsky_rect_union) {
   KDRect a(-5, -5, 10, 10);
   KDRect b(0, 0, 10, 10);
