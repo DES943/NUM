@@ -473,6 +473,9 @@ Les bancs vidéo sont `pisim stream --bench` (mire, les six formats) et
 
 ### Préparation et conversion
 
+La liste des vidéos sur la calculatrice affiche l’extension du fichier
+(`.mp4`, `.numv`, `.gif`…). Un NUMV contient les tuiles préparées.
+
 **pisim prepare VIDÉO** : convertit une fois en `.numv` (tuiles prêtes),
 lu ensuite sans aucun décodeur : utile sur un PC où PyAV est bloqué.
 Faire la conversion ailleurs, puis copier le .numv dans videos.

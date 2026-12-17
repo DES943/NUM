@@ -26,6 +26,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
+from copy import copy
 
 from . import convert, video
 from .session import NORMAL_MAX_PAYLOAD
@@ -63,6 +64,18 @@ def _short_name(text: str, limit: int) -> str:
     return head.rstrip(" ,-_") + "..."
 
 
+def _unique_name(title: str, used: set, extension: str = "") -> str:
+    """Réserve la place du format et du numéro dans le nom envoyé."""
+    name = _short_name(title, MAX_NAME - len(extension)) + extension
+    number = 2
+    while name in used:
+        suffix = f" ({number}){extension}"
+        name = _short_name(title, MAX_NAME - len(suffix)) + suffix
+        number += 1
+    used.add(name)
+    return name
+
+
 def _fit_utf8(text: str, limit: int) -> bytes:
     data = unicodedata.normalize("NFKD", text).encode("utf-8")[:limit]
     while data:
@@ -85,6 +98,7 @@ ENTRY_THUMB = 0x01                      # ENTRÉE, drapeaux après l'état : min
 class Item:
     def __init__(self, path, name, fmt, duration, images, decoder, status=PLAYABLE, reason=""):
         self.path, self.name, self.fmt = path, name, fmt
+        self.catalogue_name = name
         self.duration, self.images, self.decoder = duration, images, decoder
         self.status, self.reason = status, reason
         self.thumb = False              # miniature disponible (thumbnails.Thumbnails.available)
@@ -95,7 +109,7 @@ class Item:
 
 
 def entry_message(index: int, total: int, item: Item) -> bytes:
-    name = _fit_utf8(item.name, MAX_NAME)
+    name = _fit_utf8(item.catalogue_name, MAX_NAME)
     duration = int((item.duration or 0) * 1000)
     return (bytes([ENTRY]) + index.to_bytes(2, "little") + total.to_bytes(2, "little")
             + duration.to_bytes(4, "little") + bytes([item.fmt.code])
@@ -302,7 +316,7 @@ class Library:
         return result
 
     def scan(self):
-        items, names, seen = [], set(), []
+        items, names, catalogue_names, seen = [], set(), set(), []
         for folder in self.folders:
             if not os.path.isdir(folder):
                 continue
@@ -311,15 +325,13 @@ class Library:
                 if entry.startswith(".") or not os.path.isfile(path) or not entry.lower().endswith(EXTENSIONS):
                     continue
                 seen.append(path)
-                item = self._item(path)
-                # Noms uniques (LIRE désigne une vidéo par son nom)
-                base, n = _short_name(item.name, MAX_NAME - 4), 2
-                name = _short_name(item.name, MAX_NAME)
-                while name in names:
-                    name = f"{base} ({n})"
-                    n += 1
-                item.name = name
-                names.add(name)
+                item = copy(self._item(path))
+                title = item.name
+                item.name = _unique_name(title, names)
+                extension = os.path.splitext(entry)[1].lower()
+                if title.lower().endswith(extension):
+                    title = title[:-len(extension)]
+                item.catalogue_name = _unique_name(title, catalogue_names, extension)
                 items.append(item)
         if self.probe_cache:
             self._save_probes(seen)
@@ -331,9 +343,10 @@ class Library:
 
     def find(self, name: str):
         for item in self.items:
-            if item.name == name:
+            if item.catalogue_name == name:
                 return item
-        return None
+        # Compatibilité avec les clients qui envoient le titre seul.
+        return next((item for item in self.items if item.name == name), None)
 
 
 def describe_item(item: Item) -> str:

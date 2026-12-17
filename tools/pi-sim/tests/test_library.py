@@ -138,10 +138,28 @@ def test_library_scan_and_messages(tmp_path):
     message = library.entry_message(2, 3, e)
     assert message[0] == video.ENTRY and message[1:5] == bytes([2, 0, 3, 0])
     assert message[9] == 3 and message[10:14] == bytes([64, 1, 240, 0])
-    assert message[19:-2] == e.name.encode() and message[18] == len(e.name.encode()) and message[-2:] == b"\0\0"
+    label = message[19:-2]
+    assert label == e.catalogue_name.encode() and label.endswith(b".numv")
+    assert message[18] == len(label) and message[-2:] == b"\0\0"
+    assert lib.find(label.decode()) is e
+    assert a.catalogue_name == "a.gif" and broken[0].catalogue_name.endswith(".mp4")
     assert library.list_end_message(3) == bytes([video.LIST_END, 3, 0, library.ACCEPTS_SETTINGS])
     assert library.error_message("é" * 200)[1:].decode() == "é" * 40
     assert lib.find("a") is a and lib.find("zzz") is None
+
+
+def test_catalogue_format_survives_long_and_duplicate_titles(tmp_path):
+    title = "Une vidéo au titre très long " * 3
+    folders = [tmp_path / name for name in ("sources", "copies")]
+    for folder in folders:
+        folder.mkdir()
+        make_gif(folder / (title + ".GIF"), count=2)
+    lib = library.Library(folders, log=lambda _: None)
+    names = [item.catalogue_name for item in lib.scan()]
+    assert all(len(name.encode()) <= library.MAX_NAME and name.endswith(".gif") for name in names)
+    assert names[0] != names[1] and names[1].endswith(" (2).gif")
+    assert [item.catalogue_name for item in lib.scan()] == names
+    assert [lib.find(name).path for name in names] == [str(folder / (title + ".GIF")) for folder in folders]
 
 
 def test_probes_are_kept_between_launches(tmp_path):
