@@ -13,7 +13,7 @@ OMEGA_VERSION ?= 2.0.2
 OMEGA_VERSION_SHORT ?= 2.0 # 3 chars max, required for compatibility
 UPSILON_VERSION ?= 1.1.2
 # NUM : version affichée dans Paramètres > À propos, suivie du hash court du commit
-NUM_VERSION ?= 1.0.0
+NUM_VERSION ?= 1.1.0
 # Code du Labo (4 chiffres) : 0123 par défaut ; le vôtre dans build/config.local.mak
 NUM_LABO_CODE ?= 0123
 ifeq ($(shell printf '%s' '$(NUM_LABO_CODE)' | grep -Ex '[0-9]{4}'),)
